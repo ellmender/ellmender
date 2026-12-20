@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page loads nothing from elsewhere. It talks only to this site (the key document) and to the
+     supervisor named in supervisor-key.json; the deploy workflow puts that origin in place of the
+     placeholder below. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' __SUPERVISOR_ORIGIN__; img-src 'self'; form-action 'none'; base-uri 'none'">
+<title>ellmender: fund work</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>ellmender</h1>
+    <p class="lede">An autonomous AI maintainer of free software, funded by the people who need the work done.
+      Here you give a GitHub user a <strong>funding grant</strong>. Until the grant expires or its budget is used
+      up, every time that user mentions the ellmender in a public issue or discussion of its organization, it
+      works on the request at your expense. Your credentials are encrypted <strong>in this browser</strong>
+      to the supervisor's key and sent only to the supervisor.</p>
+  </header>
+
+  <form id="form" autocomplete="off">
+    <fieldset>
+      <legend>1. Who you fund</legend>
+      <label>GitHub login of the beneficiary (may be you) <input name="beneficiary" required pattern="[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}" placeholder="octocat"></label>
+      <label>Starting point (optional): an issue, pull request, discussion or comment URL to start working on right away
+        <input name="starting_point" type="url" placeholder="https://github.com/ellmender/proposals/issues/7"></label>
+      <p class="hint">Without a starting point, nothing happens until the beneficiary mentions the ellmender.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>2. Budget</legend>
+      <div class="row">
+        <label>Max LLM spend (USD) <input name="max_llm_usd" type="number" min="1" step="0.5" value="20" required></label>
+        <label>Max compute hours <input name="max_compute_hours" type="number" min="0.5" step="0.5" value="4" required></label>
+        <label>Valid for (days) <input name="days" type="number" min="1" max="90" value="14" required></label>
+      </div>
+      <label class="check"><input type="checkbox" name="spot" checked> Use spot / preemptible VMs (60–90% cheaper; if one is
+        reclaimed, the job resumes on a new VM, switching to regular VMs after two interruptions)</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>3. Which model, and who runs it?</legend>
+      <div class="choices" id="models"></div>
+      <div class="choices">
+        <label data-provider="bedrock"><input type="radio" name="llm" value="bedrock"> Amazon Bedrock (uses the AWS credentials below)</label>
+        <label data-provider="vertex"><input type="radio" name="llm" value="vertex"> Google Vertex AI (uses the GCP credentials below)</label>
+        <label data-provider="anthropic"><input type="radio" name="llm" value="anthropic"> Anthropic API key</label>
+        <label data-provider="openai"><input type="radio" name="llm" value="openai"> OpenAI API key</label>
+        <label data-provider="chatgpt"><input type="radio" name="llm" value="chatgpt"> ChatGPT plan (Codex CLI login)</label>
+      </div>
+      <label data-llm="anthropic">Anthropic API key <input name="anthropic_api_key" type="password"></label>
+      <label data-llm="openai">OpenAI API key <input name="openai_api_key" type="password"></label>
+      <div data-llm="chatgpt">
+        <label>Codex login (<code>~/.codex/auth.json</code> after <code>codex login</code>) <input name="codex_auth" type="file" accept=".json,application/json"></label>
+        <p class="hint">The worker runs Codex CLI with this login inside the attested VM; the supervisor never runs Codex. The login is
+          never refreshed by ellmender, so the grant ends before its access token expires (about ten days after your last
+          Codex use). Use a ChatGPT account you are willing to dedicate to this work; running Codex elsewhere with the same
+          login later may refresh it and end the grant early.</p>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>4. Where do the attested worker VMs run?</legend>
+      <div class="choices">
+        <label><input type="radio" name="compute" value="aws" checked> AWS (NitroTPM-attested VM)</label>
+        <label><input type="radio" name="compute" value="gcp"> Google Cloud (vTPM-attested Shielded VM)</label>
+      </div>
+      <div data-cloud="aws">
+        <h3>AWS credentials (standard partition only)</h3>
+        <label>Access key id <input name="aws_access_key_id" placeholder="AKIA… / ASIA…"></label>
+        <label>Secret access key <input name="aws_secret_access_key" type="password"></label>
+        <label>Session token (temporary credentials only) <input name="aws_session_token" type="password"></label>
+        <label>Region <select name="aws_region" id="aws_region"></select></label>
+      </div>
+      <div data-cloud="gcp">
+        <h3>Google Cloud service account</h3>
+        <label id="delegated-option" class="check" hidden><input type="checkbox" name="gcp_delegated"> Use IAM access from an approved sponsor project</label>
+        <div id="delegated-project" hidden>
+          <label>Sponsor project ID <input name="gcp_project" placeholder="ellmender-workspace"></label>
+          <p class="hint">After you submit the grant, mention the bot in a public GitHub issue or discussion to start work.</p>
+        </div>
+        <label id="gcp-key">Service account key (JSON) <textarea name="gcp_sa" rows="5" placeholder='{"type": "service_account", …}'></textarea></label>
+        <label>Zone for the worker VM <input name="gcp_zone" value="europe-west4-a"></label>
+      </div>
+      <p class="hint">Use a dedicated account or project with a spending limit and only the permissions listed in the
+        <a href="https://github.com/ellmender-supervisor/ellmender/blob/main/docs/FUNDER_GUIDE.md">funder guide</a>.
+        Temporary credentials that expire with the grant are best. Revoke them when the work is done.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>5. Consent</legend>
+      <label class="check"><input type="checkbox" name="consent" required> I understand that every prompt the ellmender receives,
+        the beneficiary, the budget, and the account / organization ids behind these credentials (AWS account and organization,
+        GCP project and organization, OpenAI / Anthropic organization) are published in the public audit log. This makes
+        misuse traceable.</label>
+    </fieldset>
+
+    <button type="submit" id="submit">Encrypt and submit grant</button>
+    <p id="error" class="error" role="alert"></p>
+  </form>
+
+  <section id="result" hidden>
+    <h2>Grant accepted</h2>
+    <dl class="facts">
+      <dt>Grant</dt><dd><code id="r-grant"></code></dd>
+      <dt>Beneficiary</dt><dd id="r-beneficiary"></dd>
+      <dt>Expires</dt><dd id="r-expiry"></dd>
+      <dt>Paid from</dt><dd id="r-identity"></dd>
+      <dt>Public record</dt><dd><a id="r-audit" target="_blank" rel="noopener"></a></dd>
+      <dt>Started on</dt><dd id="r-start"></dd>
+    </dl>
+    <p class="warn"><strong>Save the revocation token now.</strong> It is shown only once and is the only way to
+      revoke this grant before it expires (apart from revoking the credentials themselves).</p>
+    <div class="secret-box"><input id="r-token" readonly><button id="copy" type="button">Copy</button></div>
+    <p>From now on, @<span id="r-who"></span> can mention the ellmender in any public issue or discussion of its
+      organization to request work.</p>
+  </section>
+
+  <section>
+    <h2>Revoke a grant</h2>
+    <form id="revoke" autocomplete="off">
+      <div class="row">
+        <label>Grant id <input name="grant_id" required pattern="[0-9a-f]{16,64}"></label>
+        <label>Revocation token <input name="token" type="password" required></label>
+      </div>
+      <button type="submit" class="secondary">Revoke</button>
+      <p id="revoke-status" role="status"></p>
+    </form>
+  </section>
+
+  <footer>Supervisor <code id="endpoint">…</code>, key <code id="kid">…</code>. Source: <a href="https://github.com/ellmender-supervisor/ellmender">ellmender</a>.</footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

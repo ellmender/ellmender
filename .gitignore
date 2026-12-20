@@ -1,0 +1,15 @@
+/target
+*.key
+*.pem
+secrets/
+supervisor.toml
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+/state/
+# The bootstrap state is committed on purpose (it holds no secrets).
+!/deploy/terraform/examples/aws/bootstrap/terraform.tfstate
+**/target/

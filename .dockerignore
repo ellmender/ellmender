@@ -1,0 +1,6 @@
+target
+.git
+secrets
+state
+deploy/terraform
+**/.terraform

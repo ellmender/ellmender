@@ -1,0 +1,29 @@
+# Configuration of the ellmender instance (see ../modules/supervisor/supervisor.lambda.example.toml
+# for every option). The module prepends public_url (the function URL); secrets are in Secrets
+# Manager. Fill in the two values marked SET ME before the first apply: the plan fails until then.
+org = "ellmender"
+bot_login = "ellmender[bot]"
+mention = "@ellmender"
+audit_repo = "audit"
+legal_repo = "legal"
+operator_login = "SET-ME"            # SET ME: your GitHub login (mentioned on takedown requests)
+funding_page = "https://ellmender-supervisor.github.io/"
+
+github_app_id = 0                    # SET ME: the GitHub App's id
+
+takedown_action = "make_private"
+max_job_minutes = 180
+max_org_actions_per_job = 3
+
+[worker]
+gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
+gcp_machine_type = "e2-standard-4"
+scratch_disk_gb = 100
+aws_instance_type = "m7i.xlarge"
+[worker.aws_amis]
+# "us-east-1" = "ami-…"   (once the worker AMI is published)
+
+# Both models; funders pick one per grant. Opus 5.5: Anthropic API, Bedrock, Vertex AI.
+# GPT-6.2 Sol: OpenAI API, Bedrock.
+[llm]
+models = ["claude-opus-5-5", "gpt-6.2-sol"]

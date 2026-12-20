@@ -1,0 +1,239 @@
+//! `/v1/worker/*`: the attested channel to workers.
+
+use std::sync::Arc;
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+use ellmender_core::attest;
+use ellmender_core::compute::instance_name;
+use ellmender_core::github::App;
+use ellmender_core::llm::{LlmAccess, LlmCredentials};
+use ellmender_core::policy::{ComputeChoice, LlmChoice};
+use ellmender_core::protocol::{Evidence, Hello, HelloResponse, JobSpec, RefreshResponse, Report, ReportAck, ReportKind, SealedRequest};
+use ellmender_core::seal::{binding_nonce, Direction, Session};
+use ellmender_core::{now_unix, prompt};
+
+use crate::audit::{self, Takedowns};
+use crate::jobs;
+use crate::state::{AppState, Job};
+use crate::store::Expect;
+use crate::tasks::{dispatch, Task};
+
+type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
+
+fn reject(e: anyhow::Error) -> (StatusCode, String) {
+    tracing::warn!("worker request rejected: {e:#}");
+    (StatusCode::FORBIDDEN, format!("{e:#}"))
+}
+
+pub async fn hello(State(state): State<Arc<AppState>>, Json(req): Json<Hello>) -> ApiResult<HelloResponse> {
+    hello_inner(&state, req).await.map(Json).map_err(reject)
+}
+
+async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse> {
+    let (mut job, version) = jobs::load(state, &req.job_id).await?.context("unknown job")?;
+    ensure!(job.finishing.is_none(), "job already finished");
+    ensure!(job.session.is_none(), "a worker has already attested for this job");
+
+    let worker_pk: [u8; 32] = base64_url(&req.worker_pk)?.try_into().map_err(|_| anyhow!("bad worker key"))?;
+    let nonce = binding_nonce(&job.id, &worker_pk);
+    let attested = match &req.evidence {
+        Evidence::GcpShieldedVm(ev) => {
+            ensure!(job.secret.compute == ComputeChoice::Gcp, "job runs on AWS");
+            let policy = state.cfg.gcp_attestation.as_ref().context("GCP attestation is not configured")?;
+            // The VM must be this job's instance in the funder's project.
+            let token = jobs::gcp_token(state, &job).await?.context("GCP credentials")?;
+            let name = instance_name(&job.id);
+            if ev.cert_chain.is_empty() {
+                let zone = &job.secret.gcp.as_ref().context("GCP credentials")?.zone;
+                let signing_key = ellmender_core::compute::gcp_signing_key(&state.http, &token, zone, &name).await?;
+                ellmender_core::vtpm::verify_gce_identity(ev, policy, &nonce, &token.project_id, &signing_key)?
+            } else {
+                ellmender_core::vtpm::verify_gce(ev, policy, &nonce, &token.project_id, &name, now_unix())?
+            }
+        }
+        Evidence::AwsNitroTpm { document } => {
+            ensure!(job.secret.compute == ComputeChoice::Aws, "job runs on GCP");
+            let policy = state.cfg.aws_attestation.as_ref().context("AWS attestation is not configured")?;
+            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, now_unix())?
+        }
+        Evidence::InsecureDev => {
+            ensure!(state.cfg.insecure_dev_mode, "unattested workers are not accepted");
+            attest::AttestedWorker {
+                platform: "UNATTESTED".into(),
+                measurement: "none".into(),
+                hardware: "none".into(),
+                cloud_account: None,
+            }
+        }
+    };
+    tracing::info!(job = %job.id, platform = %attested.platform, measurement = %attested.measurement, "worker attested");
+
+    let gh = state.gh().await?;
+    let repos = worker_repos(state, &gh, &job).await?;
+    let github_token = state.app.token(Some(&repos), Some(App::worker_permissions())).await?;
+    let llm = llm_credentials(state, &job).await?;
+
+    let (session, supervisor_epk) = Session::initiate(&worker_pk)?;
+    let spec = JobSpec {
+        job_id: job.id.clone(),
+        org: state.cfg.org.clone(),
+        repo: job.thread.repo.clone(),
+        thread: job.thread.thread.clone(),
+        beneficiary: job.header.beneficiary.clone(),
+        prompt: job.prompt.clone(),
+        audit_url: job.audit_url.clone(),
+        system_prompt_sha256: prompt::constitution_sha256(),
+        llm,
+        github_token,
+        github_repos: repos.clone(),
+        max_llm_usd: (job.max_llm_usd - job.usage_base.usd(job.model())).max(0.0),
+        deadline: job.deadline - 120,
+        attempt: job.attempts,
+        resume_context: (job.attempts > 1).then(|| crate::jobs::resume_context(&job.transcript_tail, 60_000)),
+    };
+    let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &spec)?;
+    job.session = Some(session);
+    job.attested = Some(attested);
+    job.github_repos = repos;
+    // Exactly one worker per attempt: the conditional write fails for a concurrent second one.
+    ensure!(jobs::save(state, &mut job, Expect::Version(version)).await?, "the job changed while attesting; try again");
+    Ok(HelloResponse { supervisor_epk, job: sealed })
+}
+
+/// Repositories the worker may write to: the org's repositories minus reserved ones and those
+/// under legal hold. GitHub enforces the restriction on the token itself.
+async fn worker_repos(state: &AppState, gh: &ellmender_core::github::Gh, _job: &Job) -> Result<Vec<String>> {
+    let (takedowns, _) = Takedowns::load(gh, &state.cfg).await?;
+    let reserved = state.cfg.reserved_repos();
+    let mut repos = Vec::new();
+    for page in 1..=10 {
+        let batch = gh.get(&format!("/orgs/{}/repos?per_page=100&page={page}&type=public", state.cfg.org)).await?;
+        let arr = batch.as_array().cloned().unwrap_or_default();
+        for r in &arr {
+            let name = r["name"].as_str().unwrap_or_default();
+            let full = format!("{}/{name}", state.cfg.org);
+            if !reserved.iter().any(|x| x.eq_ignore_ascii_case(name)) && !takedowns.contains(&full) && r["archived"] != true {
+                repos.push(name.to_string());
+            }
+        }
+        if arr.len() < 100 {
+            break;
+        }
+    }
+    Ok(repos)
+}
+
+async fn llm_credentials(state: &AppState, job: &Job) -> Result<LlmAccess> {
+    let s = &job.secret;
+    let creds = match s.llm {
+        LlmChoice::Anthropic => LlmCredentials::Anthropic { api_key: s.anthropic_api_key.clone().context("key")? },
+        LlmChoice::Openai => LlmCredentials::Openai { api_key: s.openai_api_key.clone().context("key")? },
+        LlmChoice::Bedrock => LlmCredentials::Bedrock { aws: s.aws.clone().context("aws")? },
+        LlmChoice::Vertex => LlmCredentials::vertex_from(&jobs::gcp_token(state, job).await?.context("gcp token")?),
+        LlmChoice::Chatgpt => LlmCredentials::Chatgpt {
+            codex_auth: ellmender_core::chatgpt::for_worker(s.codex_auth.as_ref().context("codex_auth")?, time::OffsetDateTime::now_utc())?,
+        },
+    };
+    Ok(LlmAccess { model: job.model().id.to_string(), creds })
+}
+
+pub async fn report(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {
+    report_inner(&state, req).await.map(Json).map_err(reject)
+}
+
+async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
+    let (job, _) = jobs::load(state, &req.job_id).await?.context("unknown job")?;
+    ensure!(job.finishing.is_none(), "job already finished");
+    let session = job.session.clone().context("worker has not attested")?;
+    let report: Report = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body)?;
+    let gh = state.gh().await?;
+
+    // Book the report and reserve org action slots in one conditional update.
+    let max_actions = state.cfg.max_org_actions_per_job;
+    let (mut part, mut allowed) = (0u32, 0usize);
+    let job = jobs::update(state, &job.id, |j| {
+        if j.session.is_none() || j.finishing.is_some() {
+            return false;
+        }
+        if !report.transcript.is_empty() {
+            j.transcript_parts += 1;
+            part = j.transcript_parts;
+            j.transcript_tail.extend(report.transcript.iter().cloned());
+            j.trim_tail(150_000);
+        }
+        j.usage = report.usage.clone();
+        allowed = report.org_actions.len().min(max_actions.saturating_sub(j.org_actions_done));
+        j.org_actions_done += allowed;
+        true
+    })
+    .await?
+    .context("job is gone")?;
+    ensure!(job.finishing.is_none(), "job already finished");
+    let over_budget = job.total_usage().usd(job.model()) > job.max_llm_usd * 1.05;
+
+    // Transcript first: what the worker did is published as it is reported.
+    if part > 0 {
+        let path = format!("{}/transcript-{part:04}.json", job.audit_dir);
+        audit::write(&gh, &state.cfg, &path, &serde_json::to_string_pretty(&report.transcript)?, &format!("job {}: transcript", job.id)).await?;
+    }
+
+    let mut results = Vec::new();
+    for (i, action) in report.org_actions.iter().cloned().enumerate() {
+        let res = if i >= allowed {
+            Err(anyhow!("organization action limit for this job reached"))
+        } else {
+            crate::org_actions::execute(state, &gh, &job, &action).await
+        };
+        results.push(ellmender_core::protocol::OrgActionResult {
+            action,
+            ok: res.is_ok(),
+            detail: match res { Ok(d) => d, Err(e) => format!("{e:#}") },
+        });
+    }
+
+    // Rotate credentials: the repo set may have grown (fork / new repo), Vertex tokens expire.
+    let refresh = if results.iter().any(|r| r.ok) || matches!(job.secret.llm, LlmChoice::Vertex) {
+        let repos = worker_repos(state, &gh, &job).await?;
+        let token = state.app.token(Some(&repos), Some(App::worker_permissions())).await?;
+        jobs::update(state, &job.id, |j| {
+            j.github_repos = repos.clone();
+            true
+        })
+        .await?;
+        let llm = llm_credentials(state, &job).await?;
+        Some(RefreshResponse { llm: Some(llm), github_token: Some(token), github_repos: Some(repos) })
+    } else {
+        None
+    };
+
+    let ack = ReportAck {
+        org_action_results: results,
+        remaining_llm_usd: (job.max_llm_usd - job.total_usage().usd(job.model())).max(0.0),
+        refresh,
+    };
+    let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &ack)?;
+
+    if report.kind == ReportKind::Interrupted && !over_budget {
+        // The reclaimed VM has seconds left; the replacement is started outside this request.
+        dispatch(state, Task::Resume { job_id: job.id.clone(), attempt: job.attempts, reason: "spot / preemption notice".into() }).await?;
+    } else if report.kind == ReportKind::Final || over_budget {
+        let summary = if over_budget {
+            "The job exceeded its LLM budget and was stopped.".to_string()
+        } else {
+            report.summary.clone()
+        };
+        jobs::finish(state, &job.id, &summary, !over_budget).await?;
+    }
+    if over_budget {
+        bail!("budget exhausted");
+    }
+    Ok(SealedRequest { job_id: job.id, body: sealed })
+}
+
+fn base64_url(s: &str) -> Result<Vec<u8>> {
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s.trim().trim_end_matches('='))?)
+}

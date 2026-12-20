@@ -1,0 +1,30 @@
+# Builds the worker and publishes it as a GitHub release. Worker VMs download the binary of the
+# latest release at every boot (deploy/worker-image/start-worker), so publishing a release
+# deploys the worker: no new VM image is needed. Start it by pushing a tag `worker-v<version>`.
+name: worker-release
+on:
+  push:
+    tags: ["worker-v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --locked
+      - name: Build
+        run: |
+          cargo build --locked --release -p ellmender-worker
+          strip target/release/ellmender-worker
+          cp target/release/ellmender-worker ellmender-worker-x86_64-linux
+          sha256sum ellmender-worker-x86_64-linux | tee ellmender-worker-x86_64-linux.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --latest --verify-tag \
+            --title "Worker ${GITHUB_REF_NAME#worker-v}" \
+            --notes "Worker binary for commit ${GITHUB_SHA}. Worker VMs run the latest release." \
+            ellmender-worker-x86_64-linux ellmender-worker-x86_64-linux.sha256

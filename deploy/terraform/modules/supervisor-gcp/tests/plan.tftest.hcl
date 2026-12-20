@@ -1,0 +1,43 @@
+# Plans the module against a mock Google provider (no project needed). Run: terraform test
+mock_provider "google" {
+  mock_data "google_project" {
+    defaults = { number = "123456789012" }
+  }
+  mock_resource "google_service_account" {
+    defaults = { email = "sa@p.iam.gserviceaccount.com", name = "projects/p/serviceAccounts/sa@p.iam.gserviceaccount.com" }
+  }
+  mock_resource "google_cloud_tasks_queue" {
+    defaults = { id = "projects/p/locations/us-east4/queues/ellmender-tasks" }
+  }
+}
+
+variables {
+  project_id = "p"
+  region     = "us-east4"
+  image      = "us-east4-docker.pkg.dev/p/ellmender/supervisor@sha256:0000"
+  config     = file("../../ellmender/config.toml")
+}
+
+run "plan" {
+  command = apply
+  assert {
+    condition     = output.public_url == "https://ellmender-http-123456789012.us-east4.run.app"
+    error_message = "public_url must be the deterministic Cloud Run URL"
+  }
+  assert {
+    condition     = startswith(google_secret_manager_secret_version.config.secret_data, "public_url = \"https://ellmender-http-123456789012.us-east4.run.app\"\ngithub_app_key_file = \"/secrets/github-app/key.pem\"")
+    error_message = "config must start with public_url and the mounted secret paths"
+  }
+  assert {
+    condition     = google_cloud_scheduler_job.tick.http_target[0].uri == "https://ellmender-tasks-123456789012.us-east4.run.app/task"
+    error_message = "the tick goes to the tasks service"
+  }
+}
+
+run "config_with_public_url_is_rejected" {
+  command = plan
+  variables {
+    config = "public_url = \"https://x\"\norg = \"o\"\n"
+  }
+  expect_failures = [var.config]
+}

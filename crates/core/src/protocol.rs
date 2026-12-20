@@ -1,0 +1,165 @@
+//! Messages between supervisor and worker (`/v1/worker/*`).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::envelope::ThreadRef;
+use crate::llm::{LlmAccess, Usage};
+use crate::seal::Sealed;
+
+/// Attestation evidence presented by a worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Evidence {
+    /// vTPM quote of a GCP Shielded VM booted from a published worker image.
+    GcpShieldedVm(crate::vtpm::GceEvidence),
+    /// NitroTPM attestation document (COSE_Sign1, b64url) of an instance booted from a
+    /// published attestable worker AMI.
+    AwsNitroTpm { document: String },
+    /// No attestation. Only accepted when the supervisor runs with `insecure_dev_mode = true`.
+    InsecureDev,
+}
+
+/// `POST /v1/worker/hello`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Hello {
+    pub job_id: String,
+    /// b64url X25519 public key; bound into the evidence via [`crate::seal::binding_nonce`].
+    pub worker_pk: String,
+    pub evidence: Evidence,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HelloResponse {
+    pub supervisor_epk: String,
+    /// A sealed [`JobSpec`].
+    pub job: Sealed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobSpec {
+    pub job_id: String,
+    pub org: String,
+    pub repo: String,
+    pub thread: ThreadRef,
+    pub beneficiary: String,
+    /// The exact user prompt (thread rendered as markdown) that was published to the audit log.
+    pub prompt: String,
+    pub audit_url: String,
+    pub system_prompt_sha256: String,
+    pub llm: LlmAccess,
+    /// GitHub App installation token restricted to `github_repos` and repository-level permissions.
+    pub github_token: String,
+    pub github_repos: Vec<String>,
+    pub max_llm_usd: f64,
+    /// UNIX time at which the worker must have reported its final result.
+    pub deadline: i64,
+    /// 1 for the first worker of a job; higher after spot interruptions.
+    #[serde(default = "one")]
+    pub attempt: u32,
+    /// For resumed jobs: a condensed account of what earlier workers did.
+    #[serde(default)]
+    pub resume_context: Option<String>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl std::fmt::Debug for RefreshResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefreshResponse(..)")
+    }
+}
+
+/// Organization-level actions the worker cannot perform itself. They are executed by the
+/// supervisor after hard policy checks (e.g. license allow-list for forks).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum OrgAction {
+    Fork {
+        upstream: String,
+        /// Name of the fork inside the organization (defaults to the upstream name).
+        #[serde(default)]
+        name: Option<String>,
+        rationale: String,
+    },
+    CreateRepo { name: String, description: String, license_spdx: String, rationale: String },
+    Archive { repo: String, rationale: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrgActionResult {
+    pub action: OrgAction,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    /// Intermediate: transcript so far, plus org actions to execute now.
+    Progress,
+    /// The job is done; the supervisor publishes the transcript and tears the VM down.
+    Final,
+    /// The VM is being reclaimed (spot / preemption). The supervisor publishes the transcript and
+    /// resumes the job on a new VM.
+    Interrupted,
+}
+
+/// `POST /v1/worker/report`, sealed worker→supervisor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub kind: ReportKind,
+    /// New transcript entries since the previous report (raw message JSON).
+    pub transcript: Vec<Value>,
+    pub usage: Usage,
+    #[serde(default)]
+    pub org_actions: Vec<OrgAction>,
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// Reply to a report, sealed supervisor→worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportAck {
+    pub org_action_results: Vec<OrgActionResult>,
+    /// Remaining LLM budget according to the public ledger.
+    pub remaining_llm_usd: f64,
+    /// Fresh short-lived credentials (Vertex access token / GitHub token), when they rotate.
+    #[serde(default)]
+    pub refresh: Option<RefreshResponse>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RefreshResponse {
+    pub llm: Option<LlmAccess>,
+    pub github_token: Option<String>,
+    #[serde(default)]
+    pub github_repos: Option<Vec<String>>,
+}
+
+/// Envelope used on the wire for sealed worker requests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedRequest {
+    pub job_id: String,
+    pub body: Sealed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gce_evidence_survives_the_tagged_enum() {
+        let ev = Evidence::GcpShieldedVm(crate::vtpm::GceEvidence {
+            cert_chain: vec![],
+            quote: vec![1, 2],
+            signature: vec![3],
+            pcrs: [(0, "aa".to_owned()), (4, "bb".to_owned())].into(),
+        });
+        let json = serde_json::to_string(&ev).unwrap();
+        let Evidence::GcpShieldedVm(back) = serde_json::from_str(&json).unwrap() else { panic!() };
+        assert_eq!(back.pcrs[&4], "bb");
+    }
+}

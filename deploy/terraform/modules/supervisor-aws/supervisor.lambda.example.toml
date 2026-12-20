@@ -1,0 +1,47 @@
+# ellmender supervisor configuration for AWS Lambda (modules/supervisor). Pass its contents as `config`.
+# Unlike supervisor.example.toml it has no public_url (the module prepends the function URL), no
+# listen/state_dir (state lives in DynamoDB) and no *_file secrets (they come from Secrets Manager).
+org = "ellmender"
+bot_login = "ellmender[bot]"
+mention = "@ellmender"
+audit_repo = "audit"
+legal_repo = "legal"
+source_repo = "ellmender"             # ellmender's source and worker releases (never writable by jobs)
+operator_login = "your-github-login"
+funding_page = "https://ellmender-supervisor.github.io/"
+# Origin allowed to call /v1/grants from the browser; defaults to the origin of funding_page.
+# funding_origin = "https://ellmender-supervisor.github.io"
+
+github_app_id = 123456
+
+takedown_action = "make_private"   # make_private | archive | notify_operator
+max_job_minutes = 180
+max_org_actions_per_job = 3
+
+# Published, reproducibly built worker releases (deploy/worker-image).
+[worker]
+gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
+gcp_machine_type = "e2-standard-4"   # any Shielded VM machine type
+scratch_disk_gb = 100               # blank disk per worker, encrypted with a key generated at boot
+aws_instance_type = "m7i.xlarge"     # any NitroTPM-capable Nitro instance type
+[worker.aws_amis]
+# Published attestable worker AMIs.
+# "us-east-1" = "ami-0123456789abcdef0"
+
+# Google's vTPM CA and the reference measurements of the published GCE worker image.
+# [gcp_attestation]
+# root_cert_sha256 = ["<sha256 hex>"]
+# reference_measurements = [ { "4" = "<sha256 hex>" } ]
+
+# Reference measurements of the published worker AMIs (NitroTPM). The AWS Nitro root certificate
+# fingerprint is built in.
+# [aws_attestation]
+# reference_measurements = [ { "4" = "<sha384 hex>", "12" = "<sha384 hex>" } ]
+
+# The models jobs may use (a funder picks one of these in the grant; the first is the default) and
+# the billing paths funders may pay through. Models this release knows, with their paths:
+#   claude-opus-5-5   anthropic, bedrock, vertex
+#   gpt-6.2-sol       openai, bedrock
+[llm]
+models = ["claude-opus-5-5"]
+# providers = ["bedrock", "vertex"]   # default: every path each model is served through

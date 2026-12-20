@@ -1,0 +1,224 @@
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use ellmender_core::attest::AwsTpmPolicy;
+use ellmender_core::compute::WorkerRelease;
+use ellmender_core::vtpm::GcpTpmPolicy;
+use ellmender_core::policy::LlmConfig;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TakedownAction {
+    /// Make the repository private immediately (default: minimises the operator's exposure).
+    #[default]
+    MakePrivate,
+    /// Archive (read-only) but keep public.
+    Archive,
+    /// Only acknowledge and notify the operator.
+    NotifyOperator,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Config {
+    /// Address the HTTP server binds to in server mode.
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    /// Public HTTPS base URL of this supervisor; workers call back to it and it is the
+    /// audience of attestation tokens.
+    pub public_url: String,
+    /// The GitHub organization the ellmender owns.
+    pub org: String,
+    /// Login of the GitHub App's bot user, e.g. `ellmender[bot]`.
+    pub bot_login: String,
+    /// Mention handle that people use, e.g. `@ellmender`.
+    #[serde(default = "default_mention")]
+    pub mention: String,
+    /// Public repository (inside `org`) holding the audit log and the budget ledger.
+    #[serde(default = "default_audit_repo")]
+    pub audit_repo: String,
+    /// Public repository (inside `org`) where legal / takedown requests are filed.
+    #[serde(default = "default_legal_repo")]
+    pub legal_repo: String,
+    /// Repository (inside `org`) holding ellmender's own source and the worker releases that
+    /// worker VMs download. Jobs never get write access to it.
+    #[serde(default = "default_source_repo")]
+    pub source_repo: String,
+    /// GitHub login of the human operator, notified on legal requests.
+    pub operator_login: String,
+    /// Where funders create grants.
+    #[serde(default = "default_funding_page")]
+    pub funding_page: String,
+    /// Origin of the funding page, allowed to call `/v1/grants` from the browser (CORS).
+    /// Defaults to the origin of `funding_page`.
+    #[serde(default)]
+    pub funding_origin: Option<String>,
+    /// Server mode: where the state file lives (grants still encrypted to the envelope key, job
+    /// records encrypted with a key derived from it). On Lambda the state is in DynamoDB.
+    #[serde(default = "default_state_dir")]
+    pub state_dir: PathBuf,
+
+    pub github_app_id: u64,
+    /// Secret files (server mode). On Lambda the secrets come from Secrets Manager instead.
+    #[serde(default)]
+    pub github_app_key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub github_webhook_secret_file: Option<PathBuf>,
+    #[serde(default)]
+    pub envelope_key_file: Option<PathBuf>,
+
+    #[serde(default)]
+    pub takedown_action: TakedownAction,
+    /// Hard cap on a single job's VM lifetime.
+    #[serde(default = "default_max_job_minutes")]
+    pub max_job_minutes: u64,
+    /// Max organization-level actions (fork / create / archive) per job.
+    #[serde(default = "default_max_org_actions")]
+    pub max_org_actions_per_job: usize,
+
+    pub worker: WorkerRelease,
+    /// Sponsor projects mapped to their approved GitHub beneficiaries.
+    #[serde(default)]
+    pub gcp_sponsors: std::collections::BTreeMap<String, String>,
+    /// Trust anchors of Google's vTPM PKI and reference measurements of published GCE worker
+    /// images (Shielded VM vTPM attestation).
+    #[serde(default)]
+    pub gcp_attestation: Option<GcpTpmPolicy>,
+    /// Reference measurements of published AWS worker AMIs (NitroTPM attestation).
+    #[serde(default)]
+    pub aws_attestation: Option<AwsTpmPolicy>,
+    /// The pinned model and the billing paths funders may use for it.
+    #[serde(default)]
+    pub llm: LlmConfig,
+
+    /// DANGEROUS. Accept unattested workers and do not launch VMs (you run the worker by hand).
+    /// Every audit record of such a job is marked UNATTESTED. Never enable in production.
+    #[serde(default)]
+    pub insecure_dev_mode: bool,
+}
+
+fn default_listen() -> String { "127.0.0.1:8080".into() }
+fn default_mention() -> String { "@ellmender".into() }
+fn default_audit_repo() -> String { "audit".into() }
+fn default_legal_repo() -> String { "legal".into() }
+fn default_source_repo() -> String { "ellmender".into() }
+fn default_funding_page() -> String { "https://ellmender-supervisor.github.io/".into() }
+fn default_state_dir() -> PathBuf { "/var/lib/ellmender".into() }
+fn default_max_job_minutes() -> u64 { 180 }
+fn default_max_org_actions() -> usize { 3 }
+
+impl Config {
+    pub fn load(path: &std::path::Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let cfg: Config = toml::from_str(text)?;
+        anyhow::ensure!(cfg.public_url.starts_with("https://") || cfg.insecure_dev_mode, "public_url must be https");
+        cfg.llm.check().context("[llm]")?;
+        Ok(cfg)
+    }
+
+    /// Read the three secrets from their files (server mode).
+    pub fn secrets_from_files(&self) -> Result<Secrets> {
+        let read = |p: &Option<PathBuf>, what: &str| -> Result<Vec<u8>> {
+            let p = p.as_ref().with_context(|| format!("{what} file is not configured"))?;
+            std::fs::read(p).with_context(|| format!("reading {}", p.display()))
+        };
+        Ok(Secrets {
+            github_app_key: read(&self.github_app_key_file, "github_app_key")?,
+            webhook_secret: String::from_utf8(read(&self.github_webhook_secret_file, "github_webhook_secret")?)?.trim().as_bytes().to_vec(),
+            envelope_key: String::from_utf8(read(&self.envelope_key_file, "envelope_key")?)?.trim().to_string(),
+        })
+    }
+
+    pub fn funding_origin(&self) -> String {
+        if let Some(o) = &self.funding_origin {
+            return o.trim_end_matches('/').to_string();
+        }
+        match url::Url::parse(&self.funding_page) {
+            Ok(u) => u.origin().ascii_serialization(),
+            Err(_) => self.funding_page.trim_end_matches('/').to_string(),
+        }
+    }
+
+    pub fn audit_full(&self) -> String { format!("{}/{}", self.org, self.audit_repo) }
+
+    /// Repositories that workers must never receive write access to.
+    pub fn reserved_repos(&self) -> Vec<String> {
+        vec![self.audit_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()]
+    }
+}
+
+/// The supervisor's three secrets.
+pub struct Secrets {
+    pub github_app_key: Vec<u8>,
+    pub webhook_secret: Vec<u8>,
+    pub envelope_key: String,
+}
+
+impl Secrets {
+    /// From the Secrets Manager JSON document `{"github_app_key", "webhook_secret", "envelope_key"}`.
+    pub fn from_json(text: &str) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Doc {
+            github_app_key: String,
+            webhook_secret: String,
+            envelope_key: String,
+        }
+        let d: Doc = serde_json::from_str(text).context("secret must be JSON with github_app_key, webhook_secret, envelope_key")?;
+        Ok(Self {
+            github_app_key: d.github_app_key.into_bytes(),
+            webhook_secret: d.webhook_secret.trim().as_bytes().to_vec(),
+            envelope_key: d.envelope_key.trim().to_string(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn example_config_parses() {
+        let text = include_str!("../../../supervisor.example.toml");
+        let cfg: super::Config = toml::from_str(text).unwrap();
+        assert_eq!(cfg.worker.gcp_machine_type, "e2-standard-4");
+        assert_eq!(cfg.funding_origin(), "https://ellmender-supervisor.github.io");
+        // The commented-out attestation sections parse too.
+        let uncommented = text.replace("# [gcp_attestation]", "[gcp_attestation]")
+            .replace("# root_cert_sha256", "root_cert_sha256")
+            .replace("# reference_measurements = [ { \"4\" = \"<sha256 hex>\" } ]", "reference_measurements = [ { \"4\" = \"<sha256 hex>\" } ]");
+        let cfg: super::Config = toml::from_str(&uncommented).unwrap();
+        assert_eq!(cfg.gcp_attestation.unwrap().reference_measurements.len(), 1);
+    }
+
+    /// What modules/supervisor-gcp mounts for the ellmender instance: the service URL, the
+    /// mounted secret paths, then deploy/terraform/ellmender/config.toml.
+    #[test]
+    fn gcp_instance_config_parses() {
+        let text = include_str!("../../../deploy/terraform/ellmender/config.toml");
+        let rendered = format!(
+            "public_url = \"https://ellmender-http-1.us-east4.run.app\"\n\
+             github_app_key_file = \"/secrets/github-app/key.pem\"\n\
+             github_webhook_secret_file = \"/secrets/webhook/secret\"\n\
+             envelope_key_file = \"/secrets/envelope/key\"\n{text}"
+        );
+        let cfg = super::Config::parse(&rendered).unwrap();
+        assert_eq!(cfg.llm.models, ["claude-opus-5-5", "gpt-6.2-sol"]);
+        assert!(cfg.envelope_key_file.is_some());
+        // Delegated GCP grants need the attestation policy.
+        // Jobs must never be able to publish the worker that later jobs download.
+        assert!(cfg.reserved_repos().contains(&"ellmender".to_string()));
+        assert!(cfg.gcp_attestation.is_some_and(|p| !p.reference_measurements.is_empty()));
+    }
+
+    /// What deploy/terraform stores in SSM: the function URL, then the operator's file.
+    #[test]
+    fn lambda_example_config_parses() {
+        let text = include_str!("../../../deploy/terraform/modules/supervisor-aws/supervisor.lambda.example.toml");
+        let rendered = format!("public_url = \"https://abc.lambda-url.eu-central-1.on.aws\"\n{text}");
+        let cfg = super::Config::parse(&rendered).unwrap();
+        assert_eq!(cfg.public_url, "https://abc.lambda-url.eu-central-1.on.aws");
+        assert!(cfg.github_app_key_file.is_none() && cfg.envelope_key_file.is_none());
+    }
+}

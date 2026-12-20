@@ -1,0 +1,14 @@
+#!/bin/sh
+# Downloads the current worker release and runs it. The URL is fixed in the image: the funder
+# controls the VM's metadata, so nothing outside the image may choose what runs here. The
+# release repository is reserved (no job can write to it). Fails closed: no download, no job.
+set -eu
+url=https://github.com/ellmender/ellmender/releases/latest/download/ellmender-worker-x86_64-linux
+dir=/run/ellmender-bin
+install -d -m 0755 "$dir"
+effective=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+  --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 \
+  -o "$dir/ellmender-worker" -w '%{url_effective}' "$url")
+chmod 0755 "$dir/ellmender-worker"
+echo "worker release: ${effective%%\?*} sha256=$(sha256sum "$dir/ellmender-worker" | cut -d' ' -f1)"
+exec "$dir/ellmender-worker" "$@"

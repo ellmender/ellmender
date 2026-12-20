@@ -1,0 +1,5 @@
+# /etc/fstab of the worker images. The root is the dm-verity device set up by the initrd from the
+# root hash on the measured kernel command line; /var is a tmpfs (systemd.volatile=state). The
+# work directory is on the encrypted scratch disk (crypttab.gcp / crypttab.aws).
+/dev/mapper/scratch  /var/lib/ellmender  ext4   rw,nosuid,nodev,noatime  0 0
+tmpfs                /tmp                tmpfs  rw,nosuid,nodev,mode=1777,size=25%  0 0

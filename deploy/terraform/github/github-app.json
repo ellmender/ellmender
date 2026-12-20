@@ -1,0 +1,23 @@
+{
+  "name": "ellmender",
+  "url": "https://github.com/ellmender",
+  "description": "Runs ellmender agents on infrastructure funded by their sponsors.",
+  "public": false,
+  "hook_attributes": {
+    "url": "https://ellmender-http-844372224211.us-central1.run.app/webhook",
+    "active": true
+  },
+  "redirect_url": "https://github.com/ellmender",
+  "default_permissions": {
+    "administration": "write",
+    "contents": "write",
+    "issues": "write",
+    "pull_requests": "write",
+    "discussions": "write",
+    "checks": "read",
+    "actions": "read",
+    "metadata": "read",
+    "organization_administration": "write"
+  },
+  "default_events": ["issues", "issue_comment", "discussion", "discussion_comment"]
+}

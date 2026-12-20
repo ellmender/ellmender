@@ -1,0 +1,6 @@
+{
+  "alg": "X25519-HKDF-SHA256-A256GCM",
+  "endpoint": "https://ellmender-http-844372224211.us-central1.run.app",
+  "kid": "01df36166511c7c0",
+  "x25519_public": "6gAUJ-vdx8w3WuaCC5uJ3jxl519tiSJ61m6YidWE_CE"
+}

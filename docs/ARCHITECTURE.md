@@ -1,0 +1,214 @@
+# Architecture
+
+## Actors
+
+* **Supervisor**: one binary run by the operator, either as a small server or as two AWS Lambda
+  functions (see [Supervisor runtime](#supervisor-runtime)). It holds
+  the GitHub App key of the organization and the envelope decryption key. It accepts grants,
+  receives webhooks, publishes audit records, launches and attests workers, executes
+  organization-level actions, and settles budgets. It never runs inference or repository code.
+* **Worker**: an attested VM in the funder's cloud account, booted from the published worker
+  image. It runs the agent loop with the grant's model, using the funder's LLM credentials and a
+  short-lived GitHub token that is scoped to the job.
+* **GitHub organization**: the ellmender's projects, the audit log and the ledgers.
+* **Funder**: anyone who gives a grant. **Beneficiary**: the GitHub user the grant pays for (may
+  be the funder).
+
+## Life of a grant and a request
+
+1. **Grant** (`supervisor/src/grants.rs`). On the funding page the funder enters a beneficiary
+   login, an optional starting point (issue / PR / discussion / comment URL), a budget, a validity
+   and credentials. The page seals them to the supervisor key and sends `POST /v1/grants`
+   (rate-limited per IP and globally; CORS only for the funding page's origin). The supervisor:
+   * decrypts the envelope and checks the header: valid login, not expired, at most 90 days of
+     validity, a positive budget, a grant id never seen before (its public record must not exist);
+   * validates the payload (`policy.rs`): only standard-partition AWS regions, only the official
+     GCP token endpoint, one of the operator's models (`model`), and a billing path (`llm`) the
+     operator accepts for it;
+   * checks the starting point, if any: in the organization, a public repository, not `audit`,
+     `legal` or `.github`, and the thread exists;
+   * introspects the funding identity (`identity.rs`): STS `GetCallerIdentity` plus
+     `organizations:DescribeOrganization` for AWS, `projects.getAncestry` for GCP, the
+     `anthropic-organization-id` header of a free `count_tokens` call for Anthropic, and the
+     `openai-organization` header of a minimal Responses API request for OpenAI. This is the first use of the
+     credentials;
+   * publishes `grants/<id>.md` in the audit repository, stores the still-encrypted envelope in
+     the state store and returns the grant id and a random revocation token, of
+     which only the SHA-256 is stored;
+   * starts a job at the starting point, if there is one.
+2. **Request.** The beneficiary mentions the ellmender (`@ellmender` as a whole word) in an issue,
+   PR or discussion of a public repository of the organization. A mention by someone without a
+   grant gets funding instructions once per thread and person, with a link that pre-fills the
+   funding page.
+3. **Admission** (`supervisor/src/jobs.rs`). The webhook signature is verified and duplicates (by
+   delivery guid) are dropped. Bots, private repositories and other organizations are ignored.
+   The takedown index is checked for legal holds, and the thread must not have a running job. The
+   beneficiary's newest grant with enough remaining budget (according to `ledger/<grant>.json`)
+   pays.
+4. **Missed events** (`supervisor/src/catchup.rs`). GitHub does not retry failed deliveries. Every
+   15 minutes (claimed in the store, so only one instance runs it), the supervisor lists the App's
+   deliveries since its last run, plus one hour and at most 24 hours, and requests redelivery of
+   every event without a 2xx response, at most 3 times each.
+5. **Audit before action.** `jobs/<YYYY>/<MM>/<job>/record.md` is committed to the audit
+   repository. It contains the verbatim user prompt, the grant and its funding identities, the
+   budget, the model, the constitution hash and the worker release. A comment in the thread links
+   to it.
+6. **Launch** (`compute.rs`). On GCP: a Shielded VM (Secure Boot, vTPM, any machine type, hard
+   `maxRunDuration`, deleted on termination, no service account) booted from the published worker
+   image. On AWS: an EC2 instance from the published attestable worker AMI (UEFI, NitroTPM),
+   terminated on power-off. Neither image offers interactive access (`deploy/worker-image`).
+   Each worker also gets a blank scratch disk, which the image encrypts with a key generated at
+   boot. Before attesting, the worker checks that every mount is in memory, on the read-only
+   dm-verity root or on that encrypted disk (`worker/src/storage.rs`). Tools and the agent may
+   therefore write anything to the work directory.
+   Instance metadata / user data carries only the job id and supervisor URL.
+7. **Attestation** (`attest.rs`, `seal.rs`). The worker generates an X25519 key and obtains
+   evidence whose nonce is `SHA256(context ‖ job_id ‖ worker_pk)`:
+   * GCP (`vtpm.rs`): a TPM2 quote over PCRs 0–15 with the nonce as `extraData`, signed by the
+     vTPM's attestation key. The supervisor fetches the signing key from Compute Engine for
+     the expected project, zone, and instance name. It verifies the signature and nonce, checks
+     that the reported PCRs match the quote, and requires an approved PCR4 or PCR11 measurement.
+   * AWS (`attest.rs`): the NitroTPM attestation document (`nitro-tpm-attest`). The supervisor checks the
+     COSE_Sign1 ES384 signature, the certificate chain to the AWS Nitro root (fingerprint built
+     in), freshness, the nonce, the worker key (in `user_data`), and the TPM PCRs against the
+     published reference measurements of the worker AMI (PCR4 + PCR12, or PCR7).
+
+   Exactly one worker can attest per job.
+8. **Job hand-off.** The supervisor seals the job spec to the worker key. It contains the LLM
+   credentials (for Vertex, a short-lived access token instead of the key), a GitHub installation
+   token restricted *by GitHub* to the organization's repositories minus `audit`, `legal`,
+   `.github` and repositories under legal hold, with repository-level permissions only (no
+   administration), the budget and the deadline.
+9. **Agent loop** (`worker/src/main.rs`, `tools.rs`). The grant's model works at high effort.
+   The job keeps the model it started with. The job spec names it, and the worker refuses a model its release doesn't know. Anthropic
+   models get the Messages API with adaptive thinking, and their thinking blocks are passed back
+   unchanged. OpenAI models get the Responses API, stateless (`store: false`), and their
+   encrypted reasoning items are passed back unchanged (`llm/openai.rs`). There is no
+   server-side fallback to weaker models: a refusal ends the job.
+   Grants funded with a ChatGPT plan run Codex CLI instead (`worker/src/codex.rs`): `codex exec`
+   with the funder's `auth.json` in a private tmpfs directory, the constitution as developer
+   instructions, and every built-in tool that reads files or runs code switched off (shell,
+   unified exec, image viewer, web search, apps, plugins; read-only sandbox, no approvals). Its
+   only tools are the ones below, served over MCP by `ellmender-worker mcp-bridge`, which
+   forwards each call over a Unix socket to the worker process. The bash sandbox mounts neither
+   the login nor the socket. Codex runs only on the attested worker, never in the supervisor.
+   * `bash`: bubblewrap sandbox (user/pid/ipc/uts namespaces, clean environment, no network by
+     default, only `/work` writable). The sandbox holds no credentials.
+   * `git_clone` / `git_push`: authenticated in the agent process, with hooks disabled. Pushing to
+     a default branch is refused, so every change goes through a pull request.
+   * `github`: REST calls. Writes are allowed only under `/repos/<org>/<repo-in-scope>/…`, and
+     never to repository settings.
+   * `org_action`: a request to the supervisor (see below).
+   * `finish`.
+10. **Reports.** Every 10 turns and on every org action, the worker sends a sealed report. The
+    supervisor publishes the transcript chunk, executes org actions, enforces the budget, and
+    refreshes the token (the scope grows after a fork; Vertex tokens expire).
+11. **Org actions** (`org_actions.rs`) are checked in code. A fork needs a public upstream with a
+    licence on the allow-list. Repository names are validated. Reserved repositories and names
+    under legal hold are refused. The limit is 3 actions per job.
+12. **Spot capacity and resume.** Workers run on spot / preemptible VMs by default (funders can
+    opt out in the grant). The worker watches for the reclamation notice (GCP metadata
+    `instance/preempted`, AWS `spot/instance-action`), reports its transcript as `Interrupted`, and
+    stops. A monitor in the supervisor also notices workers that vanished without a report. The
+    supervisor terminates the old instance, launches a new one (on-demand after two interruptions,
+    at most 4 attempts, only with 15+ minutes left), and the new worker attests afresh. It gets a
+    condensed record of the earlier attempts and continues from what is on GitHub.
+13. **Finish.** The VM is terminated, the ledger is updated with the LLM cost and compute time,
+    and `result.md` is published. A watchdog enforces the deadline even if the worker
+    disappears.
+
+## Supervisor runtime
+
+The supervisor handles short requests and does all longer work as **tasks** (`tasks.rs`):
+processing a webhook event (GitHub waits only 10 seconds), starting work at a new grant's
+starting point, resuming an interrupted job, and the **tick** every minute. The tick checks
+deadlines and worker liveness, completes interrupted finishes, and runs the webhook catch-up
+when it is due.
+
+All state lives in a **store** (`store.rs`): items keyed by partition and sort key, with a version
+for compare-and-set and an optional expiry. It holds grants, job records, thread locks
+(one job per thread), delivery ids (dedupe), rate-limit counters and the catch-up schedule. Job
+records contain decrypted funder credentials and the worker's session keys, so they are
+encrypted with AES-256-GCM under a key derived from the envelope key, with their store key as
+associated data (a record cannot be moved to another job). They
+are updated with optimistic concurrency, and finishing is claimed step by step, so a worker's
+final report and a concurrent tick never settle a ledger or publish a result twice.
+
+| | Server mode (local development) | AWS Lambda (`deploy/terraform`) |
+|---|---|---|
+| HTTP | axum on `listen` | function URL of the `http` function |
+| Tasks | `tokio::spawn` | asynchronous invocation of the `tasks` function |
+| Tick | a 60-second loop | EventBridge Scheduler `rate(1 minute)` → `tasks` |
+| Store | `state_dir/state.json` (0600, atomic rename) | DynamoDB (conditional writes, TTL) |
+| Secrets, config | files | Secrets Manager, SSM Parameter Store |
+
+The binary switches to Lambda mode when `AWS_LAMBDA_RUNTIME_API` is set, and `ELLMENDER_ROLE`
+selects the function. AWS Lambda Web Functions, which run an ordinary HTTP server, would have
+removed the runtime contract, but they support only the Node.js runtime and HTTP events, so the
+classic `provided.al2023` contract is used (`lambda_http`, `lambda_runtime`). A restart or a new
+Lambda execution environment loses nothing: in-flight jobs continue from their records.
+
+## Takedowns
+
+A new issue in the `legal` repository is handled without any LLM. Every repository of the
+organization that the issue names is immediately made private (or archived, or only flagged,
+depending on configuration). It is added to `takedowns/index.json`, which removes it from every
+future worker token. The requester gets an acknowledgement and the operator is mentioned.
+
+## Why these choices
+
+* **Rust, small dependency set, hand-written SigV4.** Every AWS URL is built from an allow-list.
+  There is no SDK endpoint resolution or profile / environment configuration that a crafted input
+  could steer.
+* **Agent loop in the worker, not in the supervisor.** The funder pays for everything
+  expensive, and the supervisor stays a fixed-cost process.
+* **Cloud-vendor attestation, not hardware-vendor attestation.** The adversary is the funder,
+  who owns the cloud account, not the cloud provider (which the funder and the operator already
+  trust, and which serves the model in the Bedrock and Vertex cases anyway). A vTPM quote from a
+  Shielded VM or a Nitro instance proves which image booted; the image denies the account owner
+  any way in. Confidential VMs would add protection against the provider at the cost of machine
+  choice (GCP Confidential Space needs N2D / C2D / C3 and a container launcher), so they are not
+  used.
+* **Small supervisor state.** The store holds only active grants (envelopes still encrypted to
+  its key, deleted at expiry or revocation), in-flight jobs and short-lived bookkeeping. Losing it
+  loses in-flight jobs (their VMs time out by themselves) and active grants (funders submit them
+  again). Everything else is on GitHub and in the keys.
+* **Lambda instead of a server.** Workers need a cloud with attested VMs (GCP Shielded VM, AWS
+  NitroTPM), which smaller VPS providers do not offer, so the project depends on one of the big
+  clouds anyway. The supervisor only receives webhooks and makes API calls, so a function URL
+  removes the server, the domain and the TLS certificate from the operator's work, and costs
+  next to nothing at idle. Server mode remains for local development.
+* **Grants for a beneficiary instead of accounts or envelopes in comments.** There is no sign-up
+  and no payment processing. Binding a grant to a GitHub login makes the check on each mention
+  trivial ("does the author hold a grant?"), keeps encrypted credentials out of public threads,
+  lets one funder pay for another person's requests, and allows revocation.
+
+## Status and open work
+
+Implemented and unit-tested: envelope crypto (also tested against the browser implementation),
+the grant store, the state store (file backend; job records encrypted, versioned and bounded),
+the Lambda runtime contract (against a mock Runtime API, `scripts/lambda-contract-test.sh`), the
+Terraform module (`terraform test` with a mock provider), mention detection, webhook delivery dedupe and catch-up planning, policy, SigV4 (AWS test vector), webhook verification (GitHub test vector), GCP attestation claim
+checks, the worker channel, the Responses API translation, the model catalog and provider
+policy, sandbox path and scope checks.
+
+Not yet done or not yet verified:
+
+* **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
+  scratch storage. Production release measurements and the AWS attestable AMI remain pending.
+* **Bedrock Mantle signing name** (`BEDROCK_MANTLE_SIGNING_NAME`): check it against current AWS
+  documentation.
+* **Live end-to-end runs** against GitHub, GCP and AWS have not been done. Expect API details to
+  need adjustment, especially the discussion GraphQL.
+* **Reproducible worker builds** and publication of image ids and PCRs.
+* **The Lambda deployment** has not been applied to a real AWS account. The DynamoDB backend
+  (hand-written JSON protocol and SigV4) is not tested against DynamoDB.
+* **The grant endpoint** has been compiled and unit-tested but not exercised end to end against
+  GitHub; the funding page has not been tested in a browser against a running supervisor.
+* **Context management** for very long jobs (compaction) is not implemented. Jobs are bounded by
+  turns, budget and deadline instead.
+* **GPT-6.2 Sol** has not been called live. Its Bedrock route (Responses API on
+  `bedrock-runtime` with SigV4 service `bedrock` and the `global.` inference profile) follows the
+  Bedrock model card, which shows only API-key examples. Vertex AI lists the model as a private
+  preview without a documented endpoint, so Vertex is not offered for it yet.
+* **ChatGPT plan billing** ("Sign in with ChatGPT") is not supported.

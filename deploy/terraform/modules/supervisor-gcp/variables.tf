@@ -1,0 +1,74 @@
+variable "project_id" {
+  type = string
+}
+
+variable "region" {
+  description = "Region for Cloud Run, Cloud Tasks, Cloud Scheduler and the state bucket."
+  type        = string
+}
+
+variable "name" {
+  description = "Prefix for all resource names (keep it short: service accounts allow 30 characters)."
+  type        = string
+  default     = "ellmender"
+}
+
+variable "image" {
+  description = "Supervisor container image (scripts/build-image.sh), preferably by digest."
+  type        = string
+}
+
+variable "config" {
+  description = <<-EOT
+    Supervisor configuration (TOML, see ../supervisor-aws/supervisor.lambda.example.toml) WITHOUT
+    `public_url`, `listen`, `state_dir` and the `*_file` secret paths: the module sets public_url
+    to the service URL and the secret paths to the mounted Secret Manager secrets.
+  EOT
+  type        = string
+  validation {
+    condition     = !can(regex("(?m)^\\s*(public_url|listen|state_dir|github_app_key_file|github_webhook_secret_file|envelope_key_file)\\s*=", var.config))
+    error_message = "Remove public_url, listen, state_dir and the *_file settings from config."
+  }
+}
+
+variable "secrets_revision" {
+  description = "Bump after adding new secret versions so running services pick them up."
+  type        = string
+  default     = "1"
+}
+
+# Both services serve one request per instance (concurrency 1), which Cloud Run requires for
+# less than one vCPU. Instances are billed only while serving a request.
+
+variable "cpu" {
+  description = "vCPUs per instance (0.08 to 1 with concurrency 1)."
+  type        = string
+  default     = "0.25"
+}
+
+variable "memory" {
+  description = "Memory per instance (128Mi to 512Mi for cpu below 0.5)."
+  type        = string
+  default     = "256Mi"
+}
+
+variable "http_max_instances" {
+  description = "Concurrent public requests; the cost ceiling under abuse."
+  type        = number
+  default     = 4
+}
+
+variable "tasks_max_instances" {
+  description = "Concurrent background tasks (job starts, resumes, the tick)."
+  type        = number
+  default     = 3
+}
+
+variable "budget" {
+  description = "Optional monthly budget with alerts at 50/90/100% (to the billing account's admins)."
+  type = object({
+    billing_account = string
+    amount_usd      = number
+  })
+  default = null
+}

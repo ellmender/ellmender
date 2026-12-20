@@ -1,0 +1,92 @@
+# Operator guide
+
+You run the supervisor. It runs on AWS Lambda and costs next to nothing, because all inference
+and builds run in funders' clouds. There is no server, domain or certificate to look after.
+
+## 1. GitHub
+
+1. Create a **free organization**, e.g. `ellmender`. Add the repositories `audit` (public),
+   `legal` (public, with an issue template for takedown requests) and `proposals` (public,
+   discussions enabled).
+2. Create a **GitHub App** owned by the organization:
+   * Webhook URL `<supervisor public URL>/webhook` with a random secret (on Lambda, set it after
+     `terraform apply`).
+   * Repository permissions: Administration (read & write, used only by the supervisor for
+     forks, renames, archiving and takedowns), Contents, Issues, Pull requests, Discussions (read &
+     write), Metadata, Checks and Actions (read).
+   * Organization permissions: Administration (read & write, to create repositories).
+   * Events: Issues, Issue comment, Discussion, Discussion comment.
+   * Install it on the organization for **all repositories**.
+   [`deploy/terraform/github`](../deploy/terraform/github) records these App settings as a
+   manifest (`github-app.json`) and creates the three repositories with Terraform.
+3. Make the App the organization's operator. Keep your own account for emergencies and
+   counter-notices only.
+
+## 2. Supervisor on AWS Lambda
+
+Follow [deploy/terraform/README.md](../deploy/terraform/README.md). The public URL is the
+function URL, which Terraform prints and also writes into the configuration. All state is in a
+DynamoDB table, and the keys are in Secrets Manager.
+
+Commit the output of `terraform output -raw key_document_command` as
+`site/supervisor-key.json` (its `endpoint` is the function URL), and publish
+`site/` with GitHub Pages (`.github/workflows/pages.yml`), for example as the
+`ellmender-supervisor.github.io` repository. The workflow puts the endpoint's origin into the
+page's Content-Security-Policy. If the page is not served from the origin of `funding_page`, set
+`funding_origin` so that the browser may call `/v1/grants`.
+
+The table holds accepted grants, still encrypted to the envelope key, and in-flight jobs,
+encrypted with a key derived from it. Point-in-time recovery is on. Losing the table only means
+that funders submit their grants again.
+
+**Back up `envelope.key` and the App key offline.** Losing them only means rotating them (and
+funders submitting their grants again). Leaking `envelope.key` together with the table exposes
+the credentials of all active grants. Use a dedicated AWS account and restrict who can read the
+secret and the table; by default only the two function roles can.
+
+### Webhook delivery
+
+GitHub does not retry failed webhook deliveries. The supervisor lists the App's recent
+deliveries every 15 minutes (on the tick), and asks GitHub to redeliver those that failed (for
+example while the supervisor was restarting). No configuration is needed; the App's own
+credentials are used.
+
+## 3. Worker releases
+
+Build the worker image reproducibly as described in `deploy/worker-image/README.md`. One recipe
+produces both outputs:
+
+* **GCP**: a GCE image (`worker.gcp_image`) accessible from the sponsor project and the image's
+  reference PCRs (typically PCR4) in `gcp_attestation`. Any Shielded VM machine type
+  works (`worker.gcp_machine_type`, default `e2-standard-4`).
+* **AWS**: a public attestable AMI per supported region (`worker.aws_amis`), plus its reference
+  measurements (PCR4 + PCR12, or PCR7 with a custom Secure Boot database) in `aws_attestation`.
+  The AWS Nitro root fingerprint is built in.
+
+Publish the recipe, the image ids and the measurements, so that anyone can rebuild and compare.
+
+## 4. Constitution changes
+
+The constitution is compiled into both binaries, and its hash is published with every job.
+Change it only through a public PR to this repository. Release a new supervisor **and** worker
+together: a worker refuses to run under a supervisor with a different constitution.
+
+## 5. Legal
+
+* Point your organization profile and the `legal` repository README to an operator contact for
+  counter-notices.
+* `takedown_action = "make_private"` (the default) takes content down within seconds of a
+  request. Review every request, restore content after a valid counter-notice, and remove the
+  entry from `takedowns/index.json` in the audit repository.
+
+## 6. Local development
+
+`insecure_dev_mode = true` launches no VMs and accepts unattested workers. Run the worker by
+hand:
+
+```sh
+ellmender-worker --job-id <id from the supervisor log> --supervisor-url http://127.0.0.1:8080 \
+  --platform insecure-dev --workdir /tmp/work
+```
+
+Audit records of such jobs say `UNATTESTED`. Never enable this on a public deployment.

@@ -1,0 +1,39 @@
+# Configuration of the ellmender main instance (every option is described in
+# ../modules/supervisor-aws/supervisor.lambda.example.toml). The GCP module prepends public_url
+# (the Cloud Run service URL) and the paths of the secrets mounted from Secret Manager.
+org = "ellmender"
+bot_login = "ellmender[bot]"
+mention = "@ellmender"
+audit_repo = "audit"
+legal_repo = "legal"
+source_repo = "ellmender"   # ellmender's source and worker releases; reserved
+operator_login = "felixhuttmann"            # your GitHub login (mentioned on takedown requests)
+funding_page = "https://ellmender-http-844372224211.us-central1.run.app/fund/"
+
+github_app_id = 6090608
+
+takedown_action = "make_private"
+max_job_minutes = 180
+max_org_actions_per_job = 3
+
+[worker]
+# Prototype with Codex CLI, private to the test sponsor project (deploy/worker-image/README.md).
+gcp_image = "projects/ellmender-workspace/global/images/ellmender-codex-worker-prototype-v7"
+gcp_machine_type = "e2-standard-4"
+scratch_disk_gb = 100
+aws_instance_type = "m7i.xlarge"
+[worker.aws_amis]
+# "us-east-1" = "ami-…"   (once the worker AMI is published)
+
+# Both models; funders pick one per grant. Opus 5.5: Anthropic API, Bedrock, Vertex AI.
+# GPT-6.2 Sol: OpenAI API, Bedrock.
+[llm]
+models = ["claude-opus-5-5", "gpt-6.2-sol"]
+
+# PCR4 (the signed unified kernel image) of ellmender-codex-worker-prototype-v7, read from its
+# first boot (Cloud Build 19dc0602-4e53-4f0a-85f8-eaf85fa91846).
+[gcp_attestation]
+reference_measurements = [ { "4" = "d1ff5b32733afd563b81e6524cef8d27e281ebd82d171d17dbba9ab5fc2145ba" } ]
+
+[gcp_sponsors]
+ellmender-workspace = "felixhuttmann"

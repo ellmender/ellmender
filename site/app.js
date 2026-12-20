@@ -1,0 +1,221 @@
+import { sealEnvelope } from "./envelope.js";
+
+// Must match AWS_STANDARD_REGIONS in crates/core/src/policy.rs.
+const AWS_REGIONS = [
+  "us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1", "ca-west-1", "mx-central-1", "sa-east-1",
+  "eu-central-1", "eu-central-2", "eu-west-1", "eu-west-2", "eu-west-3", "eu-south-1", "eu-south-2", "eu-north-1",
+  "il-central-1", "me-south-1", "me-central-1", "af-south-1", "ap-east-1", "ap-east-2", "ap-south-1", "ap-south-2",
+  "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3",
+  "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", "ap-southeast-7",
+];
+
+const form = document.getElementById("form");
+const $ = (id) => document.getElementById(id);
+const regionSelect = $("aws_region");
+for (const r of AWS_REGIONS) regionSelect.add(new Option(r, r, r === "us-east-1", r === "us-east-1"));
+
+// Prefill from the link the ellmender posts: ?beneficiary=…&starting_point=…
+const params = new URLSearchParams(location.search);
+for (const k of ["beneficiary", "starting_point"]) {
+  if (params.get(k)) form.elements[k].value = params.get(k);
+}
+
+function usesDelegatedGcp() {
+  return form.elements.compute.value === "gcp" && form.elements.llm.value !== "vertex" && form.elements.gcp_delegated.checked;
+}
+
+function refresh() {
+  const llm = form.elements.llm.value;
+  const compute = form.elements.compute.value;
+  for (const el of document.querySelectorAll("[data-llm]")) el.hidden = el.dataset.llm !== llm;
+  const needAws = compute === "aws" || llm === "bedrock";
+  const needGcp = compute === "gcp" || llm === "vertex";
+  document.querySelector('[data-cloud="aws"]').hidden = !needAws;
+  document.querySelector('[data-cloud="gcp"]').hidden = !needGcp;
+  const delegated = usesDelegatedGcp();
+  $("delegated-option").hidden = compute !== "gcp" || llm === "vertex" || !policy?.delegated_gcp;
+  $("delegated-project").hidden = !delegated;
+  $("gcp-key").hidden = delegated;
+  form.elements.starting_point.disabled = delegated;
+}
+form.addEventListener("change", (ev) => (ev.target.name === "model" ? offerProviders() : refresh()));
+let policy = null;
+refresh();
+
+const pubDoc = fetch("supervisor-key.json").then((r) => {
+  if (!r.ok) throw new Error("could not load the supervisor public key");
+  return r.json();
+}).then((d) => {
+  if (d.kid === "UNCONFIGURED") throw new Error("This funding page has not been configured with a supervisor key yet.");
+  const u = new URL(d.endpoint);
+  if (u.protocol !== "https:" && u.hostname !== "localhost") throw new Error("the supervisor endpoint must use https");
+  d.endpoint = u.origin;
+  return d;
+});
+pubDoc.then((d) => { $("kid").textContent = d.kid; $("endpoint").textContent = d.endpoint; })
+  .catch((e) => ($("error").textContent = e.message));
+
+// Offer only the billing paths this supervisor accepts for its pinned model. (The supervisor
+// enforces this anyway; this only saves funders a rejected submission.)
+function offerProviders() {
+  const m = policy && policy.models.find((x) => x.id === form.elements.model.value);
+  const allowed = m ? m.providers : [];
+  let keep = false;
+  for (const el of document.querySelectorAll("[data-provider]")) {
+    const ok = allowed.includes(el.dataset.provider);
+    const input = el.querySelector("input");
+    el.hidden = !ok;
+    input.disabled = !ok;
+    if (!ok) input.checked = false;
+    keep ||= ok && input.checked;
+  }
+  if (!keep) {
+    const first = document.querySelector("[data-provider]:not([hidden]) input");
+    if (first) first.checked = true;
+  }
+  refresh();
+}
+pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
+  policy = p;
+  const box = $("models");
+  p.models.forEach((m, i) => {
+    const label = document.createElement("label");
+    const input = Object.assign(document.createElement("input"), { type: "radio", name: "model", value: m.id, checked: i === 0 });
+    label.append(input, " " + m.id);
+    box.append(label);
+  });
+  offerProviders();
+}).catch((e) => ($("error").textContent = e.message));
+
+async function call(method, path, { body, token } = {}) {
+  const { endpoint } = await pubDoc;
+  const headers = {};
+  if (body) headers["content-type"] = "application/json";
+  if (token) headers.authorization = `Bearer ${token}`;
+  let r;
+  try {
+    r = await fetch(endpoint + path, { method, headers, body: body && JSON.stringify(body), credentials: "omit" });
+  } catch {
+    throw new Error(`could not reach the supervisor at ${endpoint}`);
+  }
+  const text = await r.text();
+  if (!r.ok) throw new Error(text || `${r.status} ${r.statusText}`);
+  return JSON.parse(text);
+}
+
+// The access token's expiry (UNIX seconds) of a Codex login. The supervisor checks it again.
+function codexLoginExpiry(auth) {
+  const jwt = auth?.tokens?.access_token;
+  if (auth?.auth_mode !== "chatgpt" || typeof jwt !== "string") throw new Error("the file is not a ChatGPT login from Codex CLI");
+  const payload = JSON.parse(atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+  if (!Number.isInteger(payload.exp)) throw new Error("the Codex login has no expiry");
+  return payload.exp;
+}
+
+async function readCodexLogin(f) {
+  const file = f.elements.codex_auth.files[0];
+  if (!file) throw new Error("choose your Codex auth.json");
+  if (file.size > 32 * 1024) throw new Error("auth.json is unexpectedly large");
+  let auth;
+  try { auth = JSON.parse(await file.text()); } catch { throw new Error("auth.json is not valid JSON"); }
+  codexLoginExpiry(auth);
+  return auth;
+}
+
+function buildSecret(f, codexAuth) {
+  const v = (n) => f.elements[n].value.trim();
+  const llm = f.elements.llm.value;
+  const compute = f.elements.compute.value;
+  const secret = { llm, model: f.elements.model.value, compute, consent_publish_identity: f.elements.consent.checked };
+  if (compute === "aws" || llm === "bedrock") {
+    if (!v("aws_access_key_id") || !v("aws_secret_access_key")) throw new Error("AWS credentials are required");
+    secret.aws = { access_key_id: v("aws_access_key_id"), secret_access_key: v("aws_secret_access_key"), region: v("aws_region") };
+    if (v("aws_session_token")) secret.aws.session_token = v("aws_session_token");
+  }
+  if (usesDelegatedGcp()) {
+    if (!v("gcp_project")) throw new Error("a sponsor project ID is required");
+    secret.gcp = { delegated_project: v("gcp_project"), zone: v("gcp_zone") };
+  } else if (compute === "gcp" || llm === "vertex") {
+    let sa;
+    try { sa = JSON.parse(v("gcp_sa")); } catch { throw new Error("the service account key is not valid JSON"); }
+    if (sa.type !== "service_account") throw new Error("the GCP key must be a service account key");
+    if (sa.token_uri && sa.token_uri !== "https://oauth2.googleapis.com/token") throw new Error("unexpected token_uri in the key file");
+    secret.gcp = { service_account: sa, zone: v("gcp_zone") };
+  }
+  if (llm === "anthropic") {
+    if (!v("anthropic_api_key")) throw new Error("an Anthropic API key is required");
+    secret.anthropic_api_key = v("anthropic_api_key");
+  }
+  if (llm === "openai") {
+    if (!v("openai_api_key")) throw new Error("an OpenAI API key is required");
+    secret.openai_api_key = v("openai_api_key");
+  }
+  if (llm === "chatgpt") secret.codex_auth = codexAuth;
+  return secret;
+}
+
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("error").textContent = "";
+  $("submit").disabled = true;
+  try {
+    const f = form;
+    const now = Math.floor(Date.now() / 1000);
+    const codexAuth = f.elements.llm.value === "chatgpt" ? await readCodexLogin(f) : undefined;
+    let expiresAt = now + Number(f.elements.days.value) * 86400;
+    if (codexAuth) {
+      // Jobs must end before the login's access token expires (see crates/core/src/chatgpt.rs).
+      const usableUntil = codexLoginExpiry(codexAuth) - (policy?.max_job_minutes ?? 180) * 60;
+      if (usableUntil <= now + 3600) throw new Error("this Codex login expires too soon: run any Codex command to refresh it, then choose auth.json again");
+      expiresAt = Math.min(expiresAt, usableUntil);
+    }
+    const grant = {
+      beneficiary: f.elements.beneficiary.value.trim().replace(/^@/, ""),
+      starting_point: usesDelegatedGcp() ? undefined : f.elements.starting_point.value.trim() || undefined,
+      expires_at: expiresAt,
+      budget: { max_llm_usd: Number(f.elements.max_llm_usd.value), max_compute_hours: Number(f.elements.max_compute_hours.value) },
+      spot: f.elements.spot.checked,
+    };
+    const secret = buildSecret(f, codexAuth);
+    const { envelope } = await sealEnvelope(await pubDoc, grant, secret);
+    const res = await call("POST", "/v1/grants", { body: { envelope } });
+    // Forget the plaintext credentials as far as a page can.
+    for (const el of f.querySelectorAll('input[type="password"], input[type="file"], textarea')) el.value = "";
+    $("r-grant").textContent = res.grant_id;
+    $("r-beneficiary").textContent = "@" + res.beneficiary;
+    $("r-who").textContent = res.beneficiary;
+    $("r-expiry").textContent = new Date(res.expires_at * 1000).toUTCString();
+    const id = res.funding_identity;
+    $("r-identity").textContent = `${id.compute.provider} ${id.compute.account_id}; model via ${id.llm.provider} ${id.llm.account_id}`;
+    $("r-audit").href = res.audit_url;
+    $("r-audit").textContent = res.audit_url;
+    $("r-start").textContent = res.started_on || "nothing yet: waiting for a mention";
+    $("r-token").value = res.revocation_token;
+    $("revoke").elements.grant_id.value = res.grant_id;
+    $("result").hidden = false;
+    $("result").scrollIntoView({ behavior: "smooth" });
+  } catch (e) {
+    $("error").textContent = e.message || String(e);
+  } finally {
+    $("submit").disabled = false;
+  }
+});
+
+$("copy").addEventListener("click", async () => {
+  await navigator.clipboard.writeText(`grant ${$("r-grant").textContent}\nrevocation token ${$("r-token").value}`);
+  $("copy").textContent = "Copied";
+});
+
+$("revoke").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  $("revoke-status").textContent = "";
+  try {
+    const id = f.elements.grant_id.value.trim();
+    await call("DELETE", `/v1/grants/${encodeURIComponent(id)}`, { token: f.elements.token.value.trim() });
+    f.elements.token.value = "";
+    $("revoke-status").textContent = `Grant ${id} revoked. Running jobs it paid for are being stopped.`;
+  } catch (e) {
+    $("revoke-status").textContent = e.message || String(e);
+  }
+});

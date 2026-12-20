@@ -1,0 +1,120 @@
+use std::collections::HashMap;
+
+use anyhow::Result;
+use ellmender_core::attest::AttestedWorker;
+use ellmender_core::compute::InstanceHandle;
+use ellmender_core::envelope::{Header, SupervisorKey};
+use ellmender_core::gcp::GcpToken;
+use ellmender_core::github::{App, Gh, Thread};
+use ellmender_core::llm::Usage;
+use ellmender_core::policy::SecretPayload;
+use ellmender_core::seal::Session;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+use crate::aws::Aws;
+use crate::config::Config;
+use crate::grants::Grants;
+use crate::store::{StateCipher, Store};
+use crate::tasks::Dispatcher;
+
+pub struct AppState {
+    pub cfg: Config,
+    pub key: SupervisorKey,
+    pub webhook_secret: Vec<u8>,
+    pub app: App,
+    pub http: reqwest::Client,
+    /// Grants, jobs, locks, delivery ids, counters. A file in server mode, DynamoDB on Lambda.
+    pub store: Store,
+    /// Encrypts job records (worker session keys, funders' credentials) at rest.
+    pub cipher: StateCipher,
+    pub dispatcher: Dispatcher,
+    /// The supervisor's own AWS access (Lambda mode only).
+    pub aws: Option<Aws>,
+    /// Per-process cache of funders' GCP access tokens, by job id.
+    pub gcp_tokens: Mutex<HashMap<String, (GcpToken, i64)>>,
+}
+
+impl AppState {
+    pub async fn gh(&self) -> Result<Gh> {
+        self.app.client().await
+    }
+
+    pub fn grants(&self) -> Grants<'_> {
+        Grants { store: &self.store, key: &self.key }
+    }
+}
+
+/// Set once a job is being finished; each step is claimed before it is done, so concurrent
+/// finishers (a worker's final report, the tick) never settle or publish twice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Finishing {
+    pub summary: String,
+    pub by_worker: bool,
+    pub at: i64,
+    #[serde(default)]
+    pub settled: bool,
+    #[serde(default)]
+    pub published: bool,
+}
+
+/// An in-flight job, kept (encrypted) in the state store between requests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub header: Header,
+    pub secret: SecretPayload,
+    pub thread: Thread,
+    pub thread_key: String,
+    pub prompt: String,
+    pub audit_dir: String,
+    pub audit_url: String,
+    pub started_at: i64,
+    pub deadline: i64,
+    pub max_llm_usd: f64,
+    pub instance: Option<InstanceHandle>,
+    /// Set once a worker has attested. A job accepts exactly one attested worker per attempt.
+    pub session: Option<Session>,
+    pub attested: Option<AttestedWorker>,
+    pub github_repos: Vec<String>,
+    /// Usage reported by the current worker (workers report cumulative usage for their attempt).
+    pub usage: Usage,
+    /// Usage of earlier, interrupted attempts.
+    pub usage_base: Usage,
+    /// 1-based number of the current worker attempt.
+    pub attempts: u32,
+    /// Spot interruptions so far.
+    pub interruptions: u32,
+    /// Recent transcript entries across attempts, used to brief a resumed worker.
+    pub transcript_tail: Vec<serde_json::Value>,
+    pub transcript_parts: u32,
+    pub org_actions_done: usize,
+    pub finishing: Option<Finishing>,
+}
+
+impl Job {
+    /// The job's model (resolved and stored in the secret when the job started).
+    pub fn model(&self) -> &'static ellmender_core::policy::Model {
+        let id = self.secret.model.as_deref().unwrap_or(ellmender_core::policy::MODELS[0].id);
+        ellmender_core::policy::model(id).unwrap_or(&ellmender_core::policy::MODELS[0])
+    }
+
+    pub fn total_usage(&self) -> Usage {
+        let mut u = self.usage_base.clone();
+        u.add(&self.usage);
+        u
+    }
+
+    /// Spot as requested by the grant, until it has been interrupted twice.
+    pub fn use_spot(&self) -> bool {
+        self.header.spot && self.interruptions < 2
+    }
+
+    /// Keep the transcript tail small enough for a store item (DynamoDB: 400 KB per item).
+    pub fn trim_tail(&mut self, max_bytes: usize) {
+        let mut size: usize = self.transcript_tail.iter().map(|v| v.to_string().len()).sum();
+        while size > max_bytes && !self.transcript_tail.is_empty() {
+            size -= self.transcript_tail.remove(0).to_string().len();
+        }
+    }
+}

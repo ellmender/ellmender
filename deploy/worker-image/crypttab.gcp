@@ -1,0 +1,6 @@
+# /etc/crypttab of the GCE worker image. The supervisor attaches a blank disk named
+# ellmender-scratch to every worker. Plain dm-crypt with /dev/urandom as key file: the key is
+# generated at boot, exists only in kernel memory, and dies with the VM, so snapshots of the disk
+# are unreadable. tmp=ext4 formats the mapping on every boot. No nofail: without the scratch disk
+# the worker does not start (RequiresMountsFor).
+scratch /dev/disk/by-id/google-ellmender-scratch /dev/urandom plain,cipher=aes-xts-plain64,size=512,sector-size=4096,tmp=ext4

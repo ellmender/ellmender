@@ -1,0 +1,31 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo test --workspace --locked
+      - run: ./scripts/compat-test.sh
+      - run: ./scripts/lambda-contract-test.sh
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dir: [modules/supervisor-aws, modules/supervisor-gcp, ellmender, github, examples/aws/bootstrap, examples/aws/instance]
+    defaults:
+      run:
+        working-directory: deploy/terraform/${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+      - run: if [ -d tests ]; then terraform test; fi

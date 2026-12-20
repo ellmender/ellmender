@@ -1,0 +1,32 @@
+# Runs the worker once per boot on the attestable worker image, then powers the VM off.
+# On AWS the instance is launched with InstanceInitiatedShutdownBehavior=terminate, so power-off
+# terminates it (and its EBS volumes). On GCP the supervisor deletes the stopped VM.
+# Console output is readable by the funder (GCP serial port output, EC2 console output): the
+# worker never logs secrets.
+[Unit]
+Description=ellmender worker
+After=network-online.target
+Wants=network-online.target
+# The encrypted scratch disk (crypttab, fstab). Without it the worker does not start.
+RequiresMountsFor=/var/lib/ellmender
+
+[Service]
+Type=oneshot
+Environment=RUST_LOG=info
+# ELLMENDER_PLATFORM=aws-nitro-tpm or gcp-shielded-vm, fixed at image build time.
+EnvironmentFile=/usr/lib/ellmender/platform.env
+# The worker binary is downloaded at every boot from the latest GitHub release (start-worker).
+ExecStart=/usr/lib/ellmender/start-worker --workdir /var/lib/ellmender/work
+ExecStopPost=/usr/bin/systemctl --no-block poweroff
+# Hard ceiling independent of the supervisor's watchdog.
+RuntimeMaxSec=6h
+# The funder can snapshot every disk of the running VM. The worker refuses to run unless every
+# mount is in memory, read-only dm-verity, or plain
+# dm-crypt with a boot-time key, swap is encrypted, and no crash kernel or pstore backend is
+# active (crates/worker/src/storage.rs).
+# The worker never logs secrets, but tools might print anything: their output goes only to the
+# supervisor over the attested channel, never to the console.
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

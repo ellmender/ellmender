@@ -1,0 +1,55 @@
+# ellmender supervisor configuration for server mode (`ellmender-supervisor serve`), used for
+# local development. Copy to supervisor.toml (git-ignored). For a deployment, see deploy/terraform
+# and its supervisor.lambda.example.toml.
+listen = "127.0.0.1:8080"
+# Must be https unless insecure_dev_mode = true (then e.g. "http://127.0.0.1:8080").
+public_url = "https://supervisor.example.org"
+org = "ellmender"
+bot_login = "ellmender[bot]"
+mention = "@ellmender"
+audit_repo = "audit"
+legal_repo = "legal"
+operator_login = "your-github-login"
+funding_page = "https://ellmender-supervisor.github.io/"
+# Origin allowed to call /v1/grants from the browser; defaults to the origin of funding_page.
+# funding_origin = "https://ellmender-supervisor.github.io"
+# The state store (state.json): grants, still encrypted to the envelope key, and encrypted job
+# records.
+state_dir = "state"
+
+github_app_id = 123456
+github_app_key_file = "secrets/github-app.pem"
+github_webhook_secret_file = "secrets/webhook-secret"
+envelope_key_file = "secrets/envelope.key"
+
+takedown_action = "make_private"   # make_private | archive | notify_operator
+max_job_minutes = 180
+max_org_actions_per_job = 3
+
+# Published, reproducibly built worker releases (deploy/worker-image).
+[worker]
+gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
+gcp_machine_type = "e2-standard-4"   # any Shielded VM machine type
+scratch_disk_gb = 100               # blank disk per worker, encrypted with a key generated at boot
+aws_instance_type = "m7i.xlarge"     # any NitroTPM-capable Nitro instance type
+[worker.aws_amis]
+# Published attestable worker AMIs.
+# "us-east-1" = "ami-0123456789abcdef0"
+
+# Google's vTPM CA and the reference measurements of the published GCE worker image.
+# [gcp_attestation]
+# root_cert_sha256 = ["<sha256 hex>"]
+# reference_measurements = [ { "4" = "<sha256 hex>" } ]
+
+# Reference measurements of the published worker AMIs (NitroTPM). The AWS Nitro root certificate
+# fingerprint is built in.
+# [aws_attestation]
+# reference_measurements = [ { "4" = "<sha384 hex>", "12" = "<sha384 hex>" } ]
+
+# The models jobs may use (a funder picks one of these in the grant; the first is the default) and
+# the billing paths funders may pay through. Models this release knows, with their paths:
+#   claude-opus-5-5   anthropic, bedrock, vertex
+#   gpt-6.2-sol       openai, bedrock
+[llm]
+models = ["claude-opus-5-5"]
+# providers = ["bedrock", "vertex"]   # default: every path each model is served through
