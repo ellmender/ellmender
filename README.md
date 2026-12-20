@@ -24,28 +24,38 @@ and cannot be swapped out.
 ## How it works
 
 ```mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 30, "width": 120, "messageMargin": 24}}}%%
 sequenceDiagram
-    participant F as Funder (browser)
-    participant B as Beneficiary
-    participant G as GitHub (org)
-    participant S as Supervisor (small VM)
-    participant W as Worker (attested VM in funder's cloud)
-    participant L as LLM provider (funder's key)
-    F->>F: encrypt credentials to the supervisor key,<br/>with beneficiary login + budget + expiry
-    F->>S: POST /v1/grants
-    S->>L: introspect funding identity (org/account ids)
-    S->>G: publish grant record (beneficiary, identities)
-    B->>G: mention @ellmender in a public issue/discussion
+    actor F as Funder
+    actor B as Beneficiary
+    participant G as GitHub<br/>(ellmender org)
+    participant S as Supervisor<br/>(trusted<br/>ellmender-supervisor<br/>cloud account)
+    participant W as Worker VM<br/>(funder's cloud)
+    participant L as LLM<br/>(funder's account)
+
+    Note over F,L: 1 · Funding
+    F->>S: funding grant
+    Note right of S: credentials, beneficiary,<br/>model, budget, expiry.<br/>Supervisor checks<br/>who pays.
+    S->>G: publish grant record
+
+    Note over F,L: 2 · Proposal
+    B->>G: @mention ellmender<br/>in a public issue<br/>or discussion
     G->>S: webhook
-    S->>G: publish audit record (prompt) BEFORE acting
-    S->>W: launch VM from the published worker image
-    W->>S: vTPM attestation (boot PCRs, nonce = H(job, worker key))
-    S->>W: sealed job: LLM creds + repo-scoped GitHub token
-    W->>L: agent loop with the grant's model
-    W->>G: branches, PRs, reviews, comments (scoped token)
-    W->>S: sealed transcript + org actions (fork / create / archive)
-    S->>G: publish transcript, apply org actions after hard checks
-    S->>W: terminate VM, settle budget ledger
+    S->>G: publish prompt to<br/>the audit log first
+
+    Note over F,L: 3 · Attested work
+    S->>W: start VM from the<br/>published image
+    W->>S: attestation: proves<br/>it booted that image
+    S->>W: credentials +<br/>repo-scoped token
+    loop until done
+        W->>L: model calls
+    end
+    W->>G: PRs, reviews, comments
+    W->>S: transcript +<br/>org actions
+
+    Note over F,L: 4 · Publication
+    S->>G: publish transcript,<br/>apply checked<br/>org actions
+    S->>W: stop VM,<br/>record spend
 ```
 
 * **Funding grants** (`site/`, `crates/core/src/envelope.rs`, `crates/supervisor/src/grants.rs`):
