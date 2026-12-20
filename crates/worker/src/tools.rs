@@ -94,15 +94,20 @@ pub fn definitions() -> Value {
         {
             "name": "org_action",
             "description": "Request an organization-level action from the supervisor: fork a free-software repository into the \
-                organization, create a new repository, or archive one. The supervisor applies hard rules (e.g. license allow-list) \
-                and returns the result.",
+                organization, create a new repository, archive one, or release a repository's Python package to PyPI. \
+                A PyPI release takes two actions: build_python_dists (repo, ref) builds the sdist and wheels of that commit \
+                in a fixed build workflow; once its run has succeeded, publish_pypi (repo, sha) uploads them as the PyPI \
+                project \"ellmender-<repo>\" (the distribution name in pyproject.toml must be exactly that; the import name \
+                stays the same). The supervisor applies hard rules (e.g. license allow-list) and returns the result.",
             "input_schema": {"type": "object", "additionalProperties": false, "required": ["action", "rationale"], "properties": {
-                "action": {"type": "string", "enum": ["fork", "create_repo", "archive"]},
+                "action": {"type": "string", "enum": ["fork", "create_repo", "archive", "build_python_dists", "publish_pypi"]},
                 "upstream": {"type": "string", "description": "fork: owner/name of the upstream"},
                 "name": {"type": "string", "description": "fork: new name (optional); create_repo: name"},
                 "description": {"type": "string"},
                 "license_spdx": {"type": "string", "description": "create_repo: SPDX id of the license"},
-                "repo": {"type": "string", "description": "archive: repository name"},
+                "repo": {"type": "string", "description": "archive, build_python_dists, publish_pypi: repository name"},
+                "ref": {"type": "string", "description": "build_python_dists: branch, tag or commit to build"},
+                "sha": {"type": "string", "description": "publish_pypi: the full commit id that build_python_dists reported"},
                 "rationale": {"type": "string"}
             }}
         },
@@ -176,6 +181,10 @@ impl Toolbox {
                         rationale,
                     },
                     Some("archive") => OrgAction::Archive { repo: s("repo").context("repo")?, rationale },
+                    Some("build_python_dists") => {
+                        OrgAction::BuildPythonDists { repo: s("repo").context("repo")?, git_ref: s("ref").context("ref")?, rationale }
+                    }
+                    Some("publish_pypi") => OrgAction::PublishPypi { repo: s("repo").context("repo")?, sha: s("sha").context("sha")?, rationale },
                     _ => bail!("unknown action"),
                 };
                 self.pending_org_actions.push(action);

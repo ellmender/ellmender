@@ -168,7 +168,7 @@ pub async fn query_action(
     Ok(text)
 }
 
-pub(crate) fn truncate(s: &str, n: usize) -> &str {
+pub fn truncate(s: &str, n: usize) -> &str {
     match s.char_indices().nth(n) {
         Some((i, _)) => &s[..i],
         None => s,

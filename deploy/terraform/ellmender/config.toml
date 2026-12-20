@@ -14,7 +14,9 @@ github_app_id = 6090608
 
 takedown_action = "make_private"
 max_job_minutes = 180
-max_org_actions_per_job = 3
+# A fork and its first PyPI release take three (fork, build_python_dists, publish_pypi), with
+# room for a rebuild.
+max_org_actions_per_job = 6
 
 [worker]
 # Prototype with Codex CLI, private to the test sponsor project (deploy/worker-image/README.md).
@@ -34,6 +36,14 @@ models = ["claude-opus-5-5", "gpt-6.2-sol"]
 # first boot (Cloud Build 19dc0602-4e53-4f0a-85f8-eaf85fa91846).
 [gcp_attestation]
 reference_measurements = [ { "4" = "91a08d02368e34ddbe79eaaab5bc8808ed3d83ade145e38db333864bd4450c26" } ]
+
+# Python releases (crates/supervisor/src/pypi.rs): repository <repo> publishes the PyPI project
+# ellmender-<repo>, built by the workflow of the reserved repository "dists". TestPyPI until the
+# flow has been tried end to end; the token is the secret ellmender-pypi-test (main.tf).
+[pypi]
+index = "testpypi"
+project_prefix = "ellmender-"
+dists_repo = "dists"
 
 [gcp_sponsors]
 ellmender-workspace = "felixhuttmann"

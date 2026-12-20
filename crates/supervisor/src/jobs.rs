@@ -662,6 +662,7 @@ pub(crate) mod store_tests {
             cipher: crate::store::StateCipher::new(key.state_key()),
             key,
             webhook_secret: b"s".to_vec(),
+            pypi_token: None,
             http,
             store: crate::store::Store::File(crate::store::FileStore::open(path).unwrap()),
             dispatcher: crate::tasks::Dispatcher::Local,

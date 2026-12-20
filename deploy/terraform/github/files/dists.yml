@@ -1,0 +1,84 @@
+# Builds the Python distributions (sdist and wheels) of a repository of this organization at one
+# commit. The ellmender supervisor starts it with a repository_dispatch event ("build_python_dists")
+# and, on request ("publish_pypi"), uploads the artifacts of a successful run to PyPI after its
+# own checks. The run title binds a run to its inputs; the supervisor looks runs up by it.
+#
+# Managed by Terraform (deploy/terraform/github in the ellmender repository): edits here are
+# overwritten. The build runs the project's own code, so this repository holds no secrets, the
+# token has no permissions, and nothing is cached between runs.
+name: dists
+run-name: dists ${{ github.event.client_payload.repo }}@${{ github.event.client_payload.sha }}
+on:
+  repository_dispatch:
+    types: [build]
+permissions: {}
+jobs:
+  sdist:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      pure: ${{ steps.build.outputs.pure }}
+    steps:
+      - name: Check the inputs
+        env:
+          REPO: ${{ github.event.client_payload.repo }}
+          SHA: ${{ github.event.client_payload.sha }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ && "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid inputs"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/${{ github.event.client_payload.repo }}
+          ref: ${{ github.event.client_payload.sha }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Build the sdist, and a wheel from it
+        id: build
+        run: |
+          python3 -m venv /tmp/build && /tmp/build/bin/pip install -q build
+          /tmp/build/bin/python -m build --outdir dist .
+          # A pure-Python wheel works everywhere: publish it, and skip the platform builds.
+          if ls dist/*-none-any.whl >/dev/null 2>&1; then
+            echo "pure=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f dist/*.whl
+            echo "pure=false" >> "$GITHUB_OUTPUT"
+          fi
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dists-sdist
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  wheels:
+    needs: sdist
+    if: needs.sdist.outputs.pure != 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/${{ github.event.client_payload.repo }}
+          ref: ${{ github.event.client_payload.sha }}
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the wheels (cibuildwheel, with the project's own [tool.cibuildwheel] settings)
+        shell: bash
+        run: |
+          python -m pip install -q "cibuildwheel>=3,<4"
+          python -m cibuildwheel --output-dir wheelhouse
+          ls -l wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dists-wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+          retention-days: 14

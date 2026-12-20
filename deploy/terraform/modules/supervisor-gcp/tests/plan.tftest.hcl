@@ -34,6 +34,21 @@ run "plan" {
   }
 }
 
+run "pypi_token" {
+  command = apply
+  variables {
+    pypi_token_secret = "ellmender-pypi-test"
+  }
+  assert {
+    condition     = google_secret_manager_secret.secrets["pypi_token"].secret_id == "ellmender-pypi-test"
+    error_message = "the PyPI token secret is managed with the others"
+  }
+  assert {
+    condition     = strcontains(google_secret_manager_secret_version.config.secret_data, "\npypi_token_file = \"/secrets/pypi/token\"\n")
+    error_message = "the config points at the mounted PyPI token"
+  }
+}
+
 run "config_with_public_url_is_rejected" {
   command = plan
   variables {

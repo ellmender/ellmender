@@ -86,6 +86,12 @@ pub enum OrgAction {
     },
     CreateRepo { name: String, description: String, license_spdx: String, rationale: String },
     Archive { repo: String, rationale: String },
+    /// Build the sdist and wheels of an organization repository at `git_ref` (branch, tag or
+    /// commit) in the reserved dists repository.
+    BuildPythonDists { repo: String, git_ref: String, rationale: String },
+    /// Publish the distributions of a successful `build_python_dists` run of `repo` at commit
+    /// `sha` to PyPI, as the project `<prefix><repo>`.
+    PublishPypi { repo: String, sha: String, rationale: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

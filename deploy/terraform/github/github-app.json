@@ -17,7 +17,8 @@
     "checks": "read",
     "actions": "read",
     "metadata": "read",
-    "organization_administration": "write"
+    "organization_administration": "write",
+    "workflows": "write"
   },
   "default_events": ["issues", "issue_comment", "discussion", "discussion_comment"]
 }

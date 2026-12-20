@@ -75,10 +75,17 @@ module "supervisor" {
   name       = "ellmender"
   image      = "${local.image_repository}/supervisor@${local.image_digest}"
   config     = local.config
+  # A TestPyPI token for now (created by hand 2026-12-20, imported below); see [pypi] in config.toml.
+  pypi_token_secret = "ellmender-pypi-test"
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1
   depends_on          = [google_project_service.apis]
+}
+
+import {
+  to = module.supervisor.google_secret_manager_secret.secrets["pypi_token"]
+  id = "projects/${local.project_id}/secrets/ellmender-pypi-test"
 }
 
 # Refuse to deploy with placeholders left in.

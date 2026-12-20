@@ -105,15 +105,30 @@
     refreshes the token (the scope grows after a fork; Vertex tokens expire).
 11. **Org actions** (`org_actions.rs`) are checked in code. A fork needs a public upstream with a
     licence on the allow-list. Repository names are validated. Reserved repositories and names
-    under legal hold are refused. The limit is 3 actions per job.
-12. **Spot capacity and resume.** Workers run on spot / preemptible VMs by default (funders can
+    under legal hold are refused. The limit is 3 actions per job (configurable).
+12. **PyPI releases** (`pypi.rs`) are two org actions, and the worker never sees the PyPI token.
+    `build_python_dists` resolves a ref of a repository in the job's scope to a commit and sends
+    a `repository_dispatch` event to the reserved `dists` repository. Its fixed workflow
+    (`deploy/terraform/github/files/dists.yml`) builds the sdist and, unless the project is pure
+    Python, wheels with cibuildwheel on Linux (x86_64, aarch64), Windows and macOS. The run
+    is titled `dists <repo>@<sha>`. Builds run the project's code, so they never run in the
+    supervisor, and never in the source repository, whose releases worker VMs boot.
+    `publish_pypi` finds the successful run by that title and hands the upload to a task.
+    The task downloads the artifacts and checks every file: the name and version in its
+    metadata match the file name, the project is `<project_prefix><repo>`, all files have one
+    version, and no Linux wheel lacks a manylinux / musllinux tag. It then uploads the files with
+    the account-wide token. PyPI creates the project on the first upload. The outcome goes to
+    the audit log (`pypi-<run>.md`) and the proposal thread. Binding the project name to the
+    repository name stands in for the namespaces PyPI lacks: a job can publish only the
+    projects of repositories it may write to.
+13. **Spot capacity and resume.** Workers run on spot / preemptible VMs by default (funders can
     opt out in the grant). The worker watches for the reclamation notice (GCP metadata
     `instance/preempted`, AWS `spot/instance-action`), reports its transcript as `Interrupted`, and
     stops. A monitor in the supervisor also notices workers that vanished without a report. The
     supervisor terminates the old instance, launches a new one (on-demand after two interruptions,
     at most 4 attempts, only with 15+ minutes left), and the new worker attests afresh. It gets a
     condensed record of the earlier attempts and continues from what is on GitHub.
-13. **Finish.** The VM is terminated, the ledger is updated with the LLM cost and compute time,
+14. **Finish.** The VM is terminated, the ledger is updated with the LLM cost and compute time,
     and `result.md` is published. A watchdog enforces the deadline even if the worker
     disappears.
 

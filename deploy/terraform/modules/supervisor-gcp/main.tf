@@ -5,8 +5,8 @@
 # * Cloud Tasks queue: the http service enqueues tasks for the tasks service.
 # * Cloud Scheduler: {"kind":"tick"} to the tasks service every minute.
 # * Cloud Storage bucket: the state store (grants, encrypted job records, locks, counters).
-# * Secret Manager: the three secrets (values added out of band) and the configuration, mounted
-#   into the containers as files.
+# * Secret Manager: the three secrets (values added out of band), the optional PyPI token, and the
+#   configuration, mounted into the containers as files.
 #
 # The public URL is Cloud Run's deterministic service URL, so the configuration can contain it
 # without a dependency cycle.
@@ -32,17 +32,23 @@ locals {
   tasks_url  = "https://${local.tasks_name}-${data.google_project.this.number}.${var.region}.run.app"
 
   # Where the secrets appear in the containers (one directory per Secret Manager secret).
-  secret_files = {
+  base_secret_files = {
     github_app_key = { secret = "${var.name}-github-app-key", dir = "/secrets/github-app", file = "key.pem" }
     webhook_secret = { secret = "${var.name}-webhook-secret", dir = "/secrets/webhook", file = "secret" }
     envelope_key   = { secret = "${var.name}-envelope-key", dir = "/secrets/envelope", file = "key" }
   }
+  # The PyPI token, only when var.pypi_token_secret names a secret.
+  pypi_files = var.pypi_token_secret == null ? {} : {
+    pypi_token = { secret = var.pypi_token_secret, dir = "/secrets/pypi", file = "token" }
+  }
+  secret_files = merge(local.base_secret_files, local.pypi_files)
 
   config = join("\n", [
     "public_url = \"${local.public_url}\"",
     "github_app_key_file = \"${local.secret_files.github_app_key.dir}/${local.secret_files.github_app_key.file}\"",
     "github_webhook_secret_file = \"${local.secret_files.webhook_secret.dir}/${local.secret_files.webhook_secret.file}\"",
     "envelope_key_file = \"${local.secret_files.envelope_key.dir}/${local.secret_files.envelope_key.file}\"",
+    var.pypi_token_secret == null ? "" : "pypi_token_file = \"${local.pypi_files.pypi_token.dir}/${local.pypi_files.pypi_token.file}\"",
     var.config,
   ])
 }

@@ -134,3 +134,40 @@ import {
   to       = github_repository_file.readme[each.key]
   id       = "${each.key}:README.md:main"
 }
+
+# Builds the Python distributions that the supervisor publishes to PyPI (publish_pypi). The
+# supervisor reserves it (config [pypi] dists_repo): jobs never get write access, because its
+# workflow decides what is built. Builds run untrusted project code, so they run here and never
+# in the source repository, whose releases worker VMs boot.
+resource "github_repository" "dists" {
+  name               = "dists"
+  description        = "Builds the Python distributions that ellmender publishes to PyPI"
+  visibility         = "public"
+  has_issues         = false
+  has_discussions    = false
+  has_projects       = false
+  has_wiki           = false
+  auto_init          = true
+  archive_on_destroy = true
+
+  lifecycle {
+    ignore_changes = [auto_init]
+  }
+}
+
+resource "github_repository_file" "dists_readme" {
+  repository          = github_repository.dists.name
+  file                = "README.md"
+  content             = file("${path.module}/files/dists-README.md")
+  commit_message      = "Explain what this repository is for"
+  overwrite_on_create = true
+}
+
+# Committing a workflow needs the App's `workflows` permission (github-app.json).
+resource "github_repository_file" "dists_workflow" {
+  repository          = github_repository.dists.name
+  file                = ".github/workflows/dists.yml"
+  content             = file("${path.module}/files/dists.yml")
+  commit_message      = "Update the build workflow"
+  overwrite_on_create = true
+}

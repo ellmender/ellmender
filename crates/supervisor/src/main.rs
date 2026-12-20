@@ -17,6 +17,7 @@ mod google;
 mod grants;
 mod jobs;
 mod org_actions;
+mod pypi;
 mod state;
 mod store;
 mod takedown;
@@ -86,6 +87,24 @@ enum Cmd {
     },
     /// Print the SHA-256 of the compiled-in constitution.
     Constitution,
+    /// Check distribution files with the same rules as `publish_pypi` and upload them: for the
+    /// operator, and to try the PyPI token. The files must belong to `<prefix><repo>`.
+    PublishPypi {
+        /// `pypi` or `testpypi`.
+        #[arg(long, default_value = "testpypi")]
+        index: String,
+        #[arg(long)]
+        token_file: PathBuf,
+        #[arg(long, default_value = "ellmender-")]
+        prefix: String,
+        /// Repository name inside the organization.
+        #[arg(long)]
+        repo: String,
+        /// Only check, do not upload.
+        #[arg(long)]
+        dry_run: bool,
+        files: Vec<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -143,6 +162,28 @@ async fn main() -> Result<()> {
             opened.check(ellmender_core::now_unix())?;
             opened.secret.validate(&Default::default())?;
             println!("grant valid");
+            Ok(())
+        }
+        Cmd::PublishPypi { index, token_file, prefix, repo, dry_run, files } => {
+            let index: pypi::Index = serde_json::from_value(serde_json::json!(index)).context("--index must be pypi or testpypi")?;
+            let cfg = pypi::PypiConfig { index, project_prefix: prefix, dists_repo: String::new() };
+            let project = cfg.project_for_repo(&repo);
+            let mut dists = Vec::new();
+            for f in &files {
+                let name = f.file_name().and_then(|n| n.to_str()).context("file name")?;
+                dists.push(pypi::inspect(name, std::fs::read(f)?)?);
+            }
+            let version = pypi::check_release(&project, &dists)?;
+            println!("{project} {version}: {} files pass the checks", dists.len());
+            if !dry_run {
+                let token = std::fs::read_to_string(token_file)?.trim().to_string();
+                let http = http_client()?;
+                for d in &dists {
+                    pypi::upload(&http, index, &token, d).await?;
+                    println!("uploaded {}", d.filename);
+                }
+                println!("{}", index.project_url(&project));
+            }
             Ok(())
         }
         Cmd::Constitution => {
@@ -208,6 +249,7 @@ fn build_state(
         cfg,
         key,
         webhook_secret: secrets.webhook_secret,
+        pypi_token: secrets.pypi_token,
         app,
         http,
         store,

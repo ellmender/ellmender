@@ -66,6 +66,13 @@ pub struct Config {
     pub github_webhook_secret_file: Option<PathBuf>,
     #[serde(default)]
     pub envelope_key_file: Option<PathBuf>,
+    /// PyPI API token (scoped to the whole account, so that it can create projects). Optional:
+    /// without it, `publish_pypi` is refused.
+    #[serde(default)]
+    pub pypi_token_file: Option<PathBuf>,
+    /// Publishing to PyPI (`pypi.rs`). Without this section the PyPI actions are refused.
+    #[serde(default)]
+    pub pypi: Option<crate::pypi::PypiConfig>,
 
     #[serde(default)]
     pub takedown_action: TakedownAction,
@@ -130,6 +137,10 @@ impl Config {
             github_app_key: read(&self.github_app_key_file, "github_app_key")?,
             webhook_secret: String::from_utf8(read(&self.github_webhook_secret_file, "github_webhook_secret")?)?.trim().as_bytes().to_vec(),
             envelope_key: String::from_utf8(read(&self.envelope_key_file, "envelope_key")?)?.trim().to_string(),
+            pypi_token: match &self.pypi_token_file {
+                Some(_) => Some(String::from_utf8(read(&self.pypi_token_file, "pypi_token")?)?.trim().to_string()),
+                None => None,
+            },
         })
     }
 
@@ -147,31 +158,39 @@ impl Config {
 
     /// Repositories that workers must never receive write access to.
     pub fn reserved_repos(&self) -> Vec<String> {
-        vec![self.audit_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()]
+        let mut repos = vec![self.audit_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()];
+        // It builds whatever it is asked to; only the supervisor may change its workflow.
+        repos.push(self.pypi.as_ref().map_or_else(|| "dists".to_string(), |p| p.dists_repo.clone()));
+        repos
     }
 }
 
-/// The supervisor's three secrets.
+/// The supervisor's three secrets, and the optional PyPI token.
 pub struct Secrets {
     pub github_app_key: Vec<u8>,
     pub webhook_secret: Vec<u8>,
     pub envelope_key: String,
+    pub pypi_token: Option<String>,
 }
 
 impl Secrets {
-    /// From the Secrets Manager JSON document `{"github_app_key", "webhook_secret", "envelope_key"}`.
+    /// From the Secrets Manager JSON document `{"github_app_key", "webhook_secret", "envelope_key"}`
+    /// (plus `"pypi_token"`, optional).
     pub fn from_json(text: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct Doc {
             github_app_key: String,
             webhook_secret: String,
             envelope_key: String,
+            #[serde(default)]
+            pypi_token: Option<String>,
         }
         let d: Doc = serde_json::from_str(text).context("secret must be JSON with github_app_key, webhook_secret, envelope_key")?;
         Ok(Self {
             github_app_key: d.github_app_key.into_bytes(),
             webhook_secret: d.webhook_secret.trim().as_bytes().to_vec(),
             envelope_key: d.envelope_key.trim().to_string(),
+            pypi_token: d.pypi_token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         })
     }
 }
@@ -201,7 +220,8 @@ mod tests {
             "public_url = \"https://ellmender-http-1.us-east4.run.app\"\n\
              github_app_key_file = \"/secrets/github-app/key.pem\"\n\
              github_webhook_secret_file = \"/secrets/webhook/secret\"\n\
-             envelope_key_file = \"/secrets/envelope/key\"\n{text}"
+             envelope_key_file = \"/secrets/envelope/key\"\n\
+             pypi_token_file = \"/secrets/pypi/token\"\n{text}"
         );
         let cfg = super::Config::parse(&rendered).unwrap();
         assert_eq!(cfg.llm.models, ["claude-opus-5-5", "gpt-6.2-sol"]);
@@ -209,6 +229,12 @@ mod tests {
         // Delegated GCP grants need the attestation policy.
         // Jobs must never be able to publish the worker that later jobs download.
         assert!(cfg.reserved_repos().contains(&"ellmender".to_string()));
+        // Nor change what the dists workflow builds.
+        assert!(cfg.reserved_repos().contains(&"dists".to_string()));
+        let pypi = cfg.pypi.as_ref().unwrap();
+        assert_eq!(pypi.index, crate::pypi::Index::Testpypi);
+        assert_eq!(pypi.project_for_repo("numexpr"), "ellmender-numexpr");
+        assert!(cfg.pypi_token_file.is_some());
         assert!(cfg.gcp_attestation.is_some_and(|p| !p.reference_measurements.is_empty()));
     }
 

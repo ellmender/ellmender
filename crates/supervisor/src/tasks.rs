@@ -28,6 +28,8 @@ pub enum Task {
     StartAt { grant_id: String },
     /// Continue an interrupted job on a new VM, if it is still at `attempt`.
     Resume { job_id: String, attempt: u32, reason: String },
+    /// Upload the distributions of a dists run to PyPI (`publish_pypi`), then report in the thread.
+    PublishPypi { job_id: String, repo: String, sha: String, run_id: u64, thread: ellmender_core::github::Thread, audit_dir: String },
     /// Every minute: job deadlines and liveness, webhook catch-up when due.
     Tick,
 }
@@ -61,6 +63,7 @@ pub async fn run_logged(state: &Arc<AppState>, task: Task) {
         Task::Takedown { .. } => "takedown",
         Task::StartAt { .. } => "start_at",
         Task::Resume { .. } => "resume",
+        Task::PublishPypi { .. } => "publish_pypi",
         Task::Tick => "tick",
     };
     if let Err(e) = run(state, task).await {
@@ -79,6 +82,9 @@ pub async fn run(state: &Arc<AppState>, task: Task) -> Result<()> {
             crate::jobs::start_at(state, &sp, grant).await
         }
         Task::Resume { job_id, attempt, reason } => crate::jobs::resume(state, &job_id, attempt, &reason).await,
+        Task::PublishPypi { job_id, repo, sha, run_id, thread, audit_dir } => {
+            crate::org_actions::publish_pypi(state, &job_id, &repo, &sha, run_id, &thread, &audit_dir).await
+        }
         Task::Tick => {
             crate::jobs::tick(state).await?;
             crate::catchup::run_if_due(state).await

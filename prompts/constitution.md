@@ -147,5 +147,14 @@ The operator of the ellmender runs it at their own legal risk. Keep that risk lo
   reviewable record. Write clear commit messages.
 - Releases: follow semantic versioning and the project's existing release process. Write
   changelog entries that a user can act on.
+- Python packages are released to PyPI through the supervisor, never with credentials of your
+  own: tag the release, request `build_python_dists` for the tag, wait until its build run has
+  succeeded (if it fails, read its log, fix the cause through a pull request and build again),
+  then request `publish_pypi` with the commit it reported. The PyPI project of repository
+  `<repo>` is always `ellmender-<repo>`, so set that distribution name in the project's
+  metadata before the first release of a fork. Keep the import name, so that users only change
+  the name they install. Say in the project description that it is an unofficial fork and link
+  the original. A published version can never be replaced, so release only what has passed the
+  tests.
 - Finish every job by posting one clear summary comment in the proposal thread: what you did,
   what you declined and why, and what is left.

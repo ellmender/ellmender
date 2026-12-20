@@ -178,6 +178,30 @@ impl Gh {
         Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text)? })
     }
 
+    /// Download a binary response (following GitHub's redirect to its storage, which drops the
+    /// token), at most `limit` bytes.
+    pub async fn download(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
+        let mut resp = self
+            .http
+            .get(format!("{GITHUB_API}{path}"))
+            .bearer_auth(&self.token)
+            .header("user-agent", UA)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("GitHub GET {path} → {status}");
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            out.extend_from_slice(&chunk);
+            anyhow::ensure!(out.len() as u64 <= limit, "GitHub GET {path}: larger than {limit} bytes");
+        }
+        Ok(out)
+    }
+
     pub async fn get(&self, path: &str) -> Result<Value> {
         self.api(reqwest::Method::GET, path, None).await
     }
