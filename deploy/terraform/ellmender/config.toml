@@ -18,7 +18,7 @@ max_org_actions_per_job = 3
 
 [worker]
 # Prototype with Codex CLI, private to the test sponsor project (deploy/worker-image/README.md).
-gcp_image = "projects/ellmender-workspace/global/images/ellmender-codex-worker-prototype-v7"
+gcp_image = "projects/ellmender-workspace/global/images/ellmender-codex-worker-prototype-v8"
 gcp_machine_type = "e2-standard-4"
 scratch_disk_gb = 100
 aws_instance_type = "m7i.xlarge"
@@ -30,10 +30,10 @@ aws_instance_type = "m7i.xlarge"
 [llm]
 models = ["claude-opus-5-5", "gpt-6.2-sol"]
 
-# PCR4 (the signed unified kernel image) of ellmender-codex-worker-prototype-v7, read from its
+# PCR4 (the signed unified kernel image) of ellmender-codex-worker-prototype-v8, read from its
 # first boot (Cloud Build 19dc0602-4e53-4f0a-85f8-eaf85fa91846).
 [gcp_attestation]
-reference_measurements = [ { "4" = "d1ff5b32733afd563b81e6524cef8d27e281ebd82d171d17dbba9ab5fc2145ba" } ]
+reference_measurements = [ { "4" = "91a08d02368e34ddbe79eaaab5bc8808ed3d83ade145e38db333864bd4450c26" } ]
 
 [gcp_sponsors]
 ellmender-workspace = "felixhuttmann"
