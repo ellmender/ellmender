@@ -110,3 +110,11 @@ output "add_secrets_command" {
 output "key_document_command" {
   value = module.supervisor.key_document_command
 }
+
+output "github_app_kms_key" {
+  value = module.supervisor.github_app_kms_key
+}
+
+output "import_github_app_key_command" {
+  value = module.supervisor.import_github_app_key_command
+}

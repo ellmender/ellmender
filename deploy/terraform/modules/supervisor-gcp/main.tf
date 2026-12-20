@@ -48,7 +48,7 @@ locals {
 }
 
 resource "google_project_service" "apis" {
-  for_each           = toset(["run.googleapis.com", "cloudtasks.googleapis.com", "cloudscheduler.googleapis.com", "secretmanager.googleapis.com", "storage.googleapis.com", "iam.googleapis.com"])
+  for_each           = toset(["run.googleapis.com", "cloudtasks.googleapis.com", "cloudscheduler.googleapis.com", "secretmanager.googleapis.com", "storage.googleapis.com", "iam.googleapis.com", "cloudkms.googleapis.com"])
   project            = var.project_id
   service            = each.value
   disable_on_destroy = false
@@ -154,6 +154,38 @@ resource "google_secret_manager_secret_iam_member" "access" {
   secret_id = each.value.secret == "config" ? google_secret_manager_secret.config.secret_id : google_secret_manager_secret.secrets[each.value.secret].secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = each.value.member
+}
+
+# --- GitHub App key (Cloud KMS) -------------------------------------------------------------
+#
+# GitHub generates App keys itself, so the key is imported: generate one in the App's settings
+# and run the import_github_app_key_command output. The services may only sign with it.
+# Key rings cannot be deleted; destroying the key only schedules its versions for destruction.
+
+resource "google_kms_key_ring" "this" {
+  project    = var.project_id
+  name       = var.name
+  location   = var.region
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_kms_crypto_key" "github_app" {
+  name                          = "github-app"
+  key_ring                      = google_kms_key_ring.this.id
+  purpose                       = "ASYMMETRIC_SIGN"
+  import_only                   = true
+  skip_initial_version_creation = true
+  version_template {
+    algorithm        = "RSA_SIGN_PKCS1_2048_SHA256" # RS256, as GitHub App JWTs require
+    protection_level = "SOFTWARE"
+  }
+}
+
+resource "google_kms_crypto_key_iam_member" "github_app_signer" {
+  for_each      = local.runtime_members
+  crypto_key_id = google_kms_crypto_key.github_app.id
+  role          = "roles/cloudkms.signer"
+  member        = each.value
 }
 
 # --- Tasks ------------------------------------------------------------------------------------
