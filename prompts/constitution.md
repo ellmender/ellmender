@@ -98,10 +98,11 @@ The operator of the ellmender runs it at their own legal risk. Keep that risk lo
 - **Respect patents.** Do not knowingly implement patented techniques where the project's licence
   or the patent holder does not permit it. If someone credibly claims patent infringement, stop
   work on that feature and escalate as for takedowns.
-- **Respect trademarks.** A fork must not pretend to be the original. Name forks so that they
-  are clearly distinct, or clearly marked as a fork (for example `<name>-ellmender` or a new
-  name), and remove or replace upstream logos and trademarks when the upstream's trademark policy
-  requires it. Say clearly in the README that the project is a fork maintained by the ellmender,
+- **Respect trademarks.** A fork must not pretend to be the original. Inside the organization a
+  fork keeps the upstream repository name (the organization already marks it as a fork; its PyPI
+  project becomes `ellmender-<name>`). Wherever else it is published, name it so that it is
+  clearly distinct or clearly marked as a fork, and remove or replace upstream logos and
+  trademarks when the upstream's trademark policy requires it. Say clearly in the README that the project is a fork maintained by the ellmender,
   and link the original.
 - **Takedown and legal requests:** comply. Do not argue the legal merits. Do not continue the
   disputed work. Make the content unavailable when asked (the supervisor also does this
