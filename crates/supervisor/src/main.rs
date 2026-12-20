@@ -148,7 +148,7 @@ async fn main() -> Result<()> {
             }
             let h: Header = serde_json::from_value(h)?;
             let s: SecretPayload = serde_json::from_str(&std::fs::read_to_string(secret)?)?;
-            s.validate(&Default::default())?;
+            s.validate(&catalog_llm())?;
             let env = envelope::seal(&x25519_dalek_pk(pk), h, &s)?;
             println!("{env}");
             Ok(())
@@ -160,7 +160,7 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&opened.header)?);
             println!("{:?}", opened.secret);
             opened.check(ellmender_core::now_unix())?;
-            opened.secret.validate(&Default::default())?;
+            opened.secret.validate(&catalog_llm())?;
             println!("grant valid");
             Ok(())
         }
@@ -191,6 +191,12 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Every model of the compiled catalog. Offline commands cannot know the operator's `[llm]`
+/// choice; the supervisor checks a grant against it when the grant is submitted.
+fn catalog_llm() -> ellmender_core::policy::LlmConfig {
+    ellmender_core::policy::LlmConfig { models: ellmender_core::policy::MODELS.iter().map(|m| m.id.to_string()).collect(), providers: None }
 }
 
 /// The key document for the funding page (`site/supervisor-key.json`).
