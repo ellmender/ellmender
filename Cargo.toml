@@ -6,7 +6,7 @@ members = ["crates/core", "crates/supervisor", "crates/worker"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/ellmender-supervisor/ellmender"
+repository = "https://github.com/ellmender/ellmender"
 
 [workspace.dependencies]
 anyhow = "1"
