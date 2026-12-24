@@ -104,7 +104,8 @@ pub struct OrgActionResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportKind {
-    /// Intermediate: transcript so far, plus org actions to execute now.
+    /// Intermediate: the transcript that must be public before the worker's next external effect,
+    /// plus org actions to execute now. Without a transcript: only renews credentials.
     Progress,
     /// The job is done; the supervisor publishes the transcript and tears the VM down.
     Final,

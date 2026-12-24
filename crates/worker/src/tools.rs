@@ -12,7 +12,7 @@ use std::process::Stdio;
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
 use ellmender_core::github::Gh;
-use ellmender_core::protocol::OrgAction;
+use ellmender_core::protocol::{OrgAction, RefreshResponse};
 use serde_json::{json, Value};
 
 const MAX_OUTPUT: usize = 30_000;
@@ -143,6 +143,30 @@ impl Toolbox {
     fn org_repo(&self, full: &str) -> Option<String> {
         let (owner, name) = full.split_once('/')?;
         (owner.eq_ignore_ascii_case(&self.org) && self.repos.iter().any(|r| r.eq_ignore_ascii_case(name))).then(|| name.to_string())
+    }
+
+    /// Whether a call can change something outside this VM. The transcript is published before
+    /// such a call runs (see `journal.rs`). Organization actions are not listed: they only run
+    /// in the supervisor, which publishes the transcript they arrive with first.
+    pub fn has_external_effect(&self, name: &str, input: &Value) -> bool {
+        match name {
+            "git_push" => true,
+            "github" => input["method"] != "GET",
+            // With network access a command can send data anywhere.
+            "bash" => !self.sandbox || input["network"].as_bool().unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Apply renewed GitHub access from the supervisor.
+    pub fn refresh(&mut self, http: &reqwest::Client, r: &RefreshResponse) {
+        if let Some(token) = &r.github_token {
+            self.gh = Gh::new(http.clone(), token.clone());
+            self.token = token.clone();
+        }
+        if let Some(repos) = &r.github_repos {
+            self.repos = repos.clone();
+        }
     }
 
     pub async fn call(&mut self, name: &str, input: &Value) -> Result<String> {
@@ -386,6 +410,28 @@ mod tests {
         assert!(t.org_repo("ellmender/foo").is_some());
         assert!(t.org_repo("ellmender/audit").is_none());
         assert!(t.org_repo("other/foo").is_none());
+    }
+
+    #[test]
+    fn external_effects() {
+        let t = tb();
+        for (name, input) in [
+            ("git_push", json!({"dir": "foo", "branch": "b"})),
+            ("github", json!({"method": "POST", "path": "/repos/ellmender/foo/pulls"})),
+            ("github", json!({"path": "/repos/ellmender/foo/pulls"})),
+            ("bash", json!({"command": "cargo fetch", "network": true})),
+        ] {
+            assert!(t.has_external_effect(name, &input), "{name} {input}");
+        }
+        for (name, input) in [
+            ("github", json!({"method": "GET", "path": "/repos/ellmender/foo/pulls"})),
+            ("bash", json!({"command": "cargo test"})),
+            ("write_file", json!({"path": "foo/a", "content": ""})),
+            ("git_clone", json!({"repo": "ellmender/foo"})),
+            ("finish", json!({"summary": ""})),
+        ] {
+            assert!(!t.has_external_effect(name, &input), "{name} {input}");
+        }
     }
 
     #[tokio::test]

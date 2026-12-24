@@ -174,10 +174,11 @@ async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seale
     ensure!(job.finishing.is_none(), "job already finished");
     let over_budget = job.total_usage().usd(job.model()) > job.max_llm_usd * 1.05;
 
-    // Transcript first: what the worker did is published as it is reported.
+    // Transcript first: the worker waits for this before it changes anything outside its VM, and
+    // the organization actions below run only after it.
     if part > 0 {
         let path = format!("{}/transcript-{part:04}.json", job.audit_dir);
-        audit::write(&gh, &state.cfg, &path, &serde_json::to_string_pretty(&report.transcript)?, &format!("job {}: transcript", job.id)).await?;
+        audit::write_new(&gh, &state.cfg, &path, &audit::transcript_file(&report.usage, &report.transcript), &format!("job {}: transcript", job.id)).await?;
     }
 
     let mut results = Vec::new();

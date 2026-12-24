@@ -4,6 +4,7 @@
 
 mod attestation;
 mod codex;
+mod journal;
 mod storage;
 mod tools;
 
@@ -13,11 +14,13 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use clap::Parser;
 use ellmender_core::github::Gh;
-use ellmender_core::llm::{LlmClient, Message, Usage};
+use ellmender_core::llm::{LlmClient, LlmCredentials, Message};
 use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, Report, ReportAck, ReportKind, SealedRequest};
 use ellmender_core::seal::{binding_nonce, Direction, Session, WorkerKey};
 use ellmender_core::{now_unix, prompt};
 use serde_json::{json, Value};
+
+use journal::Journal;
 
 #[derive(Parser)]
 #[command(version, about = "ellmender worker (runs inside the attested worker VM)")]
@@ -68,6 +71,10 @@ impl Supervisor {
 /// Reports travel encrypted and base64-encoded (about x1.4) and must stay below the 6 MB request
 /// limit of Lambda function URLs.
 const MAX_REPORT_JSON: usize = 3_500_000;
+
+/// Vertex access tokens expire. The supervisor hands them out with at least 20 minutes left, so
+/// they are renewed when the last contact is this long ago.
+const RENEW_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Shorten the longest strings in the transcript until the report fits. The full text of tool
 /// output is rarely needed in the audit log; the beginning is kept.
@@ -164,18 +171,12 @@ async fn main() -> Result<()> {
     tokio::fs::create_dir_all(&cli.workdir).await?;
     let (preempt_tx, preempt_rx) = tokio::sync::watch::channel(false);
     attestation::watch_preemption(cli.platform, http.clone(), preempt_tx);
-    let outcome = run(&cli, &http, &sup, spec, preempt_rx).await;
+    let mut journal = Journal::default();
+    let outcome = run(&cli, &http, &sup, spec, preempt_rx, &mut journal).await;
     if let Err(e) = &outcome {
         tracing::error!("job failed: {e:#}");
-        let _ = sup
-            .report(&Report {
-                kind: ReportKind::Final,
-                transcript: vec![json!({"role": "system", "content": format!("worker error: {e:#}")})],
-                usage: Usage::default(),
-                org_actions: vec![],
-                summary: format!("The worker failed: {e:#}"),
-            })
-            .await;
+        journal.push(json!({"role": "system", "content": format!("worker error: {e:#}")}));
+        let _ = journal.flush(&sup, ReportKind::Final, vec![], format!("The worker failed: {e:#}")).await;
     }
     outcome
 }
@@ -197,6 +198,7 @@ async fn run(
     sup: &Supervisor,
     spec: JobSpec,
     mut preempted: tokio::sync::watch::Receiver<bool>,
+    journal: &mut Journal,
 ) -> Result<()> {
     let system = prompt::system_prompt(&spec.org, &spec.repo, &spec.beneficiary, &spec.audit_url);
     let mut tb = tools::Toolbox {
@@ -233,37 +235,43 @@ async fn run(
         spec.thread.number,
         spec.repo,
     ) + &resume;
-    if matches!(spec.llm.creds, ellmender_core::llm::LlmCredentials::Chatgpt { .. }) {
+    if matches!(spec.llm.creds, LlmCredentials::Chatgpt { .. }) {
         let exe = std::env::current_exe()?;
-        let out = codex::run(&exe, sup, &spec, &system, &kickoff, &mut tb, &mut preempted).await?;
+        let out = codex::run(&exe, sup, &spec, &system, &kickoff, &mut tb, &mut preempted, journal).await?;
         if out.interrupted {
-            return report_transcript(sup, ReportKind::Interrupted, out.transcript, out.usage, String::new()).await;
+            return report_interrupted(sup, journal).await;
         }
-        return wrap_up(sup, &spec, &mut tb, out.transcript, out.usage, out.stop_reason).await;
+        return wrap_up(sup, &spec, &mut tb, journal, out.stop_reason).await;
     }
     let mut llm = LlmClient::new(http.clone(), spec.llm.clone())?;
-    let mut messages = vec![Message { role: "user".into(), content: json!([{"type": "text", "text": kickoff}]) }];
-    let mut sent = 0usize; // transcript entries already reported
-    let mut usage = Usage::default();
+    let mut messages = Vec::new();
+    say(&mut messages, journal, "user", json!([{"type": "text", "text": kickoff}]));
+    let renews = matches!(spec.llm.creds, LlmCredentials::Vertex { .. });
+    let mut last_contact = std::time::Instant::now();
     let mut remaining = spec.max_llm_usd;
     let mut nudges = 0;
     let mut stop_reason = String::new();
 
-    for turn in 0..cli.max_turns {
+    for _ in 0..cli.max_turns {
         if now_unix() > spec.deadline - 300 {
             stop_reason = "deadline reached".into();
             break;
         }
-        if usage.usd(llm.model) > remaining * 0.9 {
+        if journal.usage.usd(llm.model) > remaining * 0.9 {
             stop_reason = "LLM budget nearly exhausted".into();
             break;
         }
+        if renews && last_contact.elapsed() > RENEW_AFTER {
+            let ack = journal.renew_credentials(sup).await?;
+            apply_ack(&ack, http, &mut tb, &mut llm, &mut remaining, journal)?;
+            last_contact = std::time::Instant::now();
+        }
         let Some(resp) = unless_preempted(&mut preempted, llm.create(&system, &tool_defs, &messages)).await else {
-            return report_interrupted(sup, &messages[sent..], usage).await;
+            return report_interrupted(sup, journal).await;
         };
         let resp = resp?;
-        usage.add(&resp.usage);
-        messages.push(Message { role: "assistant".into(), content: resp.content.clone() });
+        journal.usage.add(&resp.usage);
+        let decision = say(&mut messages, journal, "assistant", resp.content.clone());
 
         if resp.stop_reason == "refusal" {
             stop_reason = "the model declined to continue".into();
@@ -276,53 +284,38 @@ async fn run(
                 break;
             }
             nudges += 1;
-            messages.push(Message {
-                role: "user".into(),
-                content: json!([{"type": "text", "text": "If you are done, post your summary comment in the thread and call `finish`. Otherwise continue."}]),
-            });
+            let text = "If you are done, post your summary comment in the thread and call `finish`. Otherwise continue.";
+            say(&mut messages, journal, "user", json!([{"type": "text", "text": text}]));
             continue;
         }
 
         let mut results: Vec<Value> = Vec::new();
         for (id, name, input) in uses {
+            // The model's decision is public before it takes effect. The flush itself is not cut
+            // short by a preemption notice, which would publish the same entries twice.
+            if tb.has_external_effect(&name, &input) && !journal.is_sent(decision) {
+                let ack = journal.flush(sup, ReportKind::Progress, vec![], String::new()).await?;
+                apply_ack(&ack, http, &mut tb, &mut llm, &mut remaining, journal)?;
+                last_contact = std::time::Instant::now();
+            }
             let Some(outcome) = unless_preempted(&mut preempted, tb.call(&name, &input)).await else {
-                return report_interrupted(sup, &messages[sent..], usage).await;
+                return report_interrupted(sup, journal).await;
             };
             let (content, is_error) = match outcome {
                 Ok(out) => (out, false),
                 Err(e) => (format!("error: {e:#}"), true),
             };
-            results.push(json!({"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error}));
+            let result = json!({"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error});
+            journal.push(json!({"role": "user", "content": [result.clone()]}));
+            results.push(result);
         }
 
-        // Org actions and periodic progress go to the supervisor (which publishes the transcript).
-        if !tb.pending_org_actions.is_empty() || turn % 10 == 9 {
+        // Org actions go to the supervisor, which publishes the transcript before executing them.
+        if !tb.pending_org_actions.is_empty() || journal.is_large() {
             let org_actions = std::mem::take(&mut tb.pending_org_actions);
-            messages.push(Message { role: "user".into(), content: Value::Array(results.clone()) });
-            let ack = sup
-                .report(&Report {
-                    kind: ReportKind::Progress,
-                    transcript: messages[sent..].iter().map(|m| serde_json::to_value(m).unwrap_or_default()).collect(),
-                    usage: usage.clone(),
-                    org_actions,
-                    summary: String::new(),
-                })
-                .await?;
-            messages.pop();
-            sent = messages.len();
-            remaining = ack.remaining_llm_usd + usage.usd(llm.model);
-            if let Some(r) = ack.refresh {
-                if let Some(creds) = r.llm {
-                    llm = LlmClient::new(http.clone(), creds)?;
-                }
-                if let Some(token) = r.github_token {
-                    tb.gh = Gh::new(http.clone(), token.clone());
-                    tb.token = token;
-                }
-                if let Some(repos) = r.github_repos {
-                    tb.repos = repos;
-                }
-            }
+            let ack = journal.flush(sup, ReportKind::Progress, org_actions, String::new()).await?;
+            apply_ack(&ack, http, &mut tb, &mut llm, &mut remaining, journal)?;
+            last_contact = std::time::Instant::now();
             if !ack.org_action_results.is_empty() {
                 let text = ack
                     .org_action_results
@@ -330,7 +323,9 @@ async fn run(
                     .map(|r| format!("- {:?}: {} — {}", r.action, if r.ok { "done" } else { "refused" }, r.detail))
                     .collect::<Vec<_>>()
                     .join("\n");
-                results.push(json!({"type": "text", "text": format!("Supervisor decisions on your organization actions:\n{text}")}));
+                let decisions = json!({"type": "text", "text": format!("Supervisor decisions on your organization actions:\n{text}")});
+                journal.push(json!({"role": "user", "content": [decisions.clone()]}));
+                results.push(decisions);
             }
         }
         messages.push(Message { role: "user".into(), content: Value::Array(results) });
@@ -339,17 +334,41 @@ async fn run(
         }
     }
 
-    let transcript = messages[sent..].iter().map(|m| serde_json::to_value(m).unwrap_or_default()).collect();
-    wrap_up(sup, &spec, &mut tb, transcript, usage, stop_reason).await
+    wrap_up(sup, &spec, &mut tb, journal, stop_reason).await
 }
 
-/// Report the final transcript. Without a `finish` call, tell the thread why the work stopped.
+/// Add a message to the conversation and to the journal; returns its journal index.
+fn say(messages: &mut Vec<Message>, journal: &mut Journal, role: &str, content: Value) -> usize {
+    let index = journal.push(json!({"role": role, "content": content.clone()}));
+    messages.push(Message { role: role.into(), content });
+    index
+}
+
+/// Take over the remaining budget and renewed credentials from the supervisor's reply.
+fn apply_ack(
+    ack: &ReportAck,
+    http: &reqwest::Client,
+    tb: &mut tools::Toolbox,
+    llm: &mut LlmClient,
+    remaining: &mut f64,
+    journal: &Journal,
+) -> Result<()> {
+    *remaining = ack.remaining_llm_usd + journal.usage.usd(llm.model);
+    if let Some(r) = &ack.refresh {
+        if let Some(creds) = &r.llm {
+            *llm = LlmClient::new(http.clone(), creds.clone())?;
+        }
+        tb.refresh(http, r);
+    }
+    Ok(())
+}
+
+/// Report the rest of the transcript. Without a `finish` call, tell the thread why the work stopped.
 async fn wrap_up(
     sup: &Supervisor,
     spec: &JobSpec,
     tb: &mut tools::Toolbox,
-    transcript: Vec<Value>,
-    usage: Usage,
+    journal: &mut Journal,
     stop_reason: String,
 ) -> Result<()> {
     let summary = match tb.finished.take() {
@@ -357,33 +376,30 @@ async fn wrap_up(
         None => {
             let reason = if stop_reason.is_empty() { "turn limit reached".to_string() } else { stop_reason };
             let text = format!("I had to stop working on this proposal: {reason}. Work done so far is recorded in the audit log ({}).", spec.audit_url);
-            if let Ok(thread) = tb.gh.thread(&spec.repo, &spec.thread).await {
-                let _ = tb.gh.comment(&thread, &text).await;
+            // The comment is an external effect too, and the final report ends the VM.
+            match journal.flush(sup, ReportKind::Progress, vec![], String::new()).await {
+                Ok(ack) => {
+                    if let Some(r) = &ack.refresh {
+                        tb.refresh(&sup.http, r);
+                    }
+                    if let Ok(thread) = tb.gh.thread(&spec.repo, &spec.thread).await {
+                        let _ = tb.gh.comment(&thread, &text).await;
+                    }
+                }
+                Err(e) => tracing::warn!("not commenting, the transcript could not be published: {e:#}"),
             }
             text
         }
     };
-    report_transcript(sup, ReportKind::Final, transcript, usage, summary).await.context("final report")
-}
-
-async fn report_transcript(sup: &Supervisor, kind: ReportKind, transcript: Vec<Value>, usage: Usage, summary: String) -> Result<()> {
-    sup.report(&Report { kind, transcript, usage, org_actions: vec![], summary }).await?;
+    journal.flush(sup, ReportKind::Final, vec![], summary).await.context("final report")?;
     Ok(())
 }
 
 /// The VM is being reclaimed: hand the transcript so far to the supervisor, which resumes the
 /// job on a new VM.
-async fn report_interrupted(sup: &Supervisor, unsent: &[Message], usage: Usage) -> Result<()> {
+async fn report_interrupted(sup: &Supervisor, journal: &mut Journal) -> Result<()> {
     tracing::warn!("preemption notice received; reporting and stopping");
-    sup.report(&Report {
-        kind: ReportKind::Interrupted,
-        transcript: unsent.iter().map(|m| serde_json::to_value(m).unwrap_or_default()).collect(),
-        usage,
-        org_actions: vec![],
-        summary: String::new(),
-    })
-    .await
-    .context("interruption report")?;
+    journal.flush(sup, ReportKind::Interrupted, vec![], String::new()).await.context("interruption report")?;
     Ok(())
 }
 
