@@ -23,6 +23,8 @@ const GITHUB: &str = "https://github.com";
 
 pub struct Toolbox {
     pub org: String,
+    /// Ends the message of every commit this job makes (`transcript::commit_trailer`).
+    pub commit_trailer: String,
     pub sup: Arc<Supervisor>,
     pub sandbox: Client,
     /// Workspace directories made by `git_clone`, and the repositories they are clones of. Kept
@@ -67,7 +69,8 @@ pub fn definitions() -> Value {
         {
             "name": "git_clone",
             "description": "Clone a public repository into the directory <name> of the workspace. You can push to clones of your \
-                organization's repositories; others (e.g. an upstream) are for reading.",
+                organization's repositories; others (e.g. an upstream) are for reading. A git hook in the clone (prepare-commit-msg) \
+                adds a link to this job's transcript to your commit messages; keep it.",
             "input_schema": {"type": "object", "additionalProperties": false, "required": ["repo"], "properties": {
                 "repo": {"type": "string", "description": "owner/name"}
             }}
@@ -87,6 +90,8 @@ pub fn definitions() -> Value {
             "description": "Call the GitHub REST API (https://api.github.com) with your scoped token. Paths must be under \
                 /repos/<org>/<repo>/ for repositories of your organization this job may touch, or read-only (GET) elsewhere. \
                 Use it to comment, open / review / merge pull requests, manage issues and labels, and create releases. \
+                Calls that create a commit need its message: commit_message to merge a pull request (except with merge_method \
+                \"rebase\") or a branch, message for contents and git/commits. A link to this job's transcript is added to it. \
                 To comment on a discussion, POST /repos/<org>/<repo>/discussions/<number>/comments with body {\"body\": \"…\"} \
                 (add \"reply_to_node_id\" to answer a comment); it is translated to GitHub's GraphQL API.",
             "input_schema": {"type": "object", "additionalProperties": false, "required": ["method", "path"], "properties": {
@@ -230,7 +235,7 @@ impl Toolbox {
             );
         }
         let writable = self.org_repo(repo, &self.sup.credentials().await?.github_repos).is_some();
-        self.sandbox_call(Call::GitClone { repo: repo.into() }).await?;
+        self.sandbox_call(Call::GitClone { repo: repo.into(), commit_trailer: Some(self.commit_trailer.clone()) }).await?;
         self.clones.insert(name.into(), repo.into());
         Ok(format!("cloned {repo} into ~/{name} ({})", if writable { "you can push to it" } else { "read-only" }))
     }
@@ -283,10 +288,43 @@ impl Toolbox {
                 return self.comment_on_discussion(repo, number, body).await;
             }
         }
+        let mut body = body.cloned();
+        if let Some(field) = commit_message_field(method, path, body.as_ref()) {
+            let message = body.as_ref().and_then(|b| b[field].as_str()).filter(|m| !m.trim().is_empty());
+            let message = message.with_context(|| format!("this call creates a commit: give its message in body.{field}"))?;
+            let message = with_trailer(message, &self.commit_trailer);
+            body.as_mut().expect("has a message")[field] = message.into();
+        }
         let m = reqwest::Method::from_bytes(method.as_bytes())?;
-        let v = self.sup.gh().await?.api(m, path, body).await?;
+        let v = self.sup.gh().await?.api(m, path, body.as_ref()).await?;
         Ok(truncate(serde_json::to_string_pretty(&v)?))
     }
+}
+
+/// Where the body of a REST call has the message of the commit that the call creates, if it does.
+fn commit_message_field(method: &str, path: &str, body: Option<&Value>) -> Option<&'static str> {
+    let path = path.split('?').next()?.trim_end_matches('/');
+    let parts: Vec<&str> = path.strip_prefix("/repos/")?.split('/').skip(2).collect();
+    match (method, parts.as_slice()) {
+        // Rebasing keeps the messages of the pull request's commits.
+        ("PUT", ["pulls", _, "merge"]) => body.is_none_or(|b| b["merge_method"] != "rebase").then_some("commit_message"),
+        ("POST", ["merges"]) => Some("commit_message"),
+        ("PUT" | "DELETE", ["contents", ..]) | ("POST", ["git", "commits"]) => Some("message"),
+        _ => None,
+    }
+}
+
+/// Add a trailer to a commit message, as `git interpret-trailers` does.
+fn with_trailer(message: &str, trailer: &str) -> String {
+    let message = message.trim_end();
+    if message.lines().any(|l| l == trailer) {
+        return message.into();
+    }
+    let is_trailer = |l: &str| {
+        l.split_once(": ").is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    };
+    let joins = message.rsplit_once("\n\n").is_some_and(|(_, last)| last.lines().all(is_trailer));
+    format!("{message}{}{trailer}", if joins { "\n" } else { "\n\n" })
 }
 
 /// `/repos/<owner>/<name>/discussions/<n>/comments`, which GitHub's REST API does not accept
@@ -328,6 +366,7 @@ mod tests {
         let sup = Arc::new(crate::supervisor::tests::offline(&["foo"]));
         Toolbox {
             org: "ellmender".into(),
+            commit_trailer: "Ellmender-Transcript: u".into(),
             sandbox: Client::new(sup.clone(), "j".into()),
             sup,
             clones: BTreeMap::new(),
@@ -342,6 +381,39 @@ mod tests {
         assert_eq!(discussion_comments_path("/repos/ellmender/proposals/issues/1/comments"), None);
         assert_eq!(discussion_comments_path("/repos/ellmender/proposals/discussions/x/comments"), None);
         assert_eq!(discussion_comments_path("/repos/ellmender/proposals/discussions/1/comments/2"), None);
+    }
+
+    #[tokio::test]
+    async fn rest_calls_that_create_commits_need_a_message() {
+        let squash = json!({"merge_method": "squash"});
+        for (m, p, body, field) in [
+            ("PUT", "/repos/o/r/pulls/1/merge", None, Some("commit_message")),
+            ("PUT", "/repos/o/r/pulls/1/merge", Some(&squash), Some("commit_message")),
+            ("PUT", "/repos/o/r/pulls/1/merge", Some(&json!({"merge_method": "rebase"})), None),
+            ("GET", "/repos/o/r/pulls/1/merge", None, None),
+            ("POST", "/repos/o/r/merges", None, Some("commit_message")),
+            ("PUT", "/repos/o/r/contents/a/b.txt", None, Some("message")),
+            ("DELETE", "/repos/o/r/contents/a?x=1", None, Some("message")),
+            ("GET", "/repos/o/r/contents/a", None, None),
+            ("POST", "/repos/o/r/git/commits", None, Some("message")),
+            ("POST", "/repos/o/r/pulls", None, None),
+        ] {
+            assert_eq!(commit_message_field(m, p, body), field, "{m} {p} {body:?}");
+        }
+        let e = tb().github(&json!({"method": "PUT", "path": "/repos/ellmender/foo/pulls/1/merge", "body": squash})).await.unwrap_err();
+        assert!(e.to_string().contains("body.commit_message"), "{e}");
+    }
+
+    #[test]
+    fn trailers() {
+        for (message, expected) in [
+            ("fix: a", "fix: a\n\nT: u"),
+            ("a\n\nb c\n", "a\n\nb c\n\nT: u"),
+            ("a\n\nCo-authored-by: x <y>", "a\n\nCo-authored-by: x <y>\nT: u"),
+            ("a\n\nT: u", "a\n\nT: u"),
+        ] {
+            assert_eq!(with_trailer(message, "T: u"), expected);
+        }
     }
 
     #[test]

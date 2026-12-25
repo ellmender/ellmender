@@ -105,9 +105,12 @@ impl Server {
                 tokio::fs::write(&path, &content).await?;
                 Ok(format!("wrote {} bytes", content.len()).into())
             }
-            Call::GitClone { repo } => {
+            Call::GitClone { repo, commit_trailer } => {
                 let name = repo.split_once('/').context("repo must be owner/name")?.1;
                 self.git(&self.work, &["clone", "--no-recurse-submodules", &format!("{}/{repo}.git", self.git_base), name]).await?;
+                if let Some(trailer) = commit_trailer {
+                    add_to_commits(&self.work.join(name), &trailer).await?;
+                }
                 Ok(Output::default())
             }
             Call::Pack { dir, old, force } => self.pack(&self.resolve(&dir)?, old.as_deref(), force).await,
@@ -190,6 +193,18 @@ impl Server {
         let data = base64::engine::general_purpose::STANDARD.encode(data);
         Ok(Output { text: String::new(), pack: Some(Pack { commit, data }) })
     }
+}
+
+/// Have git add a trailer to the message of every commit made in a clone. Unlike `commit-msg`,
+/// this hook also runs for `--no-verify`, and for rebases and cherry-picks.
+async fn add_to_commits(clone: &Path, trailer: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    ensure!(!trailer.contains(['\'', '\n']), "bad commit trailer");
+    let hook = clone.join(".git/hooks/prepare-commit-msg");
+    let script = format!("#!/bin/sh\nexec git interpret-trailers --in-place --no-divider --if-exists addIfDifferent --trailer '{trailer}' \"$1\"\n");
+    tokio::fs::create_dir_all(clone.join(".git/hooks")).await?;
+    tokio::fs::write(&hook, script).await?;
+    Ok(tokio::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).await?)
 }
 
 /// Move the calling process into a new network namespace in which only loopback works.

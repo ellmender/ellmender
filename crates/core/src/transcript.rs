@@ -26,6 +26,16 @@ pub fn path(dir: &str, attempt: u32, part: u32) -> String {
     format!("{dir}/{attempt:02}-{part:04}.json")
 }
 
+/// The page that shows all parts of a job's transcript.
+pub fn url(repo: &str, dir: &str) -> String {
+    format!("https://github.com/{repo}/tree/HEAD/{dir}")
+}
+
+/// The line that links a commit to the job that made it, in the form of a git trailer.
+pub fn commit_trailer(repo: &str, dir: &str) -> String {
+    format!("Ellmender-Transcript: {}", url(repo, dir))
+}
+
 /// JSON with one entry per line.
 pub fn render(usage: &Usage, entries: &[Value]) -> String {
     let lines: Vec<String> = entries.iter().map(Value::to_string).collect();

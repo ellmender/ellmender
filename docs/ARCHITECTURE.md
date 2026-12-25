@@ -112,6 +112,12 @@
      refused, so every change goes through a pull request.
    * `github`: REST calls. Writes are allowed only under `/repos/<org>/<repo-in-scope>/…`, and
      never to repository settings.
+   * Commit messages end with `Ellmender-Transcript: <URL of the job's transcript folder>`, which
+     leads from a commit to the session that made it. In clones, a `prepare-commit-msg` hook adds
+     the line; to calls of `github` that create a commit (merges, file changes), the proxy adds it.
+     It is a convenience, not evidence: the sandbox VM could omit or forge it, and a repository
+     that sets its own `core.hooksPath` disables the hook. Commits that GitHub words itself
+     ("update branch" of a pull request, syncing a fork) have no link.
    * `org_action`: a request to the supervisor (see below).
    * `finish`.
 10. **Transcript, reports, credentials.** Three independent things leave the proxy VM:

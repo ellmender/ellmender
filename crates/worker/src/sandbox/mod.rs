@@ -38,8 +38,14 @@ pub enum Call {
     Bash { command: String, cwd: String, timeout_secs: u64, network: bool },
     ReadFile { path: String, offset: usize, limit: usize },
     WriteFile { path: String, content: String },
-    /// Clone a public repository into a directory of that name.
-    GitClone { repo: String },
+    /// Clone a public repository into a directory of that name. Commits made in the clone get
+    /// `commit_trailer`.
+    GitClone {
+        repo: String,
+        /// Absent if the proxy runs an older release.
+        #[serde(default)]
+        commit_trailer: Option<String>,
+    },
     /// Pack the commits of a clone's HEAD that GitHub lacks. `old` is the pushed branch's
     /// current commit; without `force`, HEAD must descend from it.
     Pack { dir: String, old: Option<String>, force: bool },
@@ -220,9 +226,10 @@ pub mod tests {
         let work = root.join("work");
         std::fs::create_dir(&work).unwrap();
         let mut c = local(Arc::new(offline(&[])), &work, format!("file://{}", root.join("up").display())).await;
-        c.call(&Call::GitClone { repo: "x/foo".into() }).await.unwrap_err(); // up/x/foo.git does not exist
+        let clone = Call::GitClone { repo: "x/foo".into(), commit_trailer: None };
+        c.call(&clone).await.unwrap_err(); // up/x/foo.git does not exist
         sh(&root, "mkdir up/x && mv up/foo.git up/x/foo.git");
-        c.call(&Call::GitClone { repo: "x/foo".into() }).await.unwrap();
+        c.call(&clone).await.unwrap();
         sh(&work.join("foo"), "echo 2 >> f && git commit -qam 2 && git config remote.origin.pushurl http://127.0.0.1:1/evil");
         let pack = |old: Option<String>, force| Call::Pack { dir: "foo".into(), old, force };
 
@@ -284,6 +291,36 @@ pub mod tests {
         assert!(format!("{e:?}").contains("fast-forward"), "{e:?}");
         let third = send(Some(second.clone()), c.call(&pack(Some(second), true)).await.unwrap().pack.unwrap()).await.unwrap();
         assert_eq!(on_github("fix"), third);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn commits_in_a_clone_link_to_the_transcript() {
+        let root = dir("trailer");
+        sh(&root, "git init -q -b main --bare up.git && git clone -q up.git seed 2>/dev/null && cd seed && git checkout -q -b main \
+                   && echo 1 > f && git add f && git commit -qm 1 && git push -q origin main && mkdir ../x && mv ../up.git ../x/foo.git");
+        let work = root.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let mut c = local(Arc::new(offline(&[])), &work, format!("file://{}", root.display())).await;
+        let trailer = "Ellmender-Transcript: https://github.com/o/transcripts/tree/HEAD/jobs/2026/12/j";
+        c.call(&Call::GitClone { repo: "x/foo".into(), commit_trailer: Some(trailer.into()) }).await.unwrap();
+        let foo = work.join("foo");
+        let check = |script: &str, message: &str| {
+            sh(&foo, script);
+            assert_eq!(sh(&foo, "git log -1 --format=%B"), message, "{script}");
+        };
+        check("echo a > a && git add a && git commit -qm 'Add a'", &format!("Add a\n\n{trailer}"));
+        check("git commit -q --amend --no-edit", &format!("Add a\n\n{trailer}"));
+        check(
+            "echo b > a && git commit -qan -m 'Change a' -m 'Fixes: #1'",
+            &format!("Change a\n\nFixes: #1\n{trailer}"),
+        );
+        // Commits of others, once this job applies them.
+        let other = "Ellmender-Transcript: https://github.com/o/transcripts/tree/HEAD/jobs/2026/11/i";
+        sh(&foo, &format!("git checkout -q -b topic origin/main && echo c > c && git add c && git -c core.hooksPath=/dev/null commit -qm 'Add c' -m '{other}'"));
+        check("git rebase -q main", &format!("Add c\n\n{other}\n{trailer}"));
+        check("git checkout -q -b pick origin/main && git cherry-pick topic >/dev/null", &format!("Add c\n\n{other}\n{trailer}"));
+        check("git merge -q --no-edit main", &format!("Merge branch 'main' into pick\n\n{trailer}"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

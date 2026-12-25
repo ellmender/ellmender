@@ -24,7 +24,7 @@ use ellmender_core::compute::Role;
 use ellmender_core::llm::{LlmClient, LlmCredentials, Message};
 use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, OrgAction, Report, ReportAck, ReportKind, SandboxSpec};
 use ellmender_core::seal::{binding_nonce, Direction, Session, WorkerKey};
-use ellmender_core::{now_unix, prompt};
+use ellmender_core::{now_unix, prompt, transcript};
 use serde_json::{json, Value};
 
 use journal::Journal;
@@ -167,6 +167,7 @@ async fn run(
     let system = prompt::system_prompt(&spec.org, &spec.repo, &spec.beneficiary, &spec.audit_url);
     let mut tb = tools::Toolbox {
         org: spec.org.clone(),
+        commit_trailer: transcript::commit_trailer(&spec.transcripts_repo, &spec.transcripts_dir),
         sup: sup.clone(),
         sandbox: sandbox::client::Client::new(sup.clone(), spec.job_id.clone()),
         clones: Default::default(),

@@ -469,6 +469,7 @@ mod flush_tests {
             seen.unwrap()
         });
         let mut tb = Toolbox {
+            commit_trailer: String::new(),
             org: "ellmender".into(),
             sup: sup.clone(),
             sandbox: crate::sandbox::tests::local(sup.clone(), &work, String::new()).await,

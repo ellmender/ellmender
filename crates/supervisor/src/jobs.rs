@@ -249,7 +249,7 @@ async fn start_inner(
         "worker_release": cfg.worker,
         "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
     });
-    let transcript_url = format!("https://github.com/{}/tree/HEAD/{audit_dir}", cfg.transcripts_full());
+    let transcript_url = transcript::url(&cfg.transcripts_full(), &audit_dir);
     let record_md = format!(
         "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted. The transcript of the work is\n\
          published in [`{}`]({transcript_url}).\n\n\
