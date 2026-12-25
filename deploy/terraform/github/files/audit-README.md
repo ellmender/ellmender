@@ -21,7 +21,7 @@ post that started the job (pull requests count as issues). Jobs before this sche
 `jobs/<year>/<month>/<job id>`.
 
 The AI's full working transcripts are in [`transcripts`](https://github.com/ellmender/transcripts),
-in folders of the same names.
+in folders of the same names. The [job viewer](https://ellmender.github.io/ellmender/) shows both together.
 
 No credentials are ever published, only which accounts they belong to.
 

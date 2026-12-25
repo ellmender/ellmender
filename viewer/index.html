@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Transcripts contain text from anyone. The page runs only its own scripts, and reads only from GitHub. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://raw.githubusercontent.com https://api.github.com; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>ellmender jobs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <a class="home" href="./">ellmender jobs</a>
+  <span id="status" role="status"></span>
+  <span id="tools" hidden>
+    <button type="button" id="next-error" hidden></button>
+    <button type="button" id="toggle">Expand all</button>
+  </span>
+</header>
+<main id="main"></main>
+<p id="error" role="alert"></p>
+<noscript>This page needs JavaScript. The same records are in the <a href="https://github.com/ellmender/transcripts">transcripts</a> repository.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

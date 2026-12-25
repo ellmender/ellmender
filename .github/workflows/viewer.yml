@@ -1,0 +1,25 @@
+# Publishes viewer/ (the job viewer) to GitHub Pages: https://ellmender.github.io/ellmender/
+name: viewer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["viewer/**", ".github/workflows/viewer.yml"]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  deploy:
+    # A fork may use its Pages site for the funding page (pages.yml).
+    if: github.repository == 'ellmender/ellmender'
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: viewer
+      - uses: actions/deploy-pages@v4

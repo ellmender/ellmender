@@ -1,0 +1,269 @@
+import { AUDIT, TRANSCRIPTS, Parts, cleanDir, describeDir, fields, jobsInTree, parseOutput, parseRecord, parseResult, rawUrl, resultText, summarize } from "./transcript.js";
+import { code, el, link, markdown } from "./markdown.js";
+
+const POLL_MS = 60_000; // GitHub caches files for five minutes, so more often is of no use
+const $ = (id) => document.getElementById(id);
+const main = $("main");
+
+async function get(repo, path) {
+  const r = await fetch(rawUrl(repo, path));
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`GitHub answered ${r.status} for ${path}`);
+  return r.text();
+}
+
+const showError = (e) => ($("error").textContent = e ? `Could not load everything: ${e.message}` : "");
+const github = (repo, path, kind = "blob") => `https://github.com/${repo}/${kind}/HEAD/${path}`;
+const utc = (ms) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+const facts = (rows) => el("dl.facts", {}, rows.filter(([, v]) => v).flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
+
+// ---- list of jobs
+
+async function showJobs() {
+  $("status").textContent = "loading…";
+  const r = await fetch(`https://api.github.com/repos/${AUDIT}/git/trees/HEAD?recursive=1`);
+  if (r.status === 403 || r.status === 429) throw new Error("GitHub's hourly limit for anonymous requests is used up. Links to single jobs still work.");
+  if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+  const { tree, truncated } = await r.json();
+  const jobs = jobsInTree(tree);
+  $("status").textContent = `${jobs.length} jobs${truncated ? " (GitHub's list is incomplete)" : ""}`;
+  const rows = jobs.map((j) => el("tr", {},
+    el("td", {}, el("a", { href: `?job=${j.dir}` }, j.at ? utc(j.at) : j.dir)),
+    el("td", {}, j.repo ?? "–"),
+    el("td", {}, j.trigger?.replaceAll("-", " ") ?? j.dir.split("/").pop()),
+    el("td", {}, j.who ?? "–"),
+    el("td", {}, j.finished ? "finished" : el("span.badge.live", {}, "no result yet"))));
+  const filter = el("input", { type: "search", placeholder: "Filter by repository, person, date…" });
+  filter.setAttribute("aria-label", "Filter jobs");
+  filter.addEventListener("input", () => {
+    const words = filter.value.toLowerCase().split(/\s+/);
+    for (const row of rows) row.hidden = !words.every((w) => row.textContent.toLowerCase().includes(w));
+  });
+  main.replaceChildren(
+    el("h1", {}, "Jobs"),
+    el("p.muted", {}, "Everything the ellmender was asked to do, and how it went about it. Read from the public ",
+      link(`https://github.com/${AUDIT}`, "audit log"), " and ", link(`https://github.com/${TRANSCRIPTS}`, "transcripts"), "."),
+    filter,
+    el("div.scroll", {}, el("table.jobs", {},
+      el("thead", {}, el("tr", {}, ["Started", "Repository", "Trigger", "Asked by", "Status"].map((h) => el("th", {}, h)))),
+      el("tbody", {}, rows))));
+}
+
+// ---- one job
+
+function showRecord(dir, record) {
+  const d = describeDir(dir);
+  const repo = record.repo ?? d.repo;
+  const kind = record.thread?.match(/\/(issues|pull|discussions)\/(\d+)/);
+  const names = { issues: "issue", pull: "pull request", discussions: "discussion" };
+  document.title = `${repo ?? dir}${kind ? ` #${kind[2]}` : ""} – ellmender job`;
+  const llm = record.funding_identity?.llm;
+  const compute = record.funding_identity?.compute;
+  return el("section.job", {},
+    el("h1", {}, repo ?? "Job", kind ? [" ", link(record.request ?? record.thread, `${names[kind[1]]} #${kind[2]}`)] : null),
+    facts([
+      ["Started", d.at && utc(d.at)],
+      ["Asked by", record.beneficiary && link(`https://github.com/${record.beneficiary}`, `@${record.beneficiary}`)],
+      ["Model", record.model && `${record.model} via ${record.llm_provider}`],
+      ["Paid by", record.grant_record && [
+        link(record.grant_record, `grant ${record.grant_id.slice(0, 12)}`),
+        ` (${[compute && `${compute.provider} ${compute.account_id}`, llm && `${llm.provider} ${llm.account_id}`].filter(Boolean).join(", ")})`]],
+      ["Attestation", record.attestation],
+      ["Files", [link(github(AUDIT, dir, "tree"), "audit record"), ", ", link(github(TRANSCRIPTS, dir, "tree"), "transcript")]],
+    ]));
+}
+
+function showResult(md) {
+  const { facts: rows, summary } = parseResult(md);
+  return [el("h2", {}, "Outcome"), markdown(summary || "No summary."), el("details.more", {}, el("summary", {}, "Usage and attestation"), facts(rows))];
+}
+
+/// The log: turns transcript entries into nodes, and connects tool results to their calls.
+class Log {
+  constructor(root) {
+    this.root = root;
+    this.calls = new Map(); // ids are unique only within an attempt
+    this.failed = [];
+    this.attempt = 0;
+    this.expanded = false;
+  }
+
+  add(part) {
+    if (part.attempt !== this.attempt) {
+      if (part.attempt > 1) this.root.append(el("p.divider", {}, `Continued on a new machine (attempt ${part.attempt})`));
+      this.attempt = part.attempt;
+    }
+    this.opening = part.name.endsWith("0001");
+    part.entries.forEach((entry, i) => {
+      const blocks = typeof entry.content === "string" ? [{ type: "text", text: entry.content }] : entry.content ?? [];
+      blocks.forEach((block, j) => {
+        const node = this.block(entry.role, block, part.attempt);
+        this.opening = false;
+        if (!node) return;
+        node.id = `${part.name}.${i + 1}${j ? `.${j + 1}` : ""}`;
+        const anchor = el("a.anchor", { href: `#${node.id}`, title: "Link to this step" }, "#");
+        node.prepend(anchor);
+        this.root.append(node);
+      });
+    });
+    this.root.append(el("p.published", {}, link(github(part.repo, part.path), `published as ${part.name}`)));
+  }
+
+  block(role, b, attempt) {
+    switch (b.type) {
+      case "text":
+        if (!b.text?.trim()) return null;
+        if (role === "assistant") return el("article.said", {}, markdown(b.text));
+        if (role === "system") return el("article.notice", {}, el("pre", {}, b.text));
+        return this.given(b.text);
+      case "thinking": case "reasoning_summary": {
+        const text = b.thinking ?? b.text;
+        return text?.trim() ? el("article.thought", {}, markdown(text)) : null;
+      }
+      case "tool_use": return this.call(b, attempt);
+      case "tool_result": return this.result(b, attempt);
+      case "redacted_thinking": case "openai_reasoning": return null; // encrypted
+      default: return this.fold("block", b.type ?? "unknown", el("pre", {}, JSON.stringify(b, null, 2)));
+    }
+  }
+
+  /// What the AI was given: the request, or a note from the worker. Not Markdown, but shown verbatim,
+  /// because what is part of whose post matters here.
+  given(text) {
+    const node = el("article.given", {}, el("details", { open: this.opening && text.length < 4000 },
+      el("summary", {}, el("b", {}, this.opening ? "Prompt" : "Note to the AI"), " ", el("span.what", {}, text.trim().split("\n")[0].replace(/^#+ /, ""))),
+      el("pre.wrap", {}, text)));
+    return node;
+  }
+
+  fold(name, what, ...body) {
+    return el("article.tool", {}, el("details", { open: this.expanded },
+      el("summary", {}, el("b", {}, name), " ", el("code.what", {}, what), el("span.outcome")),
+      el("div.body", {}, body)));
+  }
+
+  call(b, attempt) {
+    const input = fields(b.input ?? {}).map(([key, value]) => {
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      if (/^(summary|rationale|body\.body)$/.test(key)) return el("div.field", {}, el("span.label", {}, key), markdown(text));
+      if (key === "command" || key === "content" || text.includes("\n") || text.length > 100) return el("div.field", {}, el("span.label", {}, key), el(key === "command" ? "div.wrapped" : "div", {}, code(text)));
+      return el("div.field.short", {}, el("span.label", {}, key), el("code", {}, text));
+    });
+    const node = this.fold(b.name, summarize(b.name, b.input), input);
+    node.classList.add("pending");
+    this.calls.set(`${attempt}:${b.id}`, { node, name: b.name });
+    return node;
+  }
+
+  result(b, attempt) {
+    const text = resultText(b.content);
+    const key = `${attempt}:${b.tool_use_id}`;
+    const call = this.calls.get(key);
+    // Without its call (which should not happen), show it on its own.
+    const node = call?.node ?? this.fold("result", b.tool_use_id ?? "");
+    this.calls.delete(key);
+    const { status, failed, streams } = parseOutput(call?.name, text, b.is_error);
+    node.classList.remove("pending");
+    if (failed) {
+      node.classList.add("failed");
+      node.querySelector(".outcome").textContent = status === null ? "failed" : `exit ${status}`;
+      this.failed.push(node);
+    }
+    const body = node.querySelector(".body");
+    if (!streams.some(([, s]) => s.trim())) body.append(el("p.muted", {}, "No output."));
+    for (const [label, s] of streams) if (s.trim()) body.append(el("div.field", {}, el("span.label", {}, label || "result"), code(s)));
+    return call ? null : node;
+  }
+
+  /// Calls that never got a result, once the job is over.
+  close() {
+    for (const { node } of this.calls.values()) {
+      node.classList.remove("pending");
+      node.querySelector(".outcome").textContent = "no result recorded";
+    }
+    this.calls.clear();
+  }
+
+  toggle() {
+    this.expanded = !this.expanded;
+    for (const d of this.root.querySelectorAll(".tool > details")) d.open = this.expanded;
+    return this.expanded;
+  }
+}
+
+function reveal(node) {
+  const details = node.querySelector("details");
+  if (details) details.open = true;
+  node.scrollIntoView({ block: "start" });
+}
+
+function revealLinked() {
+  const node = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+  if (node?.closest("#log")) reveal(node);
+}
+
+async function showJob(dir) {
+  $("status").textContent = "loading…";
+  const recordMd = await get(AUDIT, `${dir}/record.md`);
+  if (recordMd === null) throw new Error(`there is no job ${dir}. A job that has just started can take five minutes to appear.`);
+  const record = parseRecord(recordMd);
+  const outcome = el("section.outcome-box", { hidden: true });
+  const root = el("section", { id: "log" });
+  main.replaceChildren(showRecord(dir, record), outcome, el("h2", {}, "Log"), root);
+
+  const log = new Log(root);
+  const parts = new Parts(get, dir);
+  $("toggle").addEventListener("click", () => ($("toggle").textContent = log.toggle() ? "Collapse all" : "Expand all"));
+  let at = -1;
+  let resultSeen;
+  $("next-error").addEventListener("click", () => reveal(log.failed[(at = (at + 1) % log.failed.length)]));
+  addEventListener("hashchange", revealLinked);
+  $("tools").hidden = false;
+
+  const update = async () => {
+    // The result first: if it is there, so are all parts, apart from what GitHub still has cached.
+    const result = await get(AUDIT, `${dir}/result.md`);
+    if (result !== null && outcome.hidden) {
+      outcome.replaceChildren(...showResult(result));
+      outcome.hidden = false;
+    }
+    await parts.poll((part) => log.add(part));
+    $("next-error").hidden = !log.failed.length;
+    $("next-error").textContent = `Next failure (${log.failed.length})`;
+    const overdue = Date.now() / 1000 > (record.budget?.deadline ?? 0) + 1800;
+    const running = result === null && !overdue;
+    $("status").replaceChildren(el(running ? "span.badge.live" : "span.badge", {}, running ? "running" : result === null ? "ended without a result" : "finished"),
+      running ? " updates with up to five minutes' delay" : "");
+    if (!parts.found) root.replaceChildren(el("p.muted", { id: "empty" }, running ? "Nothing published yet." : "No transcript was published."));
+    else $("empty")?.remove();
+    // The last parts may still be cached as missing when the result appears: keep looking until
+    // that has expired, unless the job is long over.
+    if (result !== null) resultSeen ??= Date.now();
+    const more = running || (result !== null && Date.now() < Math.min((record.budget?.deadline ?? 0) * 1000, resultSeen + 6 * POLL_MS));
+    if (!more) log.close();
+    return more;
+  };
+
+  const again = async () => {
+    let more = true;
+    if (!document.hidden) {
+      try {
+        more = await update();
+        showError(null);
+      } catch (e) {
+        showError(e);
+      }
+    }
+    if (more) setTimeout(again, POLL_MS);
+  };
+  const more = await update().catch((e) => (showError(e), true));
+  revealLinked();
+  if (more) setTimeout(again, POLL_MS);
+}
+
+const wanted = new URLSearchParams(location.search).get("job");
+const dir = cleanDir(wanted);
+(wanted === null ? showJobs() : dir ? showJob(dir) : Promise.reject(new Error("the address does not name a job"))).catch((e) => {
+  $("status").textContent = "";
+  showError(e);
+});

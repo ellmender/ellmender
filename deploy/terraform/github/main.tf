@@ -124,6 +124,11 @@ resource "github_repository" "source" {
   has_projects       = false
   has_wiki           = false
   archive_on_destroy = true
+
+  # Pages (the job viewer) is switched on by hand: the App has no permission for it.
+  lifecycle {
+    ignore_changes = [pages]
+  }
 }
 
 resource "github_repository_file" "takedown_template" {

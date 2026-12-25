@@ -1,5 +1,6 @@
 # Publishes site/ (the client-side funding page) to GitHub Pages. Started by hand: the main
-# instance serves the page from its supervisor instead (/fund/).
+# instance serves the page from its supervisor instead (/fund/), and its Pages site is the job
+# viewer (viewer.yml).
 name: pages
 on:
   workflow_dispatch:

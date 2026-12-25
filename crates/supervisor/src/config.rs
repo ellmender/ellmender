@@ -56,6 +56,9 @@ pub struct Config {
     /// Defaults to the origin of `funding_page`.
     #[serde(default)]
     pub funding_origin: Option<String>,
+    /// Where `viewer/` is published, if it is. Records and comments then link to the job there.
+    #[serde(default)]
+    pub viewer_url: Option<String>,
     /// Server mode: where the state file lives (grants still encrypted to the envelope key, job
     /// records encrypted with a key derived from it). On Lambda the state is in DynamoDB.
     #[serde(default = "default_state_dir")]
@@ -175,6 +178,11 @@ impl Config {
     pub fn audit_full(&self) -> String { format!("{}/{}", self.org, self.audit_repo) }
     pub fn transcripts_full(&self) -> String { format!("{}/{}", self.org, self.transcripts_repo) }
 
+    /// The page that shows a job (`audit::job_dir`) in the viewer.
+    pub fn viewer_job_url(&self, dir: &str) -> Option<String> {
+        self.viewer_url.as_ref().map(|u| format!("{}/?job={dir}", u.trim_end_matches('/')))
+    }
+
     /// Repositories that the agent must never receive write access to.
     pub fn reserved_repos(&self) -> Vec<String> {
         let mut repos = vec![self.audit_repo.clone(), self.transcripts_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()];
@@ -251,6 +259,7 @@ mod tests {
         let cfg = super::Config::parse(&rendered).unwrap();
         assert_eq!(cfg.llm.models, ["claude-opus-5-5", "gpt-6.2-sol"]);
         assert!(cfg.envelope_key_file.is_some());
+        assert_eq!(cfg.viewer_job_url("jobs/d").unwrap(), "https://ellmender.github.io/ellmender/?job=jobs/d");
         // Delegated GCP grants need the attestation policy.
         // Jobs must never be able to publish the worker that later jobs download.
         assert!(cfg.reserved_repos().contains(&"ellmender".to_string()));

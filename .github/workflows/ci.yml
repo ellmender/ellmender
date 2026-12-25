@@ -12,6 +12,7 @@ jobs:
         with:
           node-version: 22
       - run: cargo test --workspace --locked
+      - run: node --test tests/js/viewer.test.mjs
       - run: ./scripts/compat-test.sh
       - run: ./scripts/lambda-contract-test.sh
   terraform:

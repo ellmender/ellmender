@@ -10,5 +10,7 @@ the AI wrote, every tool call and every result, and the token usage up to that p
 published **before** the AI changes anything outside its own machines, for example before it pushes
 a branch or posts a comment.
 
+The [job viewer](https://ellmender.github.io/ellmender/) shows them in readable form.
+
 The attested machine that runs a job writes its transcript here itself. Parts are only ever added;
 the history of this repository shows any later change.

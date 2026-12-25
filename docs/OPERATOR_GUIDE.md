@@ -35,6 +35,14 @@ Commit the output of `terraform output -raw key_document_command` as
 page's Content-Security-Policy. If the page is not served from the origin of `funding_page`, set
 `funding_origin` so that the browser may call `/v1/grants`.
 
+`viewer/` is a page that shows jobs and their transcripts. It is static and reads the public
+repositories from the visitor's browser. To publish it, set the source repository's Pages source to
+"GitHub Actions" (Settings → Pages), run `.github/workflows/viewer.yml`, and then set `viewer_url`.
+For another organization, change the two repository names in `viewer/transcript.js` and the
+repository in the workflow's condition. A repository has only one Pages site, so publish the
+funding page from another one. Never serve the viewer from the origin of the funding page:
+transcripts contain text from anyone, and funders enter credentials there.
+
 The table holds accepted grants, still encrypted to the envelope key, and in-flight jobs,
 encrypted with a key derived from it. Point-in-time recovery is on. Losing the table only means
 that funders submit their grants again.

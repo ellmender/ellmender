@@ -10,6 +10,7 @@ legal_repo = "legal"
 source_repo = "ellmender"   # ellmender's source and worker releases; reserved
 operator_login = "felixhuttmann"            # your GitHub login (mentioned on takedown requests)
 funding_page = "https://ellmender-http-844372224211.us-central1.run.app/fund/"
+viewer_url = "https://ellmender.github.io/ellmender/"   # viewer/, published by .github/workflows/viewer.yml
 
 github_app_id = 6090608
 

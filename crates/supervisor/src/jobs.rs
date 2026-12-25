@@ -250,9 +250,11 @@ async fn start_inner(
         "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
     });
     let transcript_url = transcript::url(&cfg.transcripts_full(), &audit_dir);
+    let viewer_url = cfg.viewer_job_url(&audit_dir);
+    let viewer_note = viewer_url.as_ref().map(|u| format!(" It is easier to read in the\n[viewer]({u}).")).unwrap_or_default();
     let record_md = format!(
         "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted. The transcript of the work is\n\
-         published in [`{}`]({transcript_url}).\n\n\
+         published in [`{}`]({transcript_url}).{viewer_note}\n\n\
          ```json\n{}\n```\n\n## User prompt (verbatim)\n\n`````text\n{user_prompt}\n`````\n\n\
          The system prompt is the constitution with SHA-256 `{}` plus the job facts above.\n",
         cfg.transcripts_repo,
@@ -266,11 +268,12 @@ async fn start_inner(
     })
     .await?;
 
+    let follow = viewer_url.map(|u| format!(" [Follow the work here]({u}).")).unwrap_or_default();
     gh.comment(
         &thread,
         &format!(
             "Working on this for @{} (funded by [grant `{}`]({}), compute in {} account `{}`). \
-             The prompt is in the [audit record]({audit_url}).",
+             The prompt is in the [audit record]({audit_url}).{follow}",
             header.beneficiary,
             &header.grant_id[..12.min(header.grant_id.len())],
             grant.audit_url,

@@ -12,6 +12,8 @@ operator_login = "your-github-login"
 funding_page = "https://ellmender-supervisor.github.io/"
 # Origin allowed to call /v1/grants from the browser; defaults to the origin of funding_page.
 # funding_origin = "https://ellmender-supervisor.github.io"
+# Where viewer/ is published; records and comments then link to each job there.
+# viewer_url = "https://your-org.github.io/ellmender/"
 
 github_app_id = 123456
 

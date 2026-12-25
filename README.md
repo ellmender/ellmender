@@ -104,6 +104,7 @@ sequenceDiagram
 | `crates/supervisor` | The daemon: funding endpoint and grant store, webhooks and catch-up, job orchestration, worker API, audit log and ledger, org-action policy, takedowns. |
 | `crates/worker` | Runs inside the worker VM: attestation, the agent loop and its tools. |
 | `site/` | The client-side funding page (GitHub Pages). |
+| `viewer/` | The client-side job viewer (GitHub Pages): shows records and transcripts straight from the public repositories. |
 | `deploy/terraform` | Terraform module for the supervisor on AWS Lambda. |
 | `deploy/worker-image` | The worker image description: unit, crypttab, fstab, requirements. |
 | `docs/` | Architecture, threat model, funder guide, operator guide. |
@@ -112,6 +113,7 @@ sequenceDiagram
 
 ```sh
 cargo test --workspace          # unit tests (crypto vectors, policy, attestation claims, …)
+node --test tests/js/viewer.test.mjs   # reading transcripts in the job viewer
 ./scripts/compat-test.sh        # browser envelope code ↔ Rust decryption, end to end
 ./scripts/lambda-contract-test.sh   # the supervisor against a mock Lambda Runtime API
 (cd deploy/terraform && terraform init -backend=false && terraform test)   # mock AWS provider

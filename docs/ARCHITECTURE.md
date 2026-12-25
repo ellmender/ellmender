@@ -130,7 +130,9 @@
       does not happen. The rest follows when the job ends, or earlier if it gets large. It goes
       to GitHub directly, not through the supervisor. A proxy that crashes loses the transcript and
       usage since its last flush, but nothing it did outside the VMs. The attested worker
-      enforces this order, not the supervisor.
+      enforces this order, not the supervisor. `viewer/` shows a job's record, transcript and
+      result in the browser, read directly from GitHub. It finds the parts by trying their names
+      in order, so it also works for running and crashed jobs.
     * **Reports** carry org actions with the usage so far, and the final result. The supervisor
       executes the actions and enforces the budget.
     * **Short-lived credentials** (two GitHub tokens, for the job's repositories and for
