@@ -55,7 +55,9 @@ accepts for it.
 * *Google Cloud* (a Shielded VM booted from the published worker image, attested via its vTPM).
   The service account you enter needs:
   * `roles/compute.instanceAdmin.v1` on the project (to create and delete the worker VMs),
-  * optionally `roles/browser`, so that the project's organization can be published.
+  * optionally `roles/browser`, so that the project's organization can be published,
+  * optionally `roles/storage.admin`, so that you can watch jobs live (see section 4). Without it
+    everything else works the same.
 
   The worker VMs get no service account at all. Enable the Compute Engine API. Quota per
   running job: one `e2-standard-4` and one `e2-small` (or the machine types the operator
@@ -71,7 +73,8 @@ accepts for it.
 
 Use a dedicated, billing-enabled GCP project with a default VPC and Compute Engine enabled.
 Create the service account `ellmender-worker-launcher` in that project. Grant it
-`roles/compute.instanceAdmin.v1` in the sponsor project and access to use the operator's worker
+`roles/compute.instanceAdmin.v1` in the sponsor project (and `roles/storage.admin`, if you want to
+watch jobs live) and access to use the operator's worker
 image in the image project. The VM itself runs without a service account.
 
 Give the supervisor's HTTP and tasks service accounts `roles/iam.serviceAccountTokenCreator`
@@ -126,6 +129,21 @@ record (`grants/<id>.md` in the audit repository) and answers with:
 Each mention by the beneficiary starts a job, paid by the beneficiary's newest grant that still
 has budget. The ellmender comments in the thread with links to the grant and the job's audit
 record. Spending is recorded in `ledger/<grant id>.json` in the audit repository.
+
+**Watching jobs live.** The public transcript of a job comes in parts, with a delay, and lacks the end
+if a job fails. As the funder you can see everything within seconds: open the job in the viewer (linked in the
+ellmender's reply) and choose "Watch it live", in the browser in which you submitted the grant. This needs
+Google Cloud credentials that may create a bucket. When you submit the grant, the supervisor
+creates one named `ellmender-live-…` in your project, or uses the one that is there, and jobs
+upload their transcripts to it. If that fails, there is no live view, and the grant works all the same.
+
+* The live transcript also contains what the ellmender later removes from the public one because it is private.
+  Do not pass it on.
+* Everyone with access to the project's storage can read it, and so can the browser of anyone who submitted a
+  grant for the same project.
+* Objects are deleted after 7 days. The viewer can read them only while the grant is active; after that, use
+  the Google Cloud console.
+* You pay for it: at most about $0.004 per hour of work for the uploads, plus the download when you watch.
 
 ## 5. Ending a grant
 

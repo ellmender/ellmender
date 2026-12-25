@@ -15,7 +15,8 @@ use axum::Json;
 use ellmender_core::envelope::{Header, SupervisorKey};
 use ellmender_core::github::{parse_starting_point, Gh, StartingPoint};
 use ellmender_core::identity::FundingIdentity;
-use ellmender_core::policy::SecretPayload;
+use ellmender_core::policy::{GcpCredentials, SecretPayload};
+use ellmender_core::live::{self, LiveAccess};
 use ellmender_core::{gcp, identity, now_unix};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,17 @@ pub struct Grant {
     pub identity: FundingIdentity,
     pub audit_url: String,
     revocation_hash: String,
+    pub live: Option<LiveView>,
+}
+
+/// Where a grant's jobs upload their live transcripts, and who may read them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveView {
+    /// In the funder's Google Cloud project.
+    pub bucket: String,
+    /// SHA-256 of the token that the funder's browser keeps. Unlike the revocation token, it only
+    /// allows reading.
+    token_hash: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,6 +56,8 @@ struct StoredGrant {
     /// Lower-case, for lookups without decrypting every envelope.
     beneficiary: String,
     created_at: i64,
+    #[serde(default)]
+    live: Option<LiveView>,
 }
 
 /// Grants in the state store. Items expire with the grant.
@@ -62,6 +76,7 @@ impl Grants<'_> {
             identity: stored.identity,
             audit_url: stored.audit_url,
             revocation_hash: stored.revocation_hash,
+            live: stored.live,
         })
     }
 
@@ -74,6 +89,7 @@ impl Grants<'_> {
             audit_url: grant.audit_url.clone(),
             beneficiary: grant.header.beneficiary.to_ascii_lowercase(),
             created_at: grant.header.created_at,
+            live: grant.live.clone(),
         };
         let id = &grant.header.grant_id;
         ensure!(
@@ -124,6 +140,20 @@ fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
+fn random_token() -> String {
+    let mut token = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut token);
+    hex::encode(token)
+}
+
+/// Whether the request carries the bearer token with this SHA-256 (compared in constant time).
+fn has_token(headers: &HeaderMap, hash: &str) -> bool {
+    let token = headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+    let given = Sha256::digest(token.as_bytes());
+    let stored = hex::decode(hash).unwrap_or_default();
+    given.len() == stored.len() && given.iter().zip(&stored).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
 #[derive(Deserialize)]
 pub struct GrantRequest {
     /// The envelope produced by the funding page (`ellmender1.…`).
@@ -136,6 +166,9 @@ pub struct GrantResponse {
     pub beneficiary: String,
     /// Shown once; needed to revoke the grant. Only its hash is stored.
     pub revocation_token: String,
+    /// For the browser to keep: lets it watch the grant's jobs (`live_access`). None if there is
+    /// no bucket for their live transcripts.
+    pub live_token: Option<String>,
     pub expires_at: i64,
     pub funding_identity: FundingIdentity,
     pub audit_url: String,
@@ -231,19 +264,51 @@ async fn validate_starting_point(state: &AppState, gh: &Gh, url: &str) -> Result
     Ok(sp)
 }
 
-pub(crate) async fn compute_token(
-    state: &AppState,
-    credentials: &ellmender_core::policy::GcpCredentials,
-) -> Result<gcp::GcpToken> {
+pub(crate) async fn compute_token(state: &AppState, credentials: &GcpCredentials) -> Result<gcp::GcpToken> {
+    scoped_token(state, credentials, "https://www.googleapis.com/auth/compute").await
+}
+
+/// `scope` limits tokens for sponsor projects. Those for uploaded keys always have `cloud-platform`.
+async fn scoped_token(state: &AppState, credentials: &GcpCredentials, scope: &str) -> Result<gcp::GcpToken> {
     match &credentials.delegated_project {
         Some(project) => {
             let crate::tasks::Dispatcher::CloudTasks { google, .. } = &state.dispatcher else {
                 bail!("delegated GCP access requires Cloud Run");
             };
-            google.sponsor_token(project).await
+            google.sponsor_token(project, scope).await
         }
         None => gcp::access_token(&state.http, credentials).await,
     }
+}
+
+/// Waiting longer than this for a convenience is not worth it.
+const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The bucket for live transcripts in the funder's project. Without one (no Google Cloud
+/// credentials, or not the permission) the grant works all the same.
+async fn live_bucket(state: &AppState, secret: &SecretPayload) -> Option<String> {
+    let credentials = secret.gcp.as_ref()?;
+    let bucket = async {
+        let token = scoped_token(state, credentials, gcp::SCOPE_CLOUD_PLATFORM).await?;
+        live::ensure_bucket(&state.http, &token.access_token, &token.project_id, &credentials.zone).await
+    };
+    match tokio::time::timeout(LIVE_TIMEOUT, bucket).await.context("timeout").and_then(|r| r) {
+        Ok(bucket) => Some(bucket),
+        Err(e) => {
+            tracing::info!("no live transcripts for this grant: {e:#}");
+            None
+        }
+    }
+}
+
+/// Access to the live transcripts in `bucket` and nothing else, and when it expires.
+pub(crate) async fn live_access(state: &AppState, secret: &SecretPayload, bucket: &str, access: live::Access) -> Result<(LiveAccess, i64)> {
+    let credentials = secret.gcp.as_ref().context("no Google Cloud credentials")?;
+    let restricted = async {
+        let token = scoped_token(state, credentials, gcp::SCOPE_CLOUD_PLATFORM).await?;
+        Ok((live::restrict(&state.http, &token.access_token, bucket, access).await?, token.expires_at))
+    };
+    tokio::time::timeout(LIVE_TIMEOUT, restricted).await.context("timeout")?
 }
 
 async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> {
@@ -320,9 +385,10 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
     )
     .await?;
 
-    let mut token = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut token);
-    let revocation_token = hex::encode(token);
+    let revocation_token = random_token();
+    let live_token = random_token();
+    let live = live_bucket(state, &secret).await.map(|bucket| LiveView { bucket, token_hash: sha256_hex(&live_token) });
+    let live_token = live.is_some().then_some(live_token);
     state
         .grants()
         .insert(
@@ -333,6 +399,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
                 identity: funding.clone(),
                 audit_url: audit_url.clone(),
                 revocation_hash: sha256_hex(&revocation_token),
+                live,
             },
         )
         .await?;
@@ -346,6 +413,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
         grant_id: header.grant_id,
         beneficiary: header.beneficiary,
         revocation_token,
+        live_token,
         expires_at: header.expires_at,
         funding_identity: funding,
         audit_url,
@@ -359,19 +427,10 @@ pub struct RevokeResponse {
 }
 
 pub async fn revoke(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<String>, headers: HeaderMap) -> ApiResult<RevokeResponse> {
-    let token = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
     let internal = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     let grant = state.grants().get(&id).await.map_err(internal)?;
     let Some(grant) = grant else { return Err((StatusCode::NOT_FOUND, "unknown grant".into())) };
-    // Constant-time comparison of the token hashes.
-    let given = Sha256::digest(token.as_bytes());
-    let stored = hex::decode(&grant.revocation_hash).unwrap_or_default();
-    let equal = given.len() == stored.len() && given.iter().zip(&stored).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
-    if !equal {
+    if !has_token(&headers, &grant.revocation_hash) {
         return Err((StatusCode::FORBIDDEN, "wrong revocation token".into()));
     }
     state.grants().remove(&id).await.map_err(internal)?;
@@ -385,6 +444,29 @@ pub async fn revoke(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Str
     }
     tracing::info!(grant = %id, "grant revoked");
     Ok(Json(RevokeResponse { revoked: id }))
+}
+
+#[derive(Serialize)]
+pub struct LiveResponse {
+    #[serde(flatten)]
+    access: LiveAccess,
+    expires_at: i64,
+}
+
+/// `POST /v1/grants/{id}/live`: lets the browser that submitted a grant read the live transcripts
+/// of its jobs, directly from the funder's bucket.
+pub async fn live(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<String>, headers: HeaderMap) -> ApiResult<LiveResponse> {
+    let unavailable = |e: anyhow::Error| {
+        tracing::warn!(grant = %id, "live transcripts: {e:#}");
+        (StatusCode::BAD_GATEWAY, "the live transcripts are not available right now".to_string())
+    };
+    let grant = state.grants().get(&id).await.map_err(unavailable)?;
+    let Some(grant) = grant else { return Err((StatusCode::NOT_FOUND, "this grant has ended".into())) };
+    let Some(view) = grant.live.as_ref().filter(|l| has_token(&headers, &l.token_hash)) else {
+        return Err((StatusCode::FORBIDDEN, "no access to this grant's live transcripts".into()));
+    };
+    let (access, expires_at) = live_access(&state, &grant.secret, &view.bucket, live::Access::Read).await.map_err(unavailable)?;
+    Ok(Json(LiveResponse { access, expires_at }))
 }
 
 #[cfg(test)]
@@ -457,7 +539,34 @@ mod tests {
             identity: FundingIdentity { llm: id.clone(), compute: id },
             audit_url: "https://example.invalid".into(),
             revocation_hash: sha256_hex(token),
+            live: None,
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_live_token_opens_the_live_transcripts() {
+        let path = std::env::temp_dir().join(format!("ellmender-live-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let state = crate::jobs::store_tests::test_state(path.clone());
+        let now = now_unix();
+        let (with, without) = ("a".repeat(32), "b".repeat(32));
+        for id in [&with, &without] {
+            let env = envelope_for(&state.key, "alice", id, now - 10, now + 3600);
+            let mut g = grant(&state.key, &env, "revoke");
+            g.live = (id == &with).then(|| LiveView { bucket: "b".into(), token_hash: sha256_hex("watch") });
+            state.grants().insert(&env, g).await.unwrap();
+        }
+        let ask = |id: &str, token: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+            live(State(state.clone()), UrlPath(id.to_string()), headers)
+        };
+        assert_eq!(ask(&with, "revoke").await.err().unwrap().0, StatusCode::FORBIDDEN);
+        assert_eq!(ask(&without, "watch").await.err().unwrap().0, StatusCode::FORBIDDEN);
+        assert_eq!(ask(&"c".repeat(32), "watch").await.err().unwrap().0, StatusCode::NOT_FOUND);
+        // The right token gets as far as the credentials, which this grant (AWS) does not have.
+        assert_eq!(ask(&with, "watch").await.err().unwrap().0, StatusCode::BAD_GATEWAY);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

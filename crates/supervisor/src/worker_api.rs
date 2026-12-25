@@ -175,11 +175,21 @@ async fn credentials_for(state: &AppState, gh: &ellmender_core::github::Gh, job:
     let transcripts = [state.cfg.transcripts_repo.clone()];
     let (transcripts_token, expiry) = state.app.token(Some(&transcripts), Some(App::transcript_permissions())).await?;
     let github_expiry = github_expiry.min(expiry);
-    let (llm, expires_at) = match llm_credentials(state, job).await? {
+    let (llm, mut expires_at) = match llm_credentials(state, job).await? {
         (llm, Some(expiry)) => (Some(llm), expiry.min(github_expiry)),
         (_, None) => (None, github_expiry),
     };
-    Ok(Credentials { github_token, github_repos, transcripts_token, llm, expires_at })
+    let mut live = None;
+    if let Some(bucket) = &job.live_bucket {
+        match crate::grants::live_access(state, &job.secret, bucket, ellmender_core::live::Access::Write).await {
+            Ok((access, expiry)) => {
+                live = Some(access);
+                expires_at = expires_at.min(expiry);
+            }
+            Err(e) => tracing::warn!(job = %job.id, "no access for the live transcript: {e:#}"),
+        }
+    }
+    Ok(Credentials { github_token, github_repos, transcripts_token, llm, live, expires_at })
 }
 
 pub async fn credentials(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {

@@ -22,6 +22,7 @@ use ellmender_core::protocol::JobSpec;
 use ellmender_core::transcript;
 use serde_json::{json, Value};
 
+use crate::live::Live;
 use crate::supervisor::Supervisor;
 
 /// A flush with more than this is split into several files, to keep them manageable.
@@ -49,6 +50,8 @@ pub struct Journal {
     /// A redaction was refused, so the unpublished entries contain something private.
     held: bool,
     pub usage: Usage,
+    /// Shows the funder every entry at once, whether or not it is published later.
+    pub live: Option<Live>,
 }
 
 impl Journal {
@@ -68,11 +71,15 @@ impl Journal {
             acknowledged: 0,
             held: false,
             usage: Usage::default(),
+            live: None,
         }
     }
 
     /// Add an entry and return its index.
     pub fn push(&mut self, entry: Value) -> usize {
+        if let Some(live) = &self.live {
+            live.push(&entry);
+        }
         self.entries.push(entry);
         self.entries.len() - 1
     }
@@ -170,11 +177,11 @@ impl Journal {
         // For readers only; the model does not see it.
         let note = format!("The AI removed private information here with {REDACT}: {count} transcript entries{tools}. Their content was not published.");
         self.complete_calls("The call ran, but its result was removed with redact_info.");
-        self.entries.push(json!({"role": "system", "content": note}));
+        self.push(json!({"role": "system", "content": note}));
         let id = format!("warning-{}", self.entries.len());
         let warning = if clamped { format!("{warning}\n\n{ALREADY_PUBLIC}") } else { warning.into() };
-        self.entries.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": WARNING, "input": {}}]}));
-        self.entries.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": warning, "is_error": false}]}));
+        self.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": WARNING, "input": {}}]}));
+        self.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": warning, "is_error": false}]}));
         Ok(())
     }
 
@@ -188,7 +195,10 @@ impl Journal {
     pub async fn close(&mut self, sup: &Supervisor, error: Option<&str>) -> Result<()> {
         self.withhold();
         if let Some(e) = error {
-            self.entries.push(json!({"role": "system", "content": format!("worker error: {e}")}));
+            self.push(json!({"role": "system", "content": format!("worker error: {e}")}));
+        }
+        if let Some(live) = &self.live {
+            live.flush().await;
         }
         // What is left is safe, also if publishing fails and is tried again.
         self.acknowledged = self.entries.len();
@@ -327,6 +337,26 @@ mod tests {
     fn text(j: &Journal) -> String {
         json!(j.entries).to_string()
     }
+    #[tokio::test]
+    async fn the_live_transcript_keeps_what_is_removed_or_withheld() {
+        let mut j = journal(vec![]);
+        let (live, uploads) = crate::live::tests::recorder(0);
+        j.live = Some(live);
+        for e in start() {
+            j.push(e);
+        }
+        redact(&mut j, "content of a").unwrap();
+        j.push(said("never acknowledged"));
+        // Publishing fails here, which must not matter for the live transcript.
+        let _ = j.close(&crate::supervisor::tests::offline(&[]), Some("out of luck")).await;
+        assert!(!text(&j).contains("hunter2") && !text(&j).contains("never acknowledged"));
+        let seen = json!(*uploads.lock().unwrap()).to_string();
+        for part in ["hunter2", "removed private information", "Do not read b.", "never acknowledged", "out of luck"] {
+            assert!(seen.contains(part), "{part}");
+        }
+        assert!(!seen.contains("were not published"));
+    }
+
     /// The APIs need a result for every call, right after it.
     fn assert_valid(j: &Journal) {
         let messages = j.messages();

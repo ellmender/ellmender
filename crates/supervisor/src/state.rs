@@ -129,6 +129,9 @@ pub struct Job {
     pub interruptions: u32,
     pub org_actions_done: usize,
     pub finishing: Option<Finishing>,
+    /// The bucket for the live transcript (`grants::LiveView`).
+    #[serde(default)]
+    pub live_bucket: Option<String>,
 }
 
 impl Job {

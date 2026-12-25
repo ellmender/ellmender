@@ -89,6 +89,7 @@ pub mod tests {
             transcripts_token: "transcripts".into(),
             github_repos: repos.iter().map(|r| r.to_string()).collect(),
             llm: None,
+            live: None,
             expires_at: now_unix() + expires_in,
         }
     }

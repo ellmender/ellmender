@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Transcripts contain text from anyone. The page runs only its own scripts, and reads only from GitHub. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://raw.githubusercontent.com https://api.github.com; form-action 'none'; base-uri 'none'">
+<!-- Transcripts contain text from anyone. The page runs only its own scripts, and reads only from GitHub and,
+     for funders, from the supervisor and the bucket in their own Google Cloud project. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://raw.githubusercontent.com https://api.github.com https://ellmender-http-844372224211.us-central1.run.app https://storage.googleapis.com; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <title>ellmender jobs</title>
 <link rel="stylesheet" href="style.css">

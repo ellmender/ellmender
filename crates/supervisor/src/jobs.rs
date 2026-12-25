@@ -309,6 +309,7 @@ async fn start_inner(
         interruptions: 0,
         org_actions_done: 0,
         finishing: None,
+        live_bucket: grant.live.as_ref().map(|l| l.bucket.clone()),
     };
     // Record first, so that the tick can clean up whatever happens next.
     anyhow::ensure!(save(state, &job, Expect::Absent).await?, "job id collision");
@@ -748,6 +749,7 @@ pub(crate) mod store_tests {
             interruptions: 0,
             org_actions_done: 0,
             finishing: None,
+            live_bucket: None,
         }
     }
 

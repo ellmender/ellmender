@@ -233,6 +233,9 @@ pub struct Credentials {
     /// Only for LLM access that expires within a job (Vertex); replaces [`JobSpec::llm`].
     #[serde(default)]
     pub llm: Option<LlmAccess>,
+    /// For the live transcript, if the funder's project has a bucket for it.
+    #[serde(default)]
+    pub live: Option<crate::live::LiveAccess>,
     /// UNIX time at which the first of them expires.
     pub expires_at: i64,
 }

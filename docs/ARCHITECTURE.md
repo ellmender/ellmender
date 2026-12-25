@@ -149,6 +149,18 @@
       other tool runs until a redaction succeeds. Where one turn has several calls, the results that the model has
       not seen yet are not published with it. Codex cannot forget a part of its conversation, so
       it is killed and a new one continues from a condensed record of what is left.
+    * **The live transcript** (`core/src/live.rs`, `worker/src/live.rs`) is for the funder only: every
+      entry, unredacted, at most 5 seconds later, up to a crash. The proxy uploads it to a bucket
+      in the funder's Google Cloud project. The operator pays for neither the storage nor the traffic.
+      The supervisor tries to create the bucket when it accepts a grant; if it can't, there is no
+      live transcript. It gives the proxy a token that works only for this bucket, as
+      part of the short-lived credentials. The funding page keeps a token of the grant in the
+      browser's storage. The viewer is on another origin, so it gets that token through a
+      link to the funding page, which redirects back with the token in the fragment.
+      `POST /v1/grants/{id}/live` exchanges it for read access to the bucket for at most an hour,
+      and the browser reads the parts directly from Cloud Storage. A job never waits for the
+      live transcript, except up to 15 seconds at its end, and never fails because of it.
+      There is none yet for funders with only AWS credentials.
     * **Reports** carry org actions with the usage so far, and the final result. The supervisor
       executes the actions and enforces the budget.
     * **Short-lived credentials** (two GitHub tokens, for the job's repositories and for
@@ -274,6 +286,7 @@ VMs), command isolation (in a Debian container), and pushes (against `git receiv
 
 Not yet done or not yet verified:
 
+* **Live transcripts** have not been tried with a real bucket and a real job.
 * **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
   scratch storage. Production release measurements and the AWS attestable AMI remain pending.
 * **Bedrock Mantle signing name** (`BEDROCK_MANTLE_SIGNING_NAME`): check it against current AWS

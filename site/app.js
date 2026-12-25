@@ -87,6 +87,26 @@ pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
   offerProviders();
 }).catch((e) => ($("error").textContent = e.message));
 
+// The viewer is on another origin, so that the transcripts it shows are not on the origin where
+// credentials are entered. When it asks for the token of a grant (?watch=…&job=…), hand it over in the
+// fragment, which no server sees, and only to the viewer that the supervisor names.
+const liveKey = (grant) => `ellmender-live-${grant}`;
+if (params.get("watch")) {
+  const token = localStorage.getItem(liveKey(params.get("watch")));
+  if (!token) {
+    $("error").textContent = "This browser has no live access to that grant: it was submitted in another browser, or without a Google Cloud account in which a bucket could be created.";
+    $("error").scrollIntoView();
+  } else {
+    pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
+      if (!p.viewer_url) throw new Error("this supervisor has no viewer");
+      const to = new URL(p.viewer_url);
+      to.searchParams.set("job", params.get("job") ?? "");
+      to.hash = `live=${params.get("watch")}.${token}`;
+      location.replace(to);
+    }).catch((e) => ($("error").textContent = e.message));
+  }
+}
+
 async function call(method, path, { body, token } = {}) {
   const { endpoint } = await pubDoc;
   const headers = {};
@@ -190,6 +210,10 @@ form.addEventListener("submit", async (ev) => {
     $("r-audit").href = res.audit_url;
     $("r-audit").textContent = res.audit_url;
     $("r-start").textContent = res.started_on || "nothing yet: waiting for a mention";
+    if (res.live_token) localStorage.setItem(liveKey(res.grant_id), res.live_token);
+    $("r-live").textContent = res.live_token
+      ? "Yes, in this browser: open a job in the viewer (linked in the ellmender's reply) and choose “Watch it live”."
+      : "Not available: no bucket could be created in a Google Cloud project of yours. The grant works all the same.";
     $("r-token").value = res.revocation_token;
     $("revoke").elements.grant_id.value = res.grant_id;
     $("result").hidden = false;
