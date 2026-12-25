@@ -10,13 +10,18 @@ whose accounts pay for it. That way anyone can see who is behind a change in thi
 | Path | Contents |
 |---|---|
 | `grants/<grant>.md` | A funding grant: the GitHub user it lets ask for work (the beneficiary), its expiry, the AI model, and the cloud and AI accounts that pay. Written before the grant is first used. |
-| `jobs/<year>/<month>/<job>/record.md` | A job's request, word for word, and its funding. Written before the job starts. |
-| `jobs/<year>/<month>/<job>/result.md` | The outcome: summary, usage, and any repositories created, forked or archived. |
+| `<job>/record.md` | A job's request, word for word, and its funding. Written before the job starts. |
+| `<job>/result.md` | The outcome: summary, usage, and any repositories created, forked or archived. |
 | `ledger/<grant>.json` | How much of each grant's budget has been spent. |
 | `takedowns/index.json` | Repositories under a legal hold after a request in [`legal`](https://github.com/ellmender/legal). |
 
+`<job>` is `jobs/<year>/<month>/<day>/<time>/<who asked>/<repository>/<trigger>`, for example
+`jobs/2026/12/25/00-34Z/alice/hello-world/issue-2-comment-8050`. Times are UTC, and the trigger is the
+post that started the job (pull requests count as issues). Jobs before this scheme are in
+`jobs/<year>/<month>/<job id>`.
+
 The AI's full working transcripts are in [`transcripts`](https://github.com/ellmender/transcripts),
-under the same `jobs/<year>/<month>/<job>` paths.
+in folders of the same names.
 
 No credentials are ever published, only which accounts they belong to.
 

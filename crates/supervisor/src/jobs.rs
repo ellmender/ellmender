@@ -227,7 +227,7 @@ async fn start_inner(
     let job_id = format!("{}-{}", started_at, hex::encode(rnd));
     let focus_url = focus.as_deref().map(|c| comment_url(&thread, c));
     let user_prompt = render_thread(&thread, &header.beneficiary, focus_url.as_deref());
-    let audit_dir = audit::job_dir(&job_id, started_at);
+    let audit_dir = audit::job_dir(started_at, &header.beneficiary, &thread.repo, &thread.thread, focus.as_deref());
     let deadline = started_at + (cfg.max_job_minutes as i64 * 60).min(remaining_secs);
     let record = json!({
         "job_id": job_id,
@@ -259,7 +259,7 @@ async fn start_inner(
         serde_json::to_string_pretty(&record)?,
         prompt::constitution_sha256(),
     );
-    let audit_url = audit::write(gh, cfg, &format!("{audit_dir}/record.md"), &record_md, &format!("job {job_id}: record")).await?;
+    let audit_url = audit::write_record(gh, cfg, &audit_dir, &record_md, &format!("job {job_id}: record")).await?;
     Ledger::update(gh, cfg, &header.grant_id, |l| {
         l.beneficiary = header.beneficiary.clone();
         l.jobs.push(job_id.clone());

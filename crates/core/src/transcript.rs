@@ -3,7 +3,8 @@
 //! A job's proxy VM writes them itself, with a token for that repository only. The supervisor
 //! reads them back only when a proxy VM was lost, to settle its usage and to brief its successor.
 //!
-//! Each flush is one file, `jobs/<YYYY>/<MM>/<job>/<attempt>-<part>.json`, and one commit.
+//! Each flush is one file, `<job>/<attempt>-<part>.json`, and one commit. `<job>` is the same folder
+//! as in the audit log (`job_dir` in the supervisor's `audit.rs`).
 
 use anyhow::{Context, Result};
 use base64::Engine;

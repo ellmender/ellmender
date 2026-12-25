@@ -53,8 +53,10 @@
    15 minutes (claimed in the store, so only one instance runs it), the supervisor lists the App's
    deliveries since its last run, plus one hour and at most 24 hours, and requests redelivery of
    every event without a 2xx response, at most 3 times each.
-5. **Audit before action.** `jobs/<YYYY>/<MM>/<job>/record.md` is committed to the audit
-   repository. It contains the verbatim user prompt, the grant and its funding identities, the
+5. **Audit before action.** `record.md` is committed to the job's folder in the audit repository,
+   `jobs/<YYYY>/<MM>/<DD>/<HH>-<MM>Z/<beneficiary>/<repo>/<trigger>` (UTC). `<trigger>` is the post
+   that started the job, e.g. `issue-2` or `discussion-7-comment-8050`. If the same post starts
+   another job within the same minute, that job is refused rather than the record replaced. It contains the verbatim user prompt, the grant and its funding identities, the
    budget, the model, the constitution hash and the worker release. A comment in the thread links
    to it.
 6. **Launch** (`compute.rs`) of both VMs at the same time. On GCP: a Shielded VM (Secure Boot, vTPM, any machine type, hard

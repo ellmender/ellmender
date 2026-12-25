@@ -3,25 +3,52 @@
 //! Layout:
 //!
 //! ```text
-//! jobs/<YYYY>/<MM>/<job_id>/record.md        written BEFORE the job acts: prompt + identities
-//! jobs/<YYYY>/<MM>/<job_id>/result.md         summary, usage, org actions
+//! <job>/record.md                             written BEFORE the job acts: prompt + identities
+//! <job>/result.md                             summary, usage, org actions
 //! grants/<grant_id>.md                       written BEFORE a grant is used: beneficiary, identities
 //! ledger/<grant_id>.json                      spend per grant (budget enforcement)
 //! takedowns/index.json                        repositories under legal hold
 //! ```
 //!
+//! `<job>` is `jobs/<YYYY>/<MM>/<DD>/<HH>-<MM>Z/<beneficiary>/<repo>/<trigger>` ([`job_dir`]).
+//!
 //! Transcripts are in a repository of their own, written by the proxy VMs
 //! (`ellmender_core::transcript`). Only the supervisor writes here.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use ellmender_core::envelope::{ThreadKind, ThreadRef};
 use ellmender_core::github::Gh;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
-pub fn job_dir(job_id: &str, started_at: i64) -> String {
+/// The folder of a job in the audit log and in the transcripts repository. Every path segment is
+/// one field: UTC date and time, who asked, in which repository, and the post that asked. A post
+/// can start several jobs (a new grant can point to it again), hence the time.
+pub fn job_dir(started_at: i64, beneficiary: &str, repo: &str, thread: &ThreadRef, comment: Option<&str>) -> String {
     let t = time::OffsetDateTime::from_unix_timestamp(started_at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    format!("jobs/{:04}/{:02}/{job_id}", t.year(), u8::from(t.month()))
+    let repo = repo.rsplit('/').next().unwrap_or(repo); // the owner is always the organization
+    let kind = match thread.kind {
+        ThreadKind::Issue => "issue", // or pull request: they share their numbers
+        ThreadKind::Discussion => "discussion",
+    };
+    let comment = comment.map(|id| format!("-comment-{id}")).unwrap_or_default();
+    format!(
+        "jobs/{:04}/{:02}/{:02}/{:02}-{:02}Z/{beneficiary}/{repo}/{kind}-{}{comment}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        thread.number
+    )
+}
+
+/// Publish a job's record. Fails if the folder already has one (the same post started another job
+/// in the same minute), because a record must never be replaced.
+pub async fn write_record(gh: &Gh, cfg: &Config, dir: &str, content: &str, message: &str) -> Result<String> {
+    // Without the id of an existing version, GitHub only creates files.
+    gh.write_file(&cfg.audit_full(), &format!("{dir}/record.md"), content, message, None).await.context("publishing the job's record")
 }
 
 pub async fn write(gh: &Gh, cfg: &Config, path: &str, content: &str, message: &str) -> Result<String> {
@@ -107,5 +134,20 @@ impl Takedowns {
         gh.write_file(&cfg.audit_full(), Self::PATH, &serde_json::to_string_pretty(&t)?, "takedown index", sha.as_deref())
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_folders_have_one_field_per_segment() {
+        let issue = ThreadRef { kind: ThreadKind::Issue, number: 2 };
+        let dir = job_dir(1798158893, "felix-h", "ellmender/hello-world", &issue, None);
+        assert_eq!(dir, "jobs/2026/12/25/00-34Z/felix-h/hello-world/issue-2");
+        let discussion = ThreadRef { kind: ThreadKind::Discussion, number: 7 };
+        let dir = job_dir(1798158893, "alice", "ellmender/x", &discussion, Some("8050"));
+        assert_eq!(dir, "jobs/2026/12/25/00-34Z/alice/x/discussion-7-comment-8050");
     }
 }
