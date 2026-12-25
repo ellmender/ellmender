@@ -116,12 +116,15 @@ impl App {
     }
 
     /// The permission set handed to workers: repository-level only, never administration.
+    /// Advisories are only for vulnerabilities that are already public: every job can read the
+    /// drafts of its repositories, and transcripts are published.
     pub fn worker_permissions() -> Value {
         json!({
             "contents": "write",
             "issues": "write",
             "pull_requests": "write",
             "discussions": "write",
+            "repository_advisories": "write",
             "metadata": "read",
             "checks": "read",
             "actions": "read",

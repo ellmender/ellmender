@@ -37,6 +37,9 @@
 
 ## Residual risks
 
+* Security advisories are only supported for vulnerabilities that are already public. Every job can
+  read and change the draft advisories of its repositories, and transcripts are published, so a
+  draft is not a place to keep an undisclosed vulnerability.
 * The model can be wrong. Attestation and sandboxing do not make a bad merge good. Publishing
   everything, working through PRs, and making the model conservative are the remaining
   defences.
