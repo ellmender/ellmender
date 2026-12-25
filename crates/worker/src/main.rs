@@ -245,25 +245,46 @@ async fn run(
             continue;
         }
 
+        // A redaction takes back the whole turn, so no other call of the turn runs.
+        let mut refused = None;
+        if let Some((_, _, input)) = uses.iter().find(|(_, name, _)| name == journal::REDACT) {
+            match journal.redact(input) {
+                Ok(()) => {
+                    messages = journal.messages();
+                    continue;
+                }
+                Err(e) => refused = Some(format!("error: {e:#}")),
+            }
+        } else if let Err(e) = journal.check_not_held() {
+            refused = Some(format!("error: {e:#}"));
+        } else if journal.is_large() {
+            // Only now, because the model had to see the latest results before they are published.
+            journal.flush(sup).await?;
+        }
+
         let mut results: Vec<Value> = Vec::new();
         for (id, name, input) in uses {
-            // The model's decision is public before it takes effect.
-            if tb.has_external_effect(&name, &input) && !journal.is_sent(decision) {
-                journal.flush(sup).await?;
-            }
-            let (content, is_error) = match tb.call(&name, &input).await {
-                Ok(out) => (out, false),
-                Err(e) => (format!("error: {e:#}"), true),
+            let (content, is_error) = match &refused {
+                Some(e) => (e.clone(), true),
+                None => {
+                    // The model's decision is public before it takes effect. Results of other calls
+                    // in this turn are not: the model has not seen them, and may have to redact them.
+                    if tb.has_external_effect(&name, &input) {
+                        journal.flush_before(sup, decision + 1).await?;
+                    }
+                    match tb.call(&name, &input).await {
+                        Ok(out) => (out, false),
+                        Err(e) => (format!("error: {e:#}"), true),
+                    }
+                }
             };
             let result = json!({"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error});
             journal.push(json!({"role": "user", "content": [result.clone()]}));
             results.push(result);
         }
 
-        if !tb.pending_org_actions.is_empty() || journal.is_large() {
-            journal.flush(sup).await?;
-        }
         if !tb.pending_org_actions.is_empty() {
+            journal.flush_before(sup, decision + 1).await?;
             let org_actions = std::mem::take(&mut tb.pending_org_actions);
             let ack = report(sup, ReportKind::Progress, journal, org_actions, String::new()).await?;
             remaining = ack.remaining_llm_usd + journal.usage.usd(llm.model);

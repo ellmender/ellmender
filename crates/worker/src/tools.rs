@@ -14,6 +14,7 @@ use ellmender_core::github::has_status;
 use ellmender_core::protocol::OrgAction;
 use serde_json::{json, Value};
 
+use crate::journal::REDACT;
 use crate::push;
 use crate::sandbox::client::{CallError, Client};
 use crate::sandbox::{truncate, Call, Output};
@@ -122,6 +123,24 @@ pub fn definitions() -> Value {
                 "sha": {"type": "string", "description": "publish actions: the full commit id that the build action reported"},
                 "index": {"type": "string", "enum": ["pypi", "testpypi"], "description": "publish_pypi (required): the package index"},
                 "rationale": {"type": "string"}
+            }}
+        },
+        {
+            "name": REDACT,
+            "description": "Remove the latest part of this conversation from your memory and from the public transcript, because it contains \
+                credentials, personal data or other private information. Everything after the message you name is removed, including this call. \
+                In its place your earlier self finds only a call receive_warning_from_future_self that returns your message, and continues from there. \
+                Only what is not published yet can be removed. The transcript is published right before every git_push, github call other than GET, bash call \
+                with network=true and org_action, when it gets large, and when the job ends. So look at what a tool returned before you do any of \
+                these (also within one script), and call this first, on its own. It changes only the conversation: files in the workspace \
+                stay, and so does everything on GitHub.",
+            "input_schema": {"type": "object", "additionalProperties": false,
+                "required": ["back_until_excluding_message_containing_this_text", "message_to_earlier_self"], "properties": {
+                "back_until_excluding_message_containing_this_text": {"type": "string", "description": "A short, exact quote from the last message to keep \
+                    (something you said, an input value of a call such as a path or command, or a result; not a script that made the calls). It must come before the private information, and must not be a quote of it. \
+                    If several messages contain the text, the earliest counts."},
+                "message_to_earlier_self": {"type": "string", "description": "Public. What to avoid and why, without the private information itself, and what you \
+                    need to know to continue without repeating the removed steps: what you did, found and changed, and what comes next."}
             }}
         },
         {

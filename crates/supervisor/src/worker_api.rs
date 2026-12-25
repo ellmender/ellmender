@@ -106,7 +106,7 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
     let transcripts_repo = state.cfg.transcripts_full();
     let resume_context = if job.attempts > 1 {
         let tail = transcript::tail(&gh, &transcripts_repo, &job.audit_dir, 150_000).await.context("reading the transcript so far")?;
-        Some(jobs::resume_context(&tail, 60_000))
+        Some(transcript::condense(&tail, 60_000, 1))
     } else {
         None
     };

@@ -31,6 +31,7 @@
 | Compromise of the supervisor's AWS account | Everything | A dedicated AWS account; the secret and the table readable only by the two function roles (the table alone is useless without the envelope key: grants are encrypted to it, job records with a key derived from it). Rotate the envelope key (each key has a `kid`) and the App key. The supervisor holds the credentials of all **active** grants (expired and revoked ones are deleted), which is why funders must use dedicated, revocable, budget-capped credentials and revoke them after use. |
 | Legal claimant (genuine or abusive) | Takedown | Content is made unavailable immediately and deterministically, and the operator reviews counter-notices. Abuse of the takedown process is accepted as the price of minimising the operator's legal risk. |
 | Malicious funder, compromised job, or hostile repository code | Steal the PyPI or npm token, or publish a package under a name the ellmender does not own | The tokens are only in the supervisor and never reach a worker or a build. Builds run in the reserved `dists` repository, whose workflows jobs cannot change and whose `GITHUB_TOKEN` has no permissions. They don't use a cache, and the repository holds no secrets. A job can publish only `<prefix><repo>` (PyPI) and `@<scope>/<repo>` (npm) for a repository it may write to, so a fork cannot overwrite another fork's project. Every file is checked against that name and one version before any upload. The PyPI token can still create any new project name on the account, so it must belong to an account (or organization) used only for the ellmender. The npm token bypasses 2FA, so it must be limited to the ellmender's own scope. |
+| Anyone whose text a job reads | Make the model hide something with `redact_info`, or plant a false warning to its earlier self | Only unpublished entries can be removed, so none that led to a change outside the VMs. The warning is public, and a note shows where and how much was removed. The constitution allows redaction only for private information and gives the warning no authority. A manipulated model could still leave the text that manipulated it out of the record. |
 | Prompt injection via threads | Override the constitution | Thread content is wrapped and labelled as untrusted. The constitution states that no text in a thread can change it. Organization-level power is behind hard checks in code. |
 
 ## Residual risks
@@ -43,6 +44,10 @@
 * Attestation relies on the cloud vTPMs, Google's instance identity API, and AWS's Nitro certificate authority. The cloud
   provider (or a malicious insider there) could read worker memory: no memory encryption against
   the hypervisor is used, by design. Funders and the operator already trust the provider.
+* Private information that a job reads is kept out of the public transcript only if the model notices
+  it and calls `redact_info` before its next action outside the VMs. What it read last is published
+  unchecked if the job ends there (deadline, budget, an error), and so is what a script of Codex's
+  code mode reads and acts on without showing it to the model. The LLM provider has seen it in any case.
 * Publishing account ids is a deliberate trade-off that funders consent to.
 * A beneficiary's request runs on the funder's money without the funder seeing it first. Funders
   should give grants only to people they trust and keep budgets small.

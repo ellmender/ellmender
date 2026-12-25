@@ -121,6 +121,7 @@
      that sets its own `core.hooksPath` disables the hook. Commits that GitHub words itself
      ("update branch" of a pull request, syncing a fork) have no link.
    * `org_action`: a request to the supervisor (see below).
+   * `redact_info`: removes the latest part of the conversation (see below).
    * `finish`.
 10. **Transcript, reports, credentials.** Three independent things leave the proxy VM:
     * **The transcript** (`worker/src/journal.rs`) stays in the VM until something outside the
@@ -133,6 +134,19 @@
       enforces this order, not the supervisor. `viewer/` shows a job's record, transcript and
       result in the browser, read directly from GitHub. It finds the parts by trying their names
       in order, so it also works for running and crashed jobs.
+    * **Redaction.** Until a part of the transcript is published, the model can take it back with
+      `redact_info`, for example after a tool returned credentials or personal data. It names the
+      last message to keep. Everything after it disappears from the transcript *and* from the
+      model's conversation, and is replaced by a call `receive_warning_from_future_self`, whose
+      result is a message the model wrote. So the transcript still shows everything the model acts
+      on. A note for readers says how many entries were removed and which tools they called.
+      Nothing removed can have changed anything outside the job's VMs, because the transcript is
+      published before every such change. For the same reason, what was published before stays;
+      then the result says so. If the call fails (say, because no message has the quoted text), no
+      other tool runs until a redaction succeeds, and if the job ends first, everything
+      unpublished is removed. Where one turn has several calls, the results that the model has
+      not seen yet are not published with it. Codex cannot forget a part of its conversation, so
+      it is killed and a new one continues from a condensed record of what is left.
     * **Reports** carry org actions with the usage so far, and the final result. The supervisor
       executes the actions and enforces the budget.
     * **Short-lived credentials** (two GitHub tokens, for the job's repositories and for

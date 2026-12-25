@@ -9,7 +9,7 @@
 use anyhow::{Context, Result};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::github::{has_status, Gh};
 use crate::llm::Usage;
@@ -89,10 +89,53 @@ pub async fn tail(gh: &Gh, repo: &str, dir: &str, min_bytes: usize) -> Result<Ve
     Ok(tail)
 }
 
+/// A condensed, text-only account of a transcript, for a model that continues the work in a new
+/// conversation. Thinking blocks are left out (they cannot be replayed there anyway). The longest
+/// texts are cut; `detail` multiplies how much of them stays. Keeps the last `max_bytes`.
+pub fn condense<'a>(entries: impl IntoIterator<Item = &'a Value>, max_bytes: usize, detail: usize) -> String {
+    let clip = |s: &str, n: usize| match s.char_indices().nth(n * detail) {
+        Some((end, _)) => format!("{}…", &s[..end]),
+        None => s.to_string(),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for m in entries {
+        let role = m["role"].as_str().unwrap_or("?");
+        let blocks = match &m["content"] {
+            Value::Array(a) => a.clone(),
+            Value::String(s) => vec![json!({"type": "text", "text": s})],
+            _ => vec![],
+        };
+        for b in blocks {
+            let line = match b["type"].as_str() {
+                Some("text") => format!("[{role}] {}", clip(b["text"].as_str().unwrap_or_default(), 1500)),
+                Some("tool_use") => format!("[{role} → {}] {}", b["name"].as_str().unwrap_or("?"), clip(&b["input"].to_string(), 600)),
+                Some("tool_result") => {
+                    let c = match &b["content"] { Value::String(s) => s.clone(), other => other.to_string() };
+                    format!("[result] {}", clip(&c, 400))
+                }
+                _ => continue,
+            };
+            lines.push(line);
+        }
+    }
+    // Keep the most recent part that fits.
+    let mut out: Vec<String> = Vec::new();
+    let mut used = 0;
+    for l in lines.into_iter().rev() {
+        if used + l.len() > max_bytes {
+            out.push("[… earlier steps omitted …]".into());
+            break;
+        }
+        used += l.len() + 1;
+        out.push(l);
+    }
+    out.reverse();
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::collections::HashMap;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -104,6 +147,29 @@ mod tests {
         assert_eq!(text.lines().count(), 4);
         assert_eq!(serde_json::from_str::<Part>(&text).unwrap(), Part { usage, transcript: entries });
         assert!(path("d", 1, 12) < path("d", 2, 1) && path("d", 2, 9) < path("d", 2, 10));
+    }
+
+    #[test]
+    fn condensing_keeps_recent_steps() {
+        let tail: Vec<Value> = (0..50)
+            .map(|i| json!({"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "secret"},
+                {"type": "text", "text": format!("step {i}")},
+                {"type": "tool_use", "id": "t", "name": "bash", "input": {"command": "ls"}}
+            ]}))
+            .collect();
+        let ctx = condense(&tail, 300, 1);
+        assert!(ctx.contains("step 49"));
+        assert!(!ctx.contains("step 0\n"));
+        assert!(!ctx.contains("secret"));
+        assert!(ctx.starts_with("[… earlier steps omitted …]"));
+    }
+
+    #[test]
+    fn condensing_cuts_long_texts() {
+        let entry = json!({"role": "user", "content": [{"type": "tool_result", "content": "ä".repeat(1000)}]});
+        assert_eq!(condense([&entry], 10_000, 1), format!("[result] {}…", "ä".repeat(400)));
+        assert_eq!(condense([&entry], 10_000, 20), format!("[result] {}", "ä".repeat(1000)));
     }
 
     #[tokio::test]

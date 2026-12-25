@@ -76,6 +76,7 @@ test("tool calls and their output", () => {
   assert.equal(summarize("bash", { command: "ls\npwd" }), "ls");
   assert.equal(summarize("git_push", { dir: "a", branch: "b" }), "a → b");
   assert.equal(summarize("org_action", { action: "fork", upstream: "x/y", rationale: "…" }), "fork x/y");
+  assert.equal(summarize("receive_warning_from_future_self", {}), "after a redaction");
   assert.equal(summarize("future_tool", { a: 1 }), '{"a":1}');
   assert.deepEqual(fields({ a: 1, body: { title: "t", labels: ["x"] } }), [["a", 1], ["body.title", "t"], ["body.labels", ["x"]]]);
   const bash = (out, err, status = 0) => parseOutput("bash", `exit status: ${status}\n--- stdout ---\n${out}\n--- stderr ---\n${err}`, false);

@@ -536,48 +536,6 @@ pub async fn resume(state: &Arc<AppState>, job_id: &str, attempt: u32, reason: &
     Ok(())
 }
 
-/// A condensed, text-only account of earlier attempts for a resumed worker. Thinking blocks are
-/// left out (they cannot be replayed into a new conversation anyway).
-pub fn resume_context(tail: &[serde_json::Value], max_chars: usize) -> String {
-    fn clip(s: &str, n: usize) -> String {
-        if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
-    }
-    let mut lines: Vec<String> = Vec::new();
-    for m in tail {
-        let role = m["role"].as_str().unwrap_or("?");
-        let blocks = match &m["content"] {
-            serde_json::Value::Array(a) => a.clone(),
-            serde_json::Value::String(s) => vec![json!({"type": "text", "text": s})],
-            _ => vec![],
-        };
-        for b in blocks {
-            let line = match b["type"].as_str() {
-                Some("text") => format!("[{role}] {}", clip(b["text"].as_str().unwrap_or_default(), 1500)),
-                Some("tool_use") => format!("[{role} → {}] {}", b["name"].as_str().unwrap_or("?"), clip(&b["input"].to_string(), 600)),
-                Some("tool_result") => {
-                    let c = match &b["content"] { serde_json::Value::String(s) => s.clone(), other => other.to_string() };
-                    format!("[result] {}", clip(&c, 400))
-                }
-                _ => continue,
-            };
-            lines.push(line);
-        }
-    }
-    // Keep the most recent part that fits.
-    let mut out: Vec<String> = Vec::new();
-    let mut used = 0;
-    for l in lines.into_iter().rev() {
-        if used + l.len() > max_chars {
-            out.push("[… earlier steps omitted …]".into());
-            break;
-        }
-        used += l.len() + 1;
-        out.push(l);
-    }
-    out.reverse();
-    out.join("\n")
-}
-
 /// Stop a job: tear down the worker, settle the ledger, publish the result. Idempotent, and
 /// safe to call concurrently: the first caller's summary wins.
 pub async fn finish(state: &Arc<AppState>, job_id: &str, summary: &str, by_worker: bool) -> Result<()> {
@@ -703,22 +661,6 @@ mod tests {
         assert!(!mentions("@ellmenders", "@ellmender"));
         assert!(!mentions("mail me@ellmender.org", "@ellmender"));
         assert!(!mentions("nothing here", "@ellmender"));
-    }
-
-    #[test]
-    fn resume_context_keeps_recent_steps() {
-        let tail: Vec<serde_json::Value> = (0..50)
-            .map(|i| serde_json::json!({"role": "assistant", "content": [
-                {"type": "thinking", "thinking": "secret"},
-                {"type": "text", "text": format!("step {i}")},
-                {"type": "tool_use", "id": "t", "name": "bash", "input": {"command": "ls"}}
-            ]}))
-            .collect();
-        let ctx = super::resume_context(&tail, 300);
-        assert!(ctx.contains("step 49"));
-        assert!(!ctx.contains("step 0\n"));
-        assert!(!ctx.contains("secret"));
-        assert!(ctx.starts_with("[… earlier steps omitted …]"));
     }
 }
 

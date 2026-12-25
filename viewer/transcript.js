@@ -115,6 +115,7 @@ export function summarize(name, input) {
     git_push: () => `${i.dir} → ${i.branch}${i.force ? " (force)" : ""}`,
     github: () => `${i.method} ${i.path}`,
     finish: () => i.summary,
+    receive_warning_from_future_self: () => "after a redaction",
   }[name]?.() ?? (i.action ? [i.action, i.upstream ?? i.name ?? i.repo].filter(Boolean).join(" ") : JSON.stringify(i));
   return String(line).trim().split("\n")[0].slice(0, 300);
 }
