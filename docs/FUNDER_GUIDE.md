@@ -136,7 +136,7 @@ cloud and LLM providers also works, and you should do it anyway once the grant i
 
 * the grant: beneficiary, starting point, budget, validity and providers,
 * everything in the threads the ellmender works in (as always on GitHub),
-* the verbatim prompt the ellmender received and its full transcript,
+* the verbatim prompt the ellmender received and its full transcript (in the `transcripts` repository),
 * the account / organization ids behind your credentials (AWS account and organization, GCP
   project and organization, service account email, OpenAI / Anthropic organization),
 * the budget and what was spent.

@@ -51,10 +51,11 @@ sequenceDiagram
         W->>L: model calls
     end
     W->>G: PRs, reviews, comments
-    W->>S: transcript +<br/>org actions
+    W->>G: transcript, before<br/>each of these
+    W->>S: org actions,<br/>result
 
     Note over F,L: 4 · Publication
-    S->>G: publish transcript,<br/>apply checked<br/>org actions
+    S->>G: apply checked<br/>org actions,<br/>publish result
     S->>W: stop VM,<br/>record spend
 ```
 

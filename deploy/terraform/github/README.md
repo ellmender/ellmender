@@ -1,7 +1,7 @@
 # GitHub organization
 
-Terraform for the organization's reserved repositories (`audit`, `legal` with its takedown
-issue template, and `proposals` with Discussions). It authenticates as the GitHub App, so it needs
+Terraform for the organization's reserved repositories (`audit`, `transcripts`, `legal` with its
+takedown issue template, and `proposals` with Discussions). It authenticates as the GitHub App, so it needs
 the App's private key, by default at `~/.config/ellmender/github-app.pem`:
 
 ```sh

@@ -112,7 +112,7 @@ impl App {
     }
 
     pub async fn client(&self) -> Result<Gh> {
-        Ok(Gh { http: self.http.clone(), token: self.token(None, None).await?.0 })
+        Ok(Gh::new(self.http.clone(), self.token(None, None).await?.0))
     }
 
     /// The permission set handed to workers: repository-level only, never administration.
@@ -127,11 +127,31 @@ impl App {
             "actions": "read",
         })
     }
+
+    /// For writing a job's transcript.
+    pub fn transcript_permissions() -> Value {
+        json!({"contents": "write", "metadata": "read"})
+    }
+}
+
+/// Whether a call of [`Gh`] failed with this HTTP status. Looks at the status only: the path in the
+/// message can contain any number.
+pub fn has_status(e: &anyhow::Error, status: u16) -> bool {
+    e.to_string().split_once(" → ").is_some_and(|(_, rest)| rest.starts_with(&status.to_string()))
+}
+
+#[cfg(test)]
+#[test]
+fn status_is_not_taken_from_the_path() {
+    let e = |s: &str| anyhow::anyhow!("GitHub GET /repos/o/r/contents/jobs/404 → {s}: 404");
+    assert!(has_status(&e("404 Not Found"), 404));
+    assert!(!has_status(&e("502 Bad Gateway"), 404));
 }
 
 /// A token-authenticated GitHub client.
 #[derive(Clone)]
 pub struct Gh {
+    api: String,
     http: reqwest::Client,
     token: String,
 }
@@ -159,13 +179,18 @@ pub struct Thread {
 
 impl Gh {
     pub fn new(http: reqwest::Client, token: String) -> Self {
-        Self { http, token }
+        Self::at(GITHUB_API.into(), http, token)
+    }
+
+    /// With another API base URL, for tests.
+    pub fn at(api: String, http: reqwest::Client, token: String) -> Self {
+        Self { api, http, token }
     }
 
     pub async fn api(&self, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<Value> {
         let mut req = self
             .http
-            .request(method.clone(), format!("{GITHUB_API}{path}"))
+            .request(method.clone(), format!("{}{path}", self.api))
             .bearer_auth(&self.token)
             .header("user-agent", UA)
             .header("accept", "application/vnd.github+json")
@@ -187,7 +212,7 @@ impl Gh {
     pub async fn download(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
         let mut resp = self
             .http
-            .get(format!("{GITHUB_API}{path}"))
+            .get(format!("{}{path}", self.api))
             .bearer_auth(&self.token)
             .header("user-agent", UA)
             .header("accept", "application/vnd.github+json")
@@ -226,7 +251,7 @@ impl Gh {
     pub async fn license_spdx(&self, full_name: &str) -> Result<Option<String>> {
         match self.get(&format!("/repos/{full_name}/license")).await {
             Ok(v) => Ok(v["license"]["spdx_id"].as_str().map(str::to_string)),
-            Err(e) if e.to_string().contains("404") => Ok(None),
+            Err(e) if has_status(&e, 404) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -332,7 +357,7 @@ impl Gh {
                 let bytes = base64::engine::general_purpose::STANDARD.decode(b64)?;
                 Ok(Some((String::from_utf8(bytes)?, v["sha"].as_str().unwrap_or_default().into())))
             }
-            Err(e) if e.to_string().contains("404") => Ok(None),
+            Err(e) if has_status(&e, 404) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -348,6 +373,26 @@ impl Gh {
         }
         let v = self.api(reqwest::Method::PUT, &format!("/repos/{repo}/contents/{path}"), Some(&body)).await?;
         Ok(v["content"]["html_url"].as_str().unwrap_or_default().into())
+    }
+
+    /// Write a file that should not exist yet, without looking for an earlier version first. Commits
+    /// of concurrent jobs can conflict, so a failure is retried (as an update, in case the first
+    /// attempt did arrive).
+    pub async fn create_file(&self, repo: &str, path: &str, content: &str, message: &str) -> Result<()> {
+        let Err(mut last) = self.write_file(repo, path, content, message, None).await else { return Ok(()) };
+        for wait in [1, 3] {
+            tracing::warn!(path, "writing the file failed, retrying: {last:#}");
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            let update = async {
+                let sha = self.read_file(repo, path).await?.map(|(_, sha)| sha);
+                self.write_file(repo, path, content, message, sha.as_deref()).await
+            };
+            match update.await {
+                Ok(_) => return Ok(()),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
     }
 
     pub async fn fork_into(&self, upstream: &str, org: &str) -> Result<Value> {

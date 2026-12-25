@@ -5,6 +5,7 @@ org = "ellmender"
 bot_login = "ellmender[bot]"
 mention = "@ellmender"
 audit_repo = "audit"
+transcripts_repo = "transcripts"
 legal_repo = "legal"
 operator_login = "SET-ME"            # SET ME: your GitHub login (mentioned on takedown requests)
 funding_page = "https://ellmender-supervisor.github.io/"

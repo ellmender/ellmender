@@ -37,6 +37,9 @@ pub struct Config {
     /// Public repository (inside `org`) holding the audit log and the budget ledger.
     #[serde(default = "default_audit_repo")]
     pub audit_repo: String,
+    /// Public repository (inside `org`) to which the jobs' proxy VMs write their transcripts.
+    #[serde(default = "default_transcripts_repo")]
+    pub transcripts_repo: String,
     /// Public repository (inside `org`) where legal / takedown requests are filed.
     #[serde(default = "default_legal_repo")]
     pub legal_repo: String,
@@ -107,6 +110,7 @@ pub struct Config {
 fn default_listen() -> String { "127.0.0.1:8080".into() }
 fn default_mention() -> String { "@ellmender".into() }
 fn default_audit_repo() -> String { "audit".into() }
+fn default_transcripts_repo() -> String { "transcripts".into() }
 fn default_legal_repo() -> String { "legal".into() }
 fn default_source_repo() -> String { "ellmender".into() }
 fn default_funding_page() -> String { "https://ellmender-supervisor.github.io/".into() }
@@ -155,10 +159,11 @@ impl Config {
     }
 
     pub fn audit_full(&self) -> String { format!("{}/{}", self.org, self.audit_repo) }
+    pub fn transcripts_full(&self) -> String { format!("{}/{}", self.org, self.transcripts_repo) }
 
-    /// Repositories that workers must never receive write access to.
+    /// Repositories that the agent must never receive write access to.
     pub fn reserved_repos(&self) -> Vec<String> {
-        let mut repos = vec![self.audit_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()];
+        let mut repos = vec![self.audit_repo.clone(), self.transcripts_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()];
         // It builds whatever it is asked to; only the supervisor may change its workflow.
         repos.push(self.pypi.as_ref().map_or_else(|| "dists".to_string(), |p| p.dists_repo.clone()));
         repos
@@ -229,6 +234,8 @@ mod tests {
         // Delegated GCP grants need the attestation policy.
         // Jobs must never be able to publish the worker that later jobs download.
         assert!(cfg.reserved_repos().contains(&"ellmender".to_string()));
+        // Nor rewrite transcripts with the agent's tools.
+        assert!(cfg.reserved_repos().contains(&"transcripts".to_string()));
         // Nor change what the dists workflow builds.
         assert!(cfg.reserved_repos().contains(&"dists".to_string()));
         let pypi = cfg.pypi.as_ref().unwrap();

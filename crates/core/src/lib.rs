@@ -13,6 +13,7 @@
 //! * [`github`]    – GitHub App auth, webhook verification and the REST calls we need.
 //! * [`seal`]      – the attestation-bound channel between supervisor and worker.
 //! * [`protocol`]  – the messages exchanged on that channel.
+//! * [`transcript`] – the published transcripts of jobs.
 //! * [`prompt`]    – the constitution (system prompt) and its published hash.
 
 // aes-gcm 0.10 exposes generic-array 0.14, whose `from_slice` is flagged deprecated upstream.
@@ -32,6 +33,7 @@ pub mod prompt;
 pub mod protocol;
 pub mod seal;
 pub mod sigv4;
+pub mod transcript;
 
 pub(crate) mod b64 {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;

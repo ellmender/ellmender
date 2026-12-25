@@ -114,9 +114,6 @@ pub struct Job {
     pub attempts: u32,
     /// Sandbox VMs lost so far (mostly spot reclamations).
     pub interruptions: u32,
-    /// Recent transcript entries across attempts, used to brief a resumed worker.
-    pub transcript_tail: Vec<serde_json::Value>,
-    pub transcript_parts: u32,
     pub org_actions_done: usize,
     pub finishing: Option<Finishing>,
 }
@@ -138,13 +135,5 @@ impl Job {
     /// never is: it is cheap, and losing it loses the agent's conversation.
     pub fn use_spot(&self) -> bool {
         self.header.spot && self.interruptions < 2
-    }
-
-    /// Keep the transcript tail small enough for a store item (DynamoDB: 400 KB per item).
-    pub fn trim_tail(&mut self, max_bytes: usize) {
-        let mut size: usize = self.transcript_tail.iter().map(|v| v.to_string().len()).sum();
-        while size > max_bytes && !self.transcript_tail.is_empty() {
-            size -= self.transcript_tail.remove(0).to_string().len();
-        }
     }
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::Engine;
+use ellmender_core::github::has_status;
 use ellmender_core::protocol::OrgAction;
 use serde_json::{json, Value};
 
@@ -250,7 +251,8 @@ impl Toolbox {
         ensure!(branch != default, "pushing to the default branch is not allowed; open a pull request instead");
         let old = match gh.get(&format!("/repos/{full}/git/ref/heads/{branch}")).await {
             Ok(v) => Some(v["object"]["sha"].as_str().context("commit of the branch")?.to_owned()),
-            Err(e) if e.to_string().contains("404") => None,
+            // 409: the repository is empty.
+            Err(e) if has_status(&e, 404) || has_status(&e, 409) => None,
             Err(e) => return Err(e),
         };
         let force = input["force"].as_bool().unwrap_or(false);

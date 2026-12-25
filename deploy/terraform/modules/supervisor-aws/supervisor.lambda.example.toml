@@ -5,6 +5,7 @@ org = "ellmender"
 bot_login = "ellmender[bot]"
 mention = "@ellmender"
 audit_repo = "audit"
+transcripts_repo = "transcripts"
 legal_repo = "legal"
 source_repo = "ellmender"             # ellmender's source and worker releases (never writable by jobs)
 operator_login = "your-github-login"

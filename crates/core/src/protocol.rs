@@ -1,7 +1,6 @@
 //! Messages between supervisor and worker (`/v1/worker/*`).
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::compute::Role;
 use crate::envelope::ThreadRef;
@@ -81,6 +80,9 @@ pub struct JobSpec {
     /// The exact user prompt (thread rendered as markdown) that was published to the audit log.
     pub prompt: String,
     pub audit_url: String,
+    /// Where the proxy publishes the transcript (`transcript`).
+    pub transcripts_repo: String,
+    pub transcripts_dir: String,
     pub system_prompt_sha256: String,
     pub llm: LlmAccess,
     pub credentials: Credentials,
@@ -137,19 +139,17 @@ pub struct OrgActionResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportKind {
-    /// Intermediate: the transcript that must be public before the worker's next external effect,
-    /// plus org actions to execute now.
+    /// Org actions to execute now.
     Progress,
-    /// The job is done; the supervisor publishes the transcript and tears the VMs down.
+    /// The job is done; the supervisor settles it and tears the VMs down.
     Final,
 }
 
-/// `POST /v1/worker/report`, sealed worker→supervisor.
+/// `POST /v1/worker/report`, sealed worker→supervisor. The transcript up to here has been published.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub kind: ReportKind,
-    /// New transcript entries since the previous report (raw message JSON).
-    pub transcript: Vec<Value>,
+    /// Of this proxy VM so far.
     pub usage: Usage,
     #[serde(default)]
     pub org_actions: Vec<OrgAction>,
@@ -172,6 +172,8 @@ pub struct Credentials {
     /// GitHub App installation token restricted to `github_repos` and repository-level permissions.
     pub github_token: String,
     pub github_repos: Vec<String>,
+    /// Installation token that can only write to the transcripts repository.
+    pub transcripts_token: String,
     /// Only for LLM access that expires within a job (Vertex); replaces [`JobSpec::llm`].
     #[serde(default)]
     pub llm: Option<LlmAccess>,

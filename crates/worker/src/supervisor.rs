@@ -15,12 +15,14 @@ pub struct Supervisor {
     url: String,
     job_id: String,
     session: Session,
+    /// GitHub's API; only tests use another one.
+    github_api: String,
     credentials: tokio::sync::Mutex<Credentials>,
 }
 
 impl Supervisor {
     pub fn new(http: reqwest::Client, url: String, job_id: String, session: Session, credentials: Credentials) -> Self {
-        Self { http, url, job_id, session, credentials: credentials.into() }
+        Self { http, url, job_id, session, github_api: "https://api.github.com".into(), credentials: credentials.into() }
     }
 
     async fn call<Q: Serialize, A: for<'de> Deserialize<'de>>(&self, what: &str, request: &Q) -> Result<A> {
@@ -67,7 +69,12 @@ impl Supervisor {
     }
 
     pub async fn gh(&self) -> Result<Gh> {
-        Ok(Gh::new(self.http.clone(), self.credentials().await?.github_token))
+        Ok(Gh::at(self.github_api.clone(), self.http.clone(), self.credentials().await?.github_token))
+    }
+
+    /// For the transcripts repository only.
+    pub async fn transcripts(&self) -> Result<Gh> {
+        Ok(Gh::at(self.github_api.clone(), self.http.clone(), self.credentials().await?.transcripts_token))
     }
 }
 
@@ -79,6 +86,7 @@ pub mod tests {
     pub fn credentials(repos: &[&str], expires_in: i64) -> Credentials {
         Credentials {
             github_token: "t".into(),
+            transcripts_token: "transcripts".into(),
             github_repos: repos.iter().map(|r| r.to_string()).collect(),
             llm: None,
             expires_at: now_unix() + expires_in,
@@ -90,7 +98,9 @@ pub mod tests {
         let key = WorkerKey::generate();
         let (theirs, epk) = Session::initiate(&key.public()).unwrap();
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        (Supervisor::new(http, url, "j".into(), key.accept(&epk).unwrap(), credentials), theirs)
+        let mut sup = Supervisor::new(http, url.clone(), "j".into(), key.accept(&epk).unwrap(), credentials);
+        sup.github_api = url;
+        (sup, theirs)
     }
 
     /// Valid credentials, and no supervisor to renew them.
@@ -122,10 +132,22 @@ pub mod tests {
         assert_eq!(sup.credentials().await.unwrap().github_repos.len(), 2, "kept until they expire");
     }
 
-    /// Answer one HTTP request with what `reply` seals.
+    /// Answer one sealed request with what `reply` seals.
     pub async fn serve_one(
         listener: &tokio::net::TcpListener,
         reply: impl FnOnce(&str, SealedRequest) -> ellmender_core::seal::Sealed,
+    ) {
+        serve_json(listener, |path, body| {
+            let body = reply(path, serde_json::from_value(body).unwrap());
+            serde_json::to_value(SealedRequest { job_id: "j".into(), body }).unwrap()
+        })
+        .await
+    }
+
+    /// Answer one HTTP request that has a JSON body.
+    pub async fn serve_json(
+        listener: &tokio::net::TcpListener,
+        reply: impl FnOnce(&str, serde_json::Value) -> serde_json::Value,
     ) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let (stream, _) = listener.accept().await.unwrap();
@@ -146,8 +168,7 @@ pub mod tests {
         }
         let mut body = vec![0; len];
         stream.read_exact(&mut body).await.unwrap();
-        let body = reply(&path, serde_json::from_slice(&body).unwrap());
-        let body = serde_json::to_string(&SealedRequest { job_id: "j".into(), body }).unwrap();
+        let body = reply(&path, serde_json::from_slice(&body).unwrap()).to_string();
         let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
         stream.get_mut().write_all((head + &body).as_bytes()).await.unwrap();
     }

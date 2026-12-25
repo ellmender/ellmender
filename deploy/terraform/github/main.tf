@@ -51,10 +51,14 @@ provider "github" {
 }
 
 locals {
-  # Names must match audit_repo and legal_repo in the supervisor's config.toml.
+  # Names must match audit_repo, transcripts_repo and legal_repo in the supervisor's config.toml.
   repos = {
     audit = {
       description     = "Public audit log of ellmender jobs, grants and takedowns (written by the supervisor)"
+      has_discussions = false
+    }
+    transcripts = {
+      description     = "Full transcripts of ellmender jobs (written by the jobs' proxy VMs)"
       has_discussions = false
     }
     legal = {
@@ -87,6 +91,28 @@ resource "github_repository" "reserved" {
   }
 }
 
+# The logs are append-only: every job's proxy VM can commit to `transcripts`, but while this rule
+# is active nobody, including the App, can rewrite the history of either repository.
+resource "github_repository_ruleset" "append_only" {
+  for_each    = toset(["audit", "transcripts"])
+  name        = "append-only"
+  repository  = github_repository.reserved[each.key].name
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["~DEFAULT_BRANCH"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion         = true
+    non_fast_forward = true
+  }
+}
+
 # ellmender's own source. Its releases are the worker binary that every worker VM downloads at
 # boot, so the supervisor reserves it (source_repo): jobs never get write access.
 resource "github_repository" "source" {
@@ -108,9 +134,13 @@ resource "github_repository_file" "takedown_template" {
   overwrite_on_create = true
 }
 
-# The repositories were first created by hand (2026-12-20).
+# These repositories were first created by hand (2026-12-20).
+locals {
+  created_by_hand = toset(["audit", "legal", "proposals"])
+}
+
 import {
-  for_each = local.repos
+  for_each = local.created_by_hand
   to       = github_repository.reserved[each.key]
   id       = each.key
 }
@@ -130,7 +160,7 @@ resource "github_repository_file" "readme" {
 }
 
 import {
-  for_each = local.repos
+  for_each = local.created_by_hand
   to       = github_repository_file.readme[each.key]
   id       = "${each.key}:README.md:main"
 }

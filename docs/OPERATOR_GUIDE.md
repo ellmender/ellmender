@@ -5,8 +5,8 @@ and builds run in funders' clouds. There is no server, domain or certificate to 
 
 ## 1. GitHub
 
-1. Create a **free organization**, e.g. `ellmender`. Add the repositories `audit` (public),
-   `legal` (public, with an issue template for takedown requests) and `proposals` (public,
+1. Create a **free organization**, e.g. `ellmender`. Add the repositories `audit` and
+   `transcripts` (public, with a first commit), `legal` (public, with an issue template for takedown requests) and `proposals` (public,
    discussions enabled).
 2. Create a **GitHub App** owned by the organization:
    * Webhook URL `<supervisor public URL>/webhook` with a random secret (on Lambda, set it after
@@ -18,7 +18,7 @@ and builds run in funders' clouds. There is no server, domain or certificate to 
    * Events: Issues, Issue comment, Discussion, Discussion comment.
    * Install it on the organization for **all repositories**.
    [`deploy/terraform/github`](../deploy/terraform/github) records these App settings as a
-   manifest (`github-app.json`) and creates the three repositories with Terraform.
+   manifest (`github-app.json`) and creates the repositories with Terraform.
 3. Make the App the organization's operator. Keep your own account for emergencies and
    counter-notices only.
 

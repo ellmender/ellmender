@@ -8,7 +8,8 @@ use ellmender_core::envelope::ThreadKind;
 use ellmender_core::github::{render_thread, Gh, StartingPoint, Thread};
 use ellmender_core::policy::ComputeChoice;
 use ellmender_core::gcp::GcpToken;
-use ellmender_core::{now_unix, prompt};
+use ellmender_core::llm::Usage;
+use ellmender_core::{now_unix, prompt, transcript};
 use rand::RngCore;
 use serde_json::json;
 
@@ -131,14 +132,8 @@ pub async fn load(state: &AppState, id: &str) -> Result<Option<(Job, u64)>> {
 }
 
 /// Write a job record; `Ok(false)` if someone else changed it first.
-pub async fn save(state: &AppState, job: &mut Job, expect: Expect) -> Result<bool> {
-    let mut json = serde_json::to_vec(job)?;
-    while json.len() > MAX_RECORD_JSON && !job.transcript_tail.is_empty() {
-        let excess = json.len() - MAX_RECORD_JSON;
-        let keep = job.transcript_tail.iter().map(|v| v.to_string().len()).sum::<usize>().saturating_sub(excess + 1024);
-        job.trim_tail(keep);
-        json = serde_json::to_vec(job)?;
-    }
+pub async fn save(state: &AppState, job: &Job, expect: Expect) -> Result<bool> {
+    let json = serde_json::to_vec(job)?;
     anyhow::ensure!(json.len() <= MAX_RECORD_JSON, "job record too large ({} bytes): the thread is too long", json.len());
     let sealed = state.cipher.seal(JOB_PK, &job.id, &json)?;
     // Records outlive their deadline by a day, so that the tick can always clean up.
@@ -153,7 +148,7 @@ pub async fn update(state: &AppState, id: &str, mut f: impl FnMut(&mut Job) -> b
         if !f(&mut job) {
             return Ok(Some(job));
         }
-        if save(state, &mut job, Expect::Version(ver)).await? {
+        if save(state, &job, Expect::Version(ver)).await? {
             return Ok(Some(job));
         }
     }
@@ -254,10 +249,13 @@ async fn start_inner(
         "worker_release": cfg.worker,
         "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
     });
+    let transcript_url = format!("https://github.com/{}/tree/HEAD/{audit_dir}", cfg.transcripts_full());
     let record_md = format!(
-        "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted.\n\n\
+        "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted. The transcript of the work is\n\
+         published in [`{}`]({transcript_url}).\n\n\
          ```json\n{}\n```\n\n## User prompt (verbatim)\n\n`````text\n{user_prompt}\n`````\n\n\
          The system prompt is the constitution with SHA-256 `{}` plus the job facts above.\n",
+        cfg.transcripts_repo,
         serde_json::to_string_pretty(&record)?,
         prompt::constitution_sha256(),
     );
@@ -285,7 +283,7 @@ async fn start_inner(
     // The posts live on in the prompt; the record keeps only what is needed to comment.
     thread.body.clear();
     thread.comments.clear();
-    let mut job = Job {
+    let job = Job {
         id: job_id.clone(),
         header,
         secret,
@@ -306,13 +304,11 @@ async fn start_inner(
         usage_base: Default::default(),
         attempts: 1,
         interruptions: 0,
-        transcript_tail: Vec::new(),
-        transcript_parts: 0,
         org_actions_done: 0,
         finishing: None,
     };
     // Record first, so that the tick can clean up whatever happens next.
-    anyhow::ensure!(save(state, &mut job, Expect::Absent).await?, "job id collision");
+    anyhow::ensure!(save(state, &job, Expect::Absent).await?, "job id collision");
     if let Err(e) = launch_both(state, &job).await {
         finish(state, &job_id, &format!("The worker could not be launched: {e:#}"), false).await?;
         return Err(e);
@@ -472,9 +468,24 @@ pub async fn tick(state: &Arc<AppState>) -> Result<()> {
     Ok(())
 }
 
+/// The usage of the job's current proxy VM: as it reported, or as of the last transcript it
+/// published, whichever is later.
+async fn current_usage(state: &AppState, gh: &Gh, job: &Job) -> Usage {
+    match transcript::usage(gh, &state.cfg.transcripts_full(), &job.audit_dir, job.attempts).await {
+        Ok(published) if published.output_tokens > job.usage.output_tokens => published,
+        Ok(_) => job.usage.clone(),
+        Err(e) => {
+            tracing::warn!(job = %job.id, "cannot read the usage from the transcript: {e:#}");
+            job.usage.clone()
+        }
+    }
+}
+
 /// Continue a job whose proxy VM was lost on two fresh VMs, if it is still at `attempt` (so that
 /// it is not resumed twice).
 pub async fn resume(state: &Arc<AppState>, job_id: &str, attempt: u32, reason: &str) -> Result<()> {
+    let Some((job, _)) = load(state, job_id).await? else { return Ok(()) };
+    let usage = current_usage(state, &state.gh().await?, &job).await;
     let mut old_handles = Vec::new();
     let mut give_up = None;
     let mut changed = false;
@@ -488,8 +499,8 @@ pub async fn resume(state: &Arc<AppState>, job_id: &str, attempt: u32, reason: &
         j.sandbox = Sandbox { number: j.sandbox.number + 1, ..Default::default() };
         j.session = None;
         j.attested = None;
-        let attempt_usage = std::mem::take(&mut j.usage);
-        j.usage_base.add(&attempt_usage);
+        j.usage = Default::default();
+        j.usage_base.add(&usage);
         let out_of_time = j.deadline - now_unix() < MIN_RESUME_SECS;
         give_up = if out_of_time {
             Some("too little time is left")
@@ -584,16 +595,19 @@ pub async fn finish(state: &Arc<AppState>, job_id: &str, summary: &str, by_worke
 /// The steps of finishing. Each step that must not happen twice is claimed in the record first;
 /// a crash in between loses the step rather than repeating it.
 pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> {
-    let Some((job, _)) = load(state, job_id).await? else { return Ok(()) };
+    let Some((mut job, _)) = load(state, job_id).await? else { return Ok(()) };
     let Some(fin) = job.finishing.clone() else { return Ok(()) };
     let cfg = &state.cfg;
     for handle in job.instance.iter().chain(&job.sandbox.instance) {
         terminate(state, &job, handle).await;
     }
     let compute_secs = fin.at - job.started_at;
+    let gh = state.gh().await?;
+    if !fin.by_worker {
+        job.usage = current_usage(state, &gh, &job).await;
+    }
     let total = job.total_usage();
     let usd = total.usd(job.model());
-    let gh = state.gh().await?;
 
     let mut claimed = false;
     update(state, job_id, |j| {
@@ -785,8 +799,6 @@ pub(crate) mod store_tests {
             usage_base: Default::default(),
             attempts: 1,
             interruptions: 0,
-            transcript_tail: vec![],
-            transcript_parts: 0,
             org_actions_done: 0,
             finishing: None,
         }
@@ -798,8 +810,8 @@ pub(crate) mod store_tests {
         let _ = std::fs::remove_file(&path);
         let state = test_state(path.clone());
         let mut job = test_job("j1");
-        assert!(save(&state, &mut job, Expect::Absent).await.unwrap());
-        assert!(!save(&state, &mut job, Expect::Absent).await.unwrap(), "ids are unique");
+        assert!(save(&state, &job, Expect::Absent).await.unwrap());
+        assert!(!save(&state, &job, Expect::Absent).await.unwrap(), "ids are unique");
         let on_disk = std::fs::read_to_string(&path).unwrap();
         assert!(!on_disk.contains("sk-ant-SECRET"), "credentials are encrypted at rest");
 
@@ -811,20 +823,11 @@ pub(crate) mod store_tests {
         })
         .await
         .unwrap();
-        assert!(!save(&state, &mut job, Expect::Version(v1)).await.unwrap(), "stale version rejected");
+        assert!(!save(&state, &job, Expect::Version(v1)).await.unwrap(), "stale version rejected");
         assert_eq!(load(&state, "j1").await.unwrap().unwrap().0.attempts, 2);
 
-        // Oversized transcript tails are trimmed to fit a store item.
-        let big = serde_json::json!({"role": "user", "content": "x".repeat(10_000)});
-        update(&state, "j1", |j| {
-            j.transcript_tail = vec![big.clone(); 100];
-            true
-        })
-        .await
-        .unwrap();
-        let (j, _) = load(&state, "j1").await.unwrap().unwrap();
-        assert!(!j.transcript_tail.is_empty() && j.transcript_tail.len() < 100);
-        assert!(serde_json::to_vec(&j).unwrap().len() <= MAX_RECORD_JSON);
+        job.prompt = "x".repeat(MAX_RECORD_JSON);
+        assert!(save(&state, &job, Expect::Version(v1)).await.is_err(), "must fit a store item");
         assert_eq!(list(&state).await.unwrap().len(), 1);
         let _ = std::fs::remove_file(&path);
     }
@@ -835,7 +838,7 @@ pub(crate) mod store_tests {
         let _ = std::fs::remove_file(&path);
         let mut state = Arc::into_inner(test_state(path.clone())).unwrap();
         state.cfg.insecure_dev_mode = true; // launches nothing
-        save(&state, &mut test_job("j1"), Expect::Absent).await.unwrap();
+        save(&state, &test_job("j1"), Expect::Absent).await.unwrap();
         let state = &state;
         let job = || async { load(state, "j1").await.unwrap().unwrap().0 };
         update(state, "j1", |j| {

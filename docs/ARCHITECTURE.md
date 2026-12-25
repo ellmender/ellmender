@@ -14,7 +14,7 @@
     runs or parses repository content;
   * the **sandbox VM** (large, spot by default) runs the tools: commands, files and local git
     operations. It holds no credentials, and is assumed to be compromised by the code it runs.
-* **GitHub organization**: the ellmender's projects, the audit log and the ledgers.
+* **GitHub organization**: the ellmender's projects, the audit log, the transcripts and the ledgers.
 * **Funder**: anyone who gives a grant. **Beneficiary**: the GitHub user the grant pays for (may
   be the funder).
 
@@ -84,7 +84,7 @@
    and the sandbox's internal address when it asks for them (`/v1/worker/sandbox`). The
    supervisor seals the job spec to the proxy's key. It contains the LLM
    credentials (for Vertex, a short-lived access token instead of the key), a GitHub installation
-   token restricted *by GitHub* to the organization's repositories minus `audit`, `legal`,
+   token restricted *by GitHub* to the organization's repositories minus `audit`, `transcripts`, `legal`,
    `.github` and repositories under legal hold, with repository-level permissions only (no
    administration), the budget and the deadline.
 9. **Agent loop** (`worker/src/main.rs`, `tools.rs`). The grant's model works at high effort.
@@ -114,18 +114,21 @@
      never to repository settings.
    * `org_action`: a request to the supervisor (see below).
    * `finish`.
-10. **Reports** (`worker/src/journal.rs`). The transcript stays in the VM until something outside
-    it is about to change. Before a push, a GitHub write or a `bash` call with network access,
-    and with every org action, the worker sends the unpublished part and the usage so far as a
-    sealed report, and waits. The supervisor commits it as one file, then executes any org
-    actions and enforces the budget. If the transcript cannot be published, the action does not happen. The rest follows when the job
-    ends, or earlier if it nears the size limit of a report. A worker that
-    crashes loses the transcript and usage since its last report, but nothing it did outside
-    the VM. The worker enforces this order; the supervisor enforces it only for org actions.
-    Short-lived credentials (the GitHub token, and the access token of Vertex-funded jobs) are
-    independent of reports: the worker asks for new ones (`/v1/worker/credentials`) when it is
-    about to use credentials with less than 10 minutes left, and after an org action, which may
-    have changed the job's repositories.
+10. **Transcript, reports, credentials.** Three independent things leave the proxy VM:
+    * **The transcript** (`worker/src/journal.rs`) stays in the VM until something outside the
+      job's VMs is about to change. Before a push, a GitHub write or a `bash` call with network
+      access, and before every org action, the proxy commits the unpublished part and the usage so
+      far to the `transcripts` repository, as one file and one commit. If that fails, the action
+      does not happen. The rest follows when the job ends, or earlier if it gets large. It goes
+      to GitHub directly, not through the supervisor. A proxy that crashes loses the transcript and
+      usage since its last flush, but nothing it did outside the VMs. The attested worker
+      enforces this order, not the supervisor.
+    * **Reports** carry org actions with the usage so far, and the final result. The supervisor
+      executes the actions and enforces the budget.
+    * **Short-lived credentials** (two GitHub tokens, for the job's repositories and for
+      `transcripts`, and the access token of Vertex-funded jobs): the proxy asks for new ones
+      (`/v1/worker/credentials`) when it is about to use credentials with less than 10 minutes
+      left, and after an org action, which may have changed the job's repositories.
 11. **Org actions** (`org_actions.rs`) are checked in code. A fork needs a public upstream with a
     licence on the allow-list. Repository names are validated. Reserved repositories and names
     under legal hold are refused. The limit is 3 actions per job (configurable).
@@ -149,8 +152,9 @@
     another one (on-demand after two losses, at most 6 replacements) and tells the model that the
     workspace is empty again; the conversation continues. The proxy VM is never spot. Should it
     vanish anyway, the tick notices, terminates both VMs and launches new ones (at most 4 times,
-    only with 15+ minutes left). The new proxy gets a condensed record of the earlier attempts
-    and continues from what is on GitHub.
+    only with 15+ minutes left). The supervisor takes the lost
+    proxy's usage, and a condensed record for the new one, from the published transcript. The new
+    proxy continues from what is on GitHub.
 14. **Finish.** Both VMs are terminated, the ledger is updated with the LLM cost and compute time,
     and `result.md` is published. A watchdog enforces the deadline even if the worker
     disappears.

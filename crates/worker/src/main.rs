@@ -22,7 +22,7 @@ use base64::Engine;
 use clap::Parser;
 use ellmender_core::compute::Role;
 use ellmender_core::llm::{LlmClient, LlmCredentials, Message};
-use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, ReportKind, SandboxSpec};
+use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, OrgAction, Report, ReportAck, ReportKind, SandboxSpec};
 use ellmender_core::seal::{binding_nonce, Direction, Session, WorkerKey};
 use ellmender_core::{now_unix, prompt};
 use serde_json::{json, Value};
@@ -144,12 +144,15 @@ async fn main() -> Result<()> {
     tracing::info!(job = %spec.job_id, repo = %spec.repo, "job received");
 
     let sup = Arc::new(Supervisor::new(http.clone(), url, job_id.clone(), session, spec.credentials.clone()));
-    let mut journal = Journal::default();
+    let mut journal = Journal::new(&spec);
     let outcome = run(&cli, &http, &sup, spec, &mut journal).await;
     if let Err(e) = &outcome {
         tracing::error!("job failed: {e:#}");
         journal.push(json!({"role": "system", "content": format!("worker error: {e:#}")}));
-        let _ = journal.flush(&sup, ReportKind::Final, vec![], format!("The worker failed: {e:#}")).await;
+        if let Err(e) = journal.flush(&sup).await {
+            tracing::error!("{e:#}");
+        }
+        let _ = report(&sup, ReportKind::Final, &journal, vec![], format!("The worker failed: {e:#}")).await;
     }
     outcome
 }
@@ -245,7 +248,7 @@ async fn run(
         for (id, name, input) in uses {
             // The model's decision is public before it takes effect.
             if tb.has_external_effect(&name, &input) && !journal.is_sent(decision) {
-                journal.flush(sup, ReportKind::Progress, vec![], String::new()).await?;
+                journal.flush(sup).await?;
             }
             let (content, is_error) = match tb.call(&name, &input).await {
                 Ok(out) => (out, false),
@@ -256,25 +259,25 @@ async fn run(
             results.push(result);
         }
 
-        // Org actions go to the supervisor, which publishes the transcript before executing them.
         if !tb.pending_org_actions.is_empty() || journal.is_large() {
+            journal.flush(sup).await?;
+        }
+        if !tb.pending_org_actions.is_empty() {
             let org_actions = std::mem::take(&mut tb.pending_org_actions);
-            let ack = journal.flush(sup, ReportKind::Progress, org_actions, String::new()).await?;
+            let ack = report(sup, ReportKind::Progress, journal, org_actions, String::new()).await?;
             remaining = ack.remaining_llm_usd + journal.usage.usd(llm.model);
             if ack.org_action_results.iter().any(|r| r.ok) {
                 sup.invalidate_credentials().await; // the job's repositories may have changed
             }
-            if !ack.org_action_results.is_empty() {
-                let text = ack
-                    .org_action_results
-                    .iter()
-                    .map(|r| format!("- {:?}: {} — {}", r.action, if r.ok { "done" } else { "refused" }, r.detail))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let decisions = json!({"type": "text", "text": format!("Supervisor decisions on your organization actions:\n{text}")});
-                journal.push(json!({"role": "user", "content": [decisions.clone()]}));
-                results.push(decisions);
-            }
+            let text = ack
+                .org_action_results
+                .iter()
+                .map(|r| format!("- {:?}: {} — {}", r.action, if r.ok { "done" } else { "refused" }, r.detail))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let decisions = json!({"type": "text", "text": format!("Supervisor decisions on your organization actions:\n{text}")});
+            journal.push(json!({"role": "user", "content": [decisions.clone()]}));
+            results.push(decisions);
         }
         messages.push(Message { role: "user".into(), content: Value::Array(results) });
         if tb.finished.is_some() {
@@ -306,7 +309,7 @@ async fn wrap_up(
             let reason = if stop_reason.is_empty() { "turn limit reached".to_string() } else { stop_reason };
             let text = format!("I had to stop working on this proposal: {reason}. Work done so far is recorded in the audit log ({}).", spec.audit_url);
             // The comment is an external effect too, and the final report ends the job.
-            match journal.flush(sup, ReportKind::Progress, vec![], String::new()).await {
+            match journal.flush(sup).await {
                 Ok(_) => {
                     if let Ok(gh) = sup.gh().await {
                         if let Ok(thread) = gh.thread(&spec.repo, &spec.thread).await {
@@ -319,6 +322,12 @@ async fn wrap_up(
             text
         }
     };
-    journal.flush(sup, ReportKind::Final, vec![], summary).await.context("final report")?;
+    journal.flush(sup).await?;
+    report(sup, ReportKind::Final, journal, vec![], summary).await.context("final report")?;
     Ok(())
+}
+
+/// Tell the supervisor about usage and organization actions, after the transcript was published.
+async fn report(sup: &Supervisor, kind: ReportKind, journal: &Journal, org_actions: Vec<OrgAction>, summary: String) -> Result<ReportAck> {
+    sup.report(&Report { kind, usage: journal.usage.clone(), org_actions, summary }).await
 }

@@ -13,9 +13,9 @@ use ellmender_core::llm::{LlmAccess, LlmCredentials};
 use ellmender_core::policy::{ComputeChoice, LlmChoice};
 use ellmender_core::protocol::{Evidence, Hello, Credentials, HelloResponse, JobSpec, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
-use ellmender_core::{now_unix, prompt};
+use ellmender_core::{now_unix, prompt, transcript};
 
-use crate::audit::{self, Takedowns};
+use crate::audit::Takedowns;
 use crate::jobs;
 use crate::state::{AppState, Endpoint, Job};
 
@@ -103,6 +103,13 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
     };
 
     let repos = credentials.github_repos.clone();
+    let transcripts_repo = state.cfg.transcripts_full();
+    let resume_context = if job.attempts > 1 {
+        let tail = transcript::tail(&gh, &transcripts_repo, &job.audit_dir, 150_000).await.context("reading the transcript so far")?;
+        Some(jobs::resume_context(&tail, 60_000))
+    } else {
+        None
+    };
     let spec = JobSpec {
         job_id: job.id.clone(),
         org: state.cfg.org.clone(),
@@ -111,13 +118,15 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         beneficiary: job.header.beneficiary.clone(),
         prompt: job.prompt.clone(),
         audit_url: job.audit_url.clone(),
+        transcripts_repo,
+        transcripts_dir: job.audit_dir.clone(),
         system_prompt_sha256: prompt::constitution_sha256(),
         llm,
         credentials,
         max_llm_usd: (job.max_llm_usd - job.usage_base.usd(job.model())).max(0.0),
         deadline: job.deadline - 120,
         attempt: job.attempts,
-        resume_context: (job.attempts > 1).then(|| crate::jobs::resume_context(&job.transcript_tail, 60_000)),
+        resume_context,
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &spec)?;
     // Exactly one proxy per attempt. The sandbox VM may attest at the same time.
@@ -163,11 +172,14 @@ async fn worker_repos(state: &AppState, gh: &ellmender_core::github::Gh, _job: &
 async fn credentials_for(state: &AppState, gh: &ellmender_core::github::Gh, job: &Job) -> Result<Credentials> {
     let github_repos = worker_repos(state, gh, job).await?;
     let (github_token, github_expiry) = state.app.token(Some(&github_repos), Some(App::worker_permissions())).await?;
+    let transcripts = [state.cfg.transcripts_repo.clone()];
+    let (transcripts_token, expiry) = state.app.token(Some(&transcripts), Some(App::transcript_permissions())).await?;
+    let github_expiry = github_expiry.min(expiry);
     let (llm, expires_at) = match llm_credentials(state, job).await? {
         (llm, Some(expiry)) => (Some(llm), expiry.min(github_expiry)),
         (_, None) => (None, github_expiry),
     };
-    Ok(Credentials { github_token, github_repos, llm, expires_at })
+    Ok(Credentials { github_token, github_repos, transcripts_token, llm, expires_at })
 }
 
 pub async fn credentials(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {
@@ -250,16 +262,10 @@ async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seale
 
     // Book the report and reserve org action slots in one conditional update.
     let max_actions = state.cfg.max_org_actions_per_job;
-    let (mut part, mut allowed) = (0u32, 0usize);
+    let mut allowed = 0usize;
     let job = jobs::update(state, &job.id, |j| {
         if j.session.is_none() || j.finishing.is_some() {
             return false;
-        }
-        if !report.transcript.is_empty() {
-            j.transcript_parts += 1;
-            part = j.transcript_parts;
-            j.transcript_tail.extend(report.transcript.iter().cloned());
-            j.trim_tail(150_000);
         }
         j.usage = report.usage.clone();
         allowed = report.org_actions.len().min(max_actions.saturating_sub(j.org_actions_done));
@@ -270,13 +276,6 @@ async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seale
     .context("job is gone")?;
     ensure!(job.finishing.is_none(), "job already finished");
     let over_budget = job.total_usage().usd(job.model()) > job.max_llm_usd * 1.05;
-
-    // Transcript first: the worker waits for this before it changes anything outside its VM, and
-    // the organization actions below run only after it.
-    if part > 0 {
-        let path = format!("{}/transcript-{part:04}.json", job.audit_dir);
-        audit::write_new(&gh, &state.cfg, &path, &audit::transcript_file(&report.usage, &report.transcript), &format!("job {}: transcript", job.id)).await?;
-    }
 
     let mut results = Vec::new();
     for (i, action) in report.org_actions.iter().cloned().enumerate() {

@@ -250,7 +250,7 @@ pub async fn run(
                     // Let Codex write its last message, but do not wait for it indefinitely.
                     finish_grace = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(120));
                 } else if journal.is_large() {
-                    progress(sup, journal, vec![]).await?;
+                    journal.flush(sup).await?;
                 }
             }
         }
@@ -305,7 +305,7 @@ async fn serve_call(
     let id = format!("codex-{}", journal.len());
     journal.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}));
     if tb.has_external_effect(&name, &input) {
-        progress(sup, journal, vec![]).await?;
+        journal.flush(sup).await?;
     }
     let (mut text, is_error) = match tb.call(&name, &input).await {
         Ok(t) => (t, false),
@@ -313,7 +313,7 @@ async fn serve_call(
     };
     if !tb.pending_org_actions.is_empty() {
         let actions = std::mem::take(&mut tb.pending_org_actions);
-        let decisions = progress(sup, journal, actions).await?;
+        let decisions = org_actions(sup, journal, actions).await?;
         text = format!("Supervisor decisions on your organization actions:\n{decisions}");
     }
     journal.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": is_error}]}));
@@ -323,13 +323,14 @@ async fn serve_call(
     Ok(())
 }
 
-/// Send the transcript so far (and any organization actions).
-async fn progress(
+/// Publish the transcript so far, then have the supervisor execute organization actions.
+async fn org_actions(
     sup: &Supervisor,
     journal: &mut Journal,
-    org_actions: Vec<ellmender_core::protocol::OrgAction>,
+    actions: Vec<ellmender_core::protocol::OrgAction>,
 ) -> Result<String> {
-    let ack = journal.flush(sup, ReportKind::Progress, org_actions, String::new()).await?;
+    journal.flush(sup).await?;
+    let ack = crate::report(sup, ReportKind::Progress, journal, actions, String::new()).await?;
     if ack.org_action_results.iter().any(|r| r.ok) {
         sup.invalidate_credentials().await; // the job's repositories may have changed
     }
@@ -437,9 +438,9 @@ mod tests {
 #[cfg(test)]
 mod flush_tests {
     use super::*;
-    use crate::supervisor::tests::{at, credentials, serve_one};
-    use ellmender_core::protocol::{Report, ReportAck};
-    use ellmender_core::seal::Direction;
+    use crate::supervisor::tests::{at, credentials, serve_json};
+    use base64::Engine;
+    use ellmender_core::transcript::Part;
 
     async fn call(tb: &mut Toolbox, sup: &Supervisor, journal: &mut Journal, name: &str, input: Value) -> Result<()> {
         let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
@@ -453,16 +454,16 @@ mod flush_tests {
         std::fs::create_dir_all(&work).unwrap();
         let marker = work.join("marker");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (sup, theirs) = at(format!("http://{}", listener.local_addr().unwrap()), credentials(&[], 3600));
+        let (sup, _) = at(format!("http://{}", listener.local_addr().unwrap()), credentials(&[], 3600));
         let sup = std::sync::Arc::new(sup);
         let at_report = marker.clone();
         let stub = tokio::spawn(async move {
             let mut seen = None;
-            serve_one(&listener, |_, req| {
-                let report: Report = theirs.open_json(Direction::WorkerToSupervisor, "j", &req.body).unwrap();
-                seen = Some((report, at_report.exists()));
-                let ack = ReportAck { org_action_results: vec![], remaining_llm_usd: 1.0 };
-                theirs.seal_json(Direction::SupervisorToWorker, "j", &ack).unwrap()
+            serve_json(&listener, |path, body| {
+                assert_eq!(path, "/repos/o/transcripts/contents/jobs/j/01-0001.json");
+                let content = base64::engine::general_purpose::STANDARD.decode(body["content"].as_str().unwrap()).unwrap();
+                seen = Some((serde_json::from_slice::<Part>(&content).unwrap(), at_report.exists()));
+                json!({"content": {"html_url": "u"}})
             })
             .await;
             seen.unwrap()
@@ -475,13 +476,13 @@ mod flush_tests {
             pending_org_actions: vec![],
             finished: None,
         };
-        let mut journal = Journal::default();
+        let mut journal = Journal::at("j", "o/transcripts", "jobs/j", 1);
         journal.usage.output_tokens = 5;
 
         // Local work stays local ...
         call(&mut tb, &sup, &mut journal, "write_file", json!({"path": "a", "content": "x"})).await.unwrap();
         assert!(!journal.is_sent(0));
-        // ... until a call with an external effect, which waits for the report.
+        // ... until a call with an external effect, which waits for the commit.
         let touch = json!({"command": "touch marker", "network": true});
         call(&mut tb, &sup, &mut journal, "bash", touch.clone()).await.unwrap();
         assert!(marker.exists());
@@ -492,7 +493,7 @@ mod flush_tests {
         assert_eq!(report.transcript[2]["content"][0]["input"]["command"], "touch marker");
         assert!(!journal.is_sent(3), "the result of the call follows with the next flush");
 
-        // The supervisor is gone now: without a published transcript there is no effect.
+        // GitHub is gone now: without a published transcript there is no effect.
         std::fs::remove_file(&marker).unwrap();
         assert!(call(&mut tb, &sup, &mut journal, "bash", touch).await.is_err());
         assert!(!marker.exists());
