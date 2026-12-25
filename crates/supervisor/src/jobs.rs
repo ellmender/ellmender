@@ -742,6 +742,7 @@ pub(crate) mod store_tests {
             key,
             webhook_secret: b"s".to_vec(),
             pypi_token: None,
+            testpypi_token: None,
             npm_token: None,
             http,
             store: crate::store::Store::File(crate::store::FileStore::open(path).unwrap()),

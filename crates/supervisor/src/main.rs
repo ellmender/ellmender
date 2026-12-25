@@ -90,7 +90,7 @@ enum Cmd {
     /// Print the SHA-256 of the compiled-in constitution.
     Constitution,
     /// Check distribution files with the same rules as `publish_pypi` and upload them: for the
-    /// operator, and to try the PyPI token. The files must belong to `<prefix><repo>`.
+    /// operator, and to try a PyPI or TestPyPI token. The files must belong to `<prefix><repo>`.
     PublishPypi {
         /// `pypi` or `testpypi`.
         #[arg(long, default_value = "testpypi")]
@@ -185,8 +185,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::PublishPypi { index, token_file, prefix, repo, dry_run, files } => {
-            let index: pypi::Index = serde_json::from_value(serde_json::json!(index)).context("--index must be pypi or testpypi")?;
-            let cfg = pypi::PypiConfig { index, project_prefix: prefix, dists_repo: String::new() };
+            let index: ellmender_core::protocol::PypiIndex = serde_json::from_value(serde_json::json!(index)).context("--index must be pypi or testpypi")?;
+            let cfg = pypi::PypiConfig { project_prefix: prefix, dists_repo: String::new() };
             let project = cfg.project_for_repo(&repo);
             let mut dists = Vec::new();
             for f in &files {
@@ -288,6 +288,7 @@ fn build_state(
         key,
         webhook_secret: secrets.webhook_secret,
         pypi_token: secrets.pypi_token,
+        testpypi_token: secrets.testpypi_token,
         npm_token: secrets.npm_token,
         app,
         http,

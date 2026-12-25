@@ -1,6 +1,6 @@
 //! Publishing Python distributions of the organization's repositories to PyPI.
 //!
-//! Workers never see the PyPI token. A release takes two organization actions:
+//! Workers never see the PyPI tokens. A release takes two organization actions:
 //!
 //! 1. `build_python_dists`: the supervisor resolves the requested ref of an organization repository
 //!    to a commit and sends a `repository_dispatch` event to the reserved dists repository. Its
@@ -11,6 +11,10 @@
 //!    downloads its artifacts, checks every file (see [`check_release`]) and uploads them with the
 //!    token, in a task (an upload can take longer than a request may).
 //!
+//! Each `publish_pypi` request names its index: pypi.org for releases, or test.pypi.org to try one
+//! out. Each index has its own account and token, and is available if its token is configured. The
+//! same build can go to both.
+//!
 //! The PyPI project is bound to the repository by name: repository `<org>/<repo>` publishes only
 //! the project `<project_prefix><repo>` (normalized). PyPI has no namespaces, so the prefix is the
 //! ellmender's namespace, and a job working on one fork cannot publish another fork's project. A
@@ -18,6 +22,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use ellmender_core::github::Gh;
+use ellmender_core::protocol::PypiIndex;
 use serde::Deserialize;
 
 use crate::dists::{self, read_limited};
@@ -31,37 +36,11 @@ const MAX_METADATA: u64 = 4 * 1024 * 1024;
 /// Most files in one release.
 const MAX_FILES: usize = 200;
 
-/// The package index to publish to. Only these two are possible: no configurable URLs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Index {
-    #[default]
-    Pypi,
-    /// test.pypi.org, for trying out the flow.
-    Testpypi,
-}
-
-impl Index {
-    pub fn upload_url(self) -> &'static str {
-        match self {
-            Index::Pypi => "https://upload.pypi.org/legacy/",
-            Index::Testpypi => "https://test.pypi.org/legacy/",
-        }
-    }
-
-    pub fn project_url(self, project: &str) -> String {
-        match self {
-            Index::Pypi => format!("https://pypi.org/project/{project}/"),
-            Index::Testpypi => format!("https://test.pypi.org/project/{project}/"),
-        }
-    }
-}
-
-/// `[pypi]` in the supervisor configuration. Without it, the PyPI actions are refused.
+/// `[pypi]` in the supervisor configuration. Without it, the PyPI actions are refused. Unknown
+/// keys are errors: the former `index` meant that `pypi_token` could be a TestPyPI token.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PypiConfig {
-    #[serde(default)]
-    pub index: Index,
     /// Every project is `<project_prefix><repository name>`, normalized.
     #[serde(default = "default_prefix")]
     pub project_prefix: String,
@@ -223,7 +202,7 @@ pub fn check_release(project: &str, dists: &[Dist]) -> Result<String> {
 
 /// Upload one file with PyPI's upload API. Re-uploading an identical file succeeds (PyPI treats
 /// it as a no-op), so a retried publish is safe.
-pub async fn upload(http: &reqwest::Client, index: Index, token: &str, d: &Dist) -> Result<()> {
+pub async fn upload(http: &reqwest::Client, index: PypiIndex, token: &str, d: &Dist) -> Result<()> {
     use sha2::Digest;
     let mut form = reqwest::multipart::Form::new()
         .text(":action", "file_upload")
@@ -296,7 +275,7 @@ mod tests {
     fn normalization() {
         assert_eq!(normalize("Ellmender__NumExpr"), "ellmender-numexpr");
         assert_eq!(normalize("a.-_b"), "a-b");
-        let cfg = PypiConfig { index: Index::Testpypi, project_prefix: "ellmender-".into(), dists_repo: "dists".into() };
+        let cfg = PypiConfig { project_prefix: "ellmender-".into(), dists_repo: "dists".into() };
         assert_eq!(cfg.project_for_repo("numexpr"), "ellmender-numexpr");
         assert_eq!(cfg.project_for_repo("Py_Thing"), "ellmender-py-thing");
     }

@@ -26,8 +26,17 @@ pub enum Task {
     Takedown { post: Post },
     /// Start work at the starting point of a freshly accepted grant.
     StartAt { grant_id: String },
-    /// Upload the distributions of a dists run to PyPI (`publish_pypi`), then report in the thread.
-    PublishPypi { job_id: String, repo: String, sha: String, run_id: u64, thread: ellmender_core::github::Thread, audit_dir: String },
+    /// Upload the distributions of a dists run to PyPI or TestPyPI (`publish_pypi`), then report in the thread.
+    PublishPypi {
+        job_id: String,
+        repo: String,
+        sha: String,
+        #[serde(default)]
+        index: ellmender_core::protocol::PypiIndex,
+        run_id: u64,
+        thread: ellmender_core::github::Thread,
+        audit_dir: String,
+    },
     /// Publish the package of an npm build run (`publish_npm`), then report in the thread.
     PublishNpm { job_id: String, repo: String, sha: String, run_id: u64, thread: ellmender_core::github::Thread, audit_dir: String },
     /// Every minute: job deadlines and liveness, webhook catch-up when due.
@@ -81,8 +90,8 @@ pub async fn run(state: &Arc<AppState>, task: Task) -> Result<()> {
             let sp = parse_starting_point(&url, &state.cfg.org)?;
             crate::jobs::start_at(state, &sp, grant).await
         }
-        Task::PublishPypi { job_id, repo, sha, run_id, thread, audit_dir } => {
-            crate::org_actions::publish_pypi(state, &job_id, &repo, &sha, run_id, &thread, &audit_dir).await
+        Task::PublishPypi { job_id, repo, sha, index, run_id, thread, audit_dir } => {
+            crate::org_actions::publish_pypi(state, &job_id, &repo, &sha, index, run_id, &thread, &audit_dir).await
         }
         Task::PublishNpm { job_id, repo, sha, run_id, thread, audit_dir } => {
             crate::org_actions::publish_npm(state, &job_id, &repo, &sha, run_id, &thread, &audit_dir).await

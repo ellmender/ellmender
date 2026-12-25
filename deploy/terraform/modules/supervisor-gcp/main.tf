@@ -5,8 +5,8 @@
 # * Cloud Tasks queue: the http service enqueues tasks for the tasks service.
 # * Cloud Scheduler: {"kind":"tick"} to the tasks service every minute.
 # * Cloud Storage bucket: the state store (grants, encrypted job records, locks, counters).
-# * Secret Manager: the three secrets (values added out of band), the optional PyPI and npm
-#   tokens, and the configuration, mounted into the containers as files.
+# * Secret Manager: the three secrets (values added out of band), the optional PyPI,
+#   TestPyPI and npm tokens, and the configuration, mounted into the containers as files.
 #
 # The public URL is Cloud Run's deterministic service URL, so the configuration can contain it
 # without a dependency cycle.
@@ -37,24 +37,35 @@ locals {
     webhook_secret = { secret = "${var.name}-webhook-secret", dir = "/secrets/webhook", file = "secret" }
     envelope_key   = { secret = "${var.name}-envelope-key", dir = "/secrets/envelope", file = "key" }
   }
-  # The PyPI token, only when var.pypi_token_secret names a secret.
+  # The PyPI token, only when var.pypi_token_secret names a secret. Its key is not "pypi_token":
+  # that was the TestPyPI token's, and an instance that moves it cannot reuse the address at once.
   pypi_files = var.pypi_token_secret == null ? {} : {
-    pypi_token = { secret = var.pypi_token_secret, dir = "/secrets/pypi", file = "token" }
+    pypi_org_token = { secret = var.pypi_token_secret, dir = "/secrets/pypi", file = "token" }
+  }
+  # Likewise the TestPyPI token.
+  testpypi_files = var.testpypi_token_secret == null ? {} : {
+    testpypi_token = { secret = var.testpypi_token_secret, dir = "/secrets/testpypi", file = "token" }
   }
   # Likewise the npm token.
   npm_files = var.npm_token_secret == null ? {} : {
     npm_token = { secret = var.npm_token_secret, dir = "/secrets/npm", file = "token" }
   }
-  secret_files = merge(local.base_secret_files, local.pypi_files, local.npm_files)
+  secret_files = merge(local.base_secret_files, local.pypi_files, local.testpypi_files, local.npm_files)
   # Cloud Run cannot mount a secret that has no version yet.
-  mounted_files = merge(local.base_secret_files, local.pypi_files, var.npm_token_ready ? local.npm_files : {})
+  mounted_files = merge(
+    local.base_secret_files,
+    var.pypi_token_ready ? local.pypi_files : {},
+    local.testpypi_files,
+    var.npm_token_ready ? local.npm_files : {},
+  )
 
   config = join("\n", [
     "public_url = \"${local.public_url}\"",
     "github_app_key_file = \"${local.secret_files.github_app_key.dir}/${local.secret_files.github_app_key.file}\"",
     "github_webhook_secret_file = \"${local.secret_files.webhook_secret.dir}/${local.secret_files.webhook_secret.file}\"",
     "envelope_key_file = \"${local.secret_files.envelope_key.dir}/${local.secret_files.envelope_key.file}\"",
-    var.pypi_token_secret == null ? "" : "pypi_token_file = \"${local.pypi_files.pypi_token.dir}/${local.pypi_files.pypi_token.file}\"",
+    !contains(keys(local.mounted_files), "pypi_org_token") ? "" : "pypi_token_file = \"${local.pypi_files.pypi_org_token.dir}/${local.pypi_files.pypi_org_token.file}\"",
+    var.testpypi_token_secret == null ? "" : "testpypi_token_file = \"${local.testpypi_files.testpypi_token.dir}/${local.testpypi_files.testpypi_token.file}\"",
     !contains(keys(local.mounted_files), "npm_token") ? "" : "npm_token_file = \"${local.npm_files.npm_token.dir}/${local.npm_files.npm_token.file}\"",
     var.config,
   ])

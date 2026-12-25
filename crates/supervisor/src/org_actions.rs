@@ -3,7 +3,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use ellmender_core::github::Gh;
 use ellmender_core::policy::is_free_license;
-use ellmender_core::protocol::OrgAction;
+use ellmender_core::protocol::{OrgAction, PypiIndex};
 use serde_json::json;
 
 use std::sync::Arc;
@@ -92,17 +92,23 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
             format!(
                 "started building the Python distributions of {full}@{sha} in {org}/{dists}: follow the run titled \"{title}\" at \
                  https://github.com/{org}/{dists}/actions/workflows/dists.yml (GET /repos/{org}/{dists}/actions/runs). \
-                 When it has succeeded, request publish_pypi with repo {name} and sha {sha}; they publish as PyPI project {project}. \
+                 When it has succeeded, request publish_pypi with repo {name}, sha {sha} and an index ({indexes}); they publish as project {project}. \
                  Rationale: {rationale}",
                 org = cfg.org,
                 dists = pypi.dists_repo,
                 title = dists::PYTHON.run_title(&name, &sha),
+                indexes = available_indexes(state),
                 project = pypi.project_for_repo(&name),
             )
         }
-        OrgAction::PublishPypi { repo, sha, rationale } => {
+        OrgAction::PublishPypi { repo, sha, index, rationale } => {
             let pypi = cfg.pypi.as_ref().context("this ellmender does not publish to PyPI")?;
-            ensure!(state.pypi_token.is_some(), "the PyPI token is not configured");
+            ensure!(
+                state.pypi_token(*index).is_some(),
+                "this ellmender does not publish to {} (available indexes: {})",
+                index.display_name(),
+                available_indexes(state)
+            );
             let name = job_repo(state, job, repo)?;
             ensure!(valid_sha(sha), "sha must be a full commit id (40 lower-case hex digits)");
             let run = dists::PYTHON.find_run(gh, &cfg.org, &pypi.dists_repo, &name, sha).await?;
@@ -113,6 +119,7 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
                     job_id: job.id.clone(),
                     repo: name.clone(),
                     sha: sha.clone(),
+                    index: *index,
                     run_id,
                     thread: thread_ref(job),
                     audit_dir: job.audit_dir.clone(),
@@ -125,8 +132,8 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
                  them in the background and reports the outcome in the proposal thread; the files appear at {}. Rationale: {rationale}",
                 cfg.org,
                 run["html_url"].as_str().unwrap_or_default(),
-                pypi.index.upload_url(),
-                pypi.index.project_url(&project),
+                index.display_name(),
+                index.project_url(&project),
             )
         }
         OrgAction::BuildNpmPackage { repo, git_ref, rationale } => {
@@ -198,12 +205,29 @@ fn valid_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The Python package indexes with a token, for messages to the worker.
+fn available_indexes(state: &AppState) -> String {
+    let ids: Vec<_> = [PypiIndex::Pypi, PypiIndex::Testpypi].into_iter().filter(|i| state.pypi_token(*i).is_some()).map(PypiIndex::id).collect();
+    if ids.is_empty() { "none".into() } else { ids.join(", ") }
+}
+
 /// The `publish_pypi` task: collect and check the run's distributions, upload them, record the
 /// outcome in the audit log and report it in the proposal thread.
-pub async fn publish_pypi(state: &Arc<AppState>, job_id: &str, repo: &str, sha: &str, run_id: u64, thread: &Thread, audit_dir: &str) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub async fn publish_pypi(
+    state: &Arc<AppState>,
+    job_id: &str,
+    repo: &str,
+    sha: &str,
+    index: PypiIndex,
+    run_id: u64,
+    thread: &Thread,
+    audit_dir: &str,
+) -> Result<()> {
     let cfg = &state.cfg;
     let pypi = cfg.pypi.as_ref().context("this ellmender does not publish to PyPI")?;
-    let token = state.pypi_token.as_deref().context("the PyPI token is not configured")?;
+    let index_name = index.display_name();
+    let token = state.pypi_token(index).with_context(|| format!("the {index_name} token is not configured"))?;
     let gh = state.gh().await?;
     let project = pypi.project_for_repo(repo);
     let run_url = format!("https://github.com/{}/{}/actions/runs/{run_id}", cfg.org, pypi.dists_repo);
@@ -212,7 +236,7 @@ pub async fn publish_pypi(state: &Arc<AppState>, job_id: &str, repo: &str, sha: 
         let dists = crate::pypi::collect(&gh, &cfg.org, pypi, run_id, &project).await?;
         let version = dists[0].version.clone();
         for d in &dists {
-            crate::pypi::upload(&state.http, pypi.index, token, d).await?;
+            crate::pypi::upload(&state.http, index, token, d).await?;
             uploaded.push(d.filename.clone());
         }
         Ok(version)
@@ -222,22 +246,22 @@ pub async fn publish_pypi(state: &Arc<AppState>, job_id: &str, repo: &str, sha: 
     let (status, line) = match &outcome {
         Ok(version) => (
             "published".to_string(),
-            format!("Published [{project} {version}]({}{version}/) from {}/{repo}@{sha} ([build]({run_url})).", pypi.index.project_url(&project), cfg.org),
+            format!("Published [{project} {version}]({}{version}/) on {index_name} from {}/{repo}@{sha} ([build]({run_url})).", index.project_url(&project), cfg.org),
         ),
         Err(e) => (
             format!("failed: {e:#}"),
-            format!("Publishing {}/{repo}@{sha} ([build]({run_url})) to PyPI as `{project}` failed after {} uploaded files: {e:#}", cfg.org, uploaded.len()),
+            format!("Publishing {}/{repo}@{sha} ([build]({run_url})) to {index_name} as `{project}` failed after {} uploaded files: {e:#}", cfg.org, uploaded.len()),
         ),
     };
     let record = format!(
-        "# PyPI publication of `{project}`\n\n- job: `{job_id}`\n- source: https://github.com/{}/{repo}/commit/{sha}\n- build: {run_url}\n\
+        "# {index_name} publication of `{project}`\n\n- job: `{job_id}`\n- source: https://github.com/{}/{repo}/commit/{sha}\n- build: {run_url}\n\
          - index: {}\n- outcome: {status}\n\n## Uploaded files\n\n{files}",
         cfg.org,
-        pypi.index.upload_url(),
+        index.upload_url(),
     );
-    let url = crate::audit::write(&gh, cfg, &format!("{audit_dir}/pypi-{run_id}.md"), &record, &format!("job {job_id}: PyPI {project}")).await?;
+    let url = crate::audit::write(&gh, cfg, &format!("{audit_dir}/{}-{run_id}.md", index.id()), &record, &format!("job {job_id}: {index_name} {project}")).await?;
     gh.comment(thread, &format!("{line} ([audit record]({url}))")).await?;
-    tracing::info!(job = %job_id, "PyPI: {status}");
+    tracing::info!(job = %job_id, "{index_name}: {status}");
     outcome.map(|_| ())
 }
 

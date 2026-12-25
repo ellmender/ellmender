@@ -8,6 +8,7 @@ use ellmender_core::gcp::GcpToken;
 use ellmender_core::github::{App, Gh, Thread};
 use ellmender_core::llm::Usage;
 use ellmender_core::policy::SecretPayload;
+use ellmender_core::protocol::PypiIndex;
 use ellmender_core::seal::Session;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -22,8 +23,10 @@ pub struct AppState {
     pub cfg: Config,
     pub key: SupervisorKey,
     pub webhook_secret: Vec<u8>,
-    /// PyPI API token (`pypi_token_file`), if PyPI publishing is configured.
+    /// pypi.org API token (`pypi_token_file`), if publishing there is configured.
     pub pypi_token: Option<String>,
+    /// test.pypi.org API token (`testpypi_token_file`), likewise.
+    pub testpypi_token: Option<String>,
     /// npm access token (`npm_token_file`), if npm publishing is configured.
     pub npm_token: Option<String>,
     pub app: App,
@@ -42,6 +45,14 @@ pub struct AppState {
 impl AppState {
     pub async fn gh(&self) -> Result<Gh> {
         self.app.client().await
+    }
+
+    /// The API token for a Python package index, if publishing there is configured.
+    pub fn pypi_token(&self, index: PypiIndex) -> Option<&str> {
+        match index {
+            PypiIndex::Pypi => self.pypi_token.as_deref(),
+            PypiIndex::Testpypi => self.testpypi_token.as_deref(),
+        }
     }
 
     pub fn grants(&self) -> Grants<'_> {

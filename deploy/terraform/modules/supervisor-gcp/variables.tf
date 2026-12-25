@@ -26,17 +26,29 @@ variable "config" {
   EOT
   type        = string
   validation {
-    condition     = !can(regex("(?m)^\\s*(public_url|listen|state_dir|github_app_key_file|github_webhook_secret_file|envelope_key_file|pypi_token_file|npm_token_file)\\s*=", var.config))
+    condition     = !can(regex("(?m)^\\s*(public_url|listen|state_dir|github_app_key_file|github_webhook_secret_file|envelope_key_file|pypi_token_file|testpypi_token_file|npm_token_file)\\s*=", var.config))
     error_message = "Remove public_url, listen, state_dir and the *_file settings from config."
   }
 }
 
 variable "pypi_token_secret" {
   description = <<-EOT
-    Secret Manager secret id of a PyPI API token (scoped to the whole account, so that it can
-    create projects), mounted as pypi_token_file. Null: no PyPI publishing. The module creates
+    Secret Manager secret id of a pypi.org API token (scoped to the whole account, so that it can
+    create projects), mounted as pypi_token_file. Null: no publishing to PyPI. The module creates
     the secret; add its value out of band.
   EOT
+  type        = string
+  default     = null
+}
+
+variable "pypi_token_ready" {
+  description = "False while pypi_token_secret has no version: the secret is then created but not mounted."
+  type        = bool
+  default     = true
+}
+
+variable "testpypi_token_secret" {
+  description = "Like pypi_token_secret, for test.pypi.org (testpypi_token_file). Independent of it."
   type        = string
   default     = null
 }

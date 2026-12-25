@@ -72,10 +72,13 @@ pub struct Config {
     pub github_webhook_secret_file: Option<PathBuf>,
     #[serde(default)]
     pub envelope_key_file: Option<PathBuf>,
-    /// PyPI API token (scoped to the whole account, so that it can create projects). Optional:
-    /// without it, `publish_pypi` is refused.
+    /// pypi.org API token (scoped to the whole account, so that it can create projects). Optional:
+    /// without it, `publish_pypi` refuses the index `pypi`.
     #[serde(default)]
     pub pypi_token_file: Option<PathBuf>,
+    /// The same for test.pypi.org (a separate account) and the index `testpypi`.
+    #[serde(default)]
+    pub testpypi_token_file: Option<PathBuf>,
     /// Publishing to PyPI (`pypi.rs`). Without this section the PyPI actions are refused.
     #[serde(default)]
     pub pypi: Option<crate::pypi::PypiConfig>,
@@ -161,6 +164,7 @@ impl Config {
             webhook_secret: String::from_utf8(read(&self.github_webhook_secret_file, "github_webhook_secret")?)?.trim().as_bytes().to_vec(),
             envelope_key: String::from_utf8(read(&self.envelope_key_file, "envelope_key")?)?.trim().to_string(),
             pypi_token: optional(&self.pypi_token_file, "pypi_token")?,
+            testpypi_token: optional(&self.testpypi_token_file, "testpypi_token")?,
             npm_token: optional(&self.npm_token_file, "npm_token")?,
         })
     }
@@ -193,18 +197,19 @@ impl Config {
     }
 }
 
-/// The supervisor's three secrets, and the optional PyPI and npm tokens.
+/// The supervisor's three secrets, and the optional PyPI, TestPyPI and npm tokens.
 pub struct Secrets {
     pub github_app_key: Vec<u8>,
     pub webhook_secret: Vec<u8>,
     pub envelope_key: String,
     pub pypi_token: Option<String>,
+    pub testpypi_token: Option<String>,
     pub npm_token: Option<String>,
 }
 
 impl Secrets {
     /// From the Secrets Manager JSON document `{"github_app_key", "webhook_secret", "envelope_key"}`
-    /// (plus `"pypi_token"` and `"npm_token"`, optional).
+    /// (plus `"pypi_token"`, `"testpypi_token"` and `"npm_token"`, optional).
     pub fn from_json(text: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct Doc {
@@ -213,6 +218,8 @@ impl Secrets {
             envelope_key: String,
             #[serde(default)]
             pypi_token: Option<String>,
+            #[serde(default)]
+            testpypi_token: Option<String>,
             #[serde(default)]
             npm_token: Option<String>,
         }
@@ -223,6 +230,7 @@ impl Secrets {
             webhook_secret: d.webhook_secret.trim().as_bytes().to_vec(),
             envelope_key: d.envelope_key.trim().to_string(),
             pypi_token: optional(d.pypi_token),
+            testpypi_token: optional(d.testpypi_token),
             npm_token: optional(d.npm_token),
         })
     }
@@ -254,7 +262,7 @@ mod tests {
              github_app_key_file = \"/secrets/github-app/key.pem\"\n\
              github_webhook_secret_file = \"/secrets/webhook/secret\"\n\
              envelope_key_file = \"/secrets/envelope/key\"\n\
-             pypi_token_file = \"/secrets/pypi/token\"\n{text}"
+             testpypi_token_file = \"/secrets/testpypi/token\"\n{text}"
         );
         let cfg = super::Config::parse(&rendered).unwrap();
         assert_eq!(cfg.llm.models, ["claude-opus-5-5", "gpt-6.2-sol"]);
@@ -268,10 +276,20 @@ mod tests {
         // Nor change what the dists workflow builds.
         assert!(cfg.reserved_repos().contains(&"dists".to_string()));
         let pypi = cfg.pypi.as_ref().unwrap();
-        assert_eq!(pypi.index, crate::pypi::Index::Testpypi);
         assert_eq!(pypi.project_for_repo("numexpr"), "ellmender-numexpr");
-        assert!(cfg.pypi_token_file.is_some());
+        assert!(cfg.testpypi_token_file.is_some() && cfg.pypi_token_file.is_none());
+        // The former `index` setting is refused, not ignored.
+        assert!(super::Config::parse(&rendered.replace("[pypi]\n", "[pypi]\nindex = \"testpypi\"\n")).is_err());
         assert!(cfg.gcp_attestation.is_some_and(|p| !p.reference_measurements.is_empty()));
+    }
+
+    #[test]
+    fn index_tokens_are_separate() {
+        let base = r#""github_app_key": "k", "webhook_secret": "w", "envelope_key": "e""#;
+        let s = super::Secrets::from_json(&format!(r#"{{{base}, "testpypi_token": "t\n"}}"#)).unwrap();
+        assert_eq!((s.pypi_token.as_deref(), s.testpypi_token.as_deref()), (None, Some("t")));
+        let s = super::Secrets::from_json(&format!(r#"{{{base}, "pypi_token": "p", "testpypi_token": "t"}}"#)).unwrap();
+        assert_eq!((s.pypi_token.as_deref(), s.testpypi_token.as_deref()), (Some("p"), Some("t")));
     }
 
     /// What deploy/terraform stores in SSM: the function URL, then the operator's file.

@@ -151,7 +151,10 @@ The operator of the ellmender runs it at their own legal risk. Keep that risk lo
 - Python packages are released to PyPI through the supervisor, never with credentials of your
   own: tag the release, request `build_python_dists` for the tag, wait until its build run has
   succeeded (if it fails, read its log, fix the cause through a pull request and build again),
-  then request `publish_pypi` with the commit it reported. The PyPI project of repository
+  then request `publish_pypi` with the commit it reported and an index. Releases go to `pypi`.
+  Use `testpypi` when the proposal asks for a trial, or to check a build before its release; the
+  same build can go to both. If `pypi` is not available, say so in the thread, and never present
+  an upload to TestPyPI as a release. The PyPI project of repository
   `<repo>` is always `ellmender-<repo>`, so set that distribution name in the project's
   metadata before the first release of a fork. Keep the import name, so that users only change
   the name they install. Say in the project description that it is an unofficial fork and link

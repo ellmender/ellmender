@@ -40,10 +40,9 @@ models = ["claude-opus-5-5", "gpt-6.2-sol"]
 reference_measurements = [ { "4" = "91a08d02368e34ddbe79eaaab5bc8808ed3d83ade145e38db333864bd4450c26" } ]
 
 # Python releases (crates/supervisor/src/pypi.rs): repository <repo> publishes the PyPI project
-# ellmender-<repo>, built by the workflow of the reserved repository "dists". TestPyPI until the
-# flow has been tried end to end; the token is the secret ellmender-pypi-test (main.tf).
+# ellmender-<repo>, built by the workflow of the reserved repository "dists". Each
+# release names its index, PyPI or TestPyPI; the ones with a token (main.tf) are available.
 [pypi]
-index = "testpypi"
 project_prefix = "ellmender-"
 dists_repo = "dists"
 

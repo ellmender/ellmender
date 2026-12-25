@@ -142,19 +142,20 @@
 11. **Org actions** (`org_actions.rs`) are checked in code. A fork needs a public upstream with a
     licence on the allow-list. Repository names are validated. Reserved repositories and names
     under legal hold are refused. The limit is 3 actions per job (configurable).
-12. **PyPI releases** (`pypi.rs`) are two org actions, and the worker never sees the PyPI token.
+12. **PyPI releases** (`pypi.rs`) are two org actions, and the worker never sees the PyPI tokens.
     `build_python_dists` resolves a ref of a repository in the job's scope to a commit and sends
     a `repository_dispatch` event to the reserved `dists` repository. Its fixed workflow
     (`deploy/terraform/github/files/dists.yml`) builds the sdist and, unless the project is pure
     Python, wheels with cibuildwheel on Linux (x86_64, aarch64), Windows and macOS. The run
     is titled `dists <repo>@<sha>`. Builds run the project's code, so they never run in the
     supervisor, and never in the source repository, whose releases worker VMs boot.
-    `publish_pypi` finds the successful run by that title and hands the upload to a task.
+    `publish_pypi` names an index, PyPI or TestPyPI. Each has its own token and is available if
+    that is configured. It finds the successful run by that title and hands the upload to a task.
     The task downloads the artifacts and checks every file: the name and version in its
     metadata match the file name, the project is `<project_prefix><repo>`, all files have one
     version, and no Linux wheel lacks a manylinux / musllinux tag. It then uploads the files with
-    the account-wide token. PyPI creates the project on the first upload. The outcome goes to
-    the audit log (`pypi-<run>.md`) and the proposal thread. Binding the project name to the
+    the index's account-wide token. The index creates the project on the first upload. The outcome goes to
+    the audit log (`pypi-<run>.md` or `testpypi-<run>.md`) and the proposal thread. Binding the project name to the
     repository name stands in for the namespaces PyPI lacks: a job can publish only the
     projects of repositories it may write to.
 13. **npm releases** (`npm.rs`) work the same way, with `build_npm_package` and `publish_npm`. The

@@ -34,18 +34,36 @@ run "plan" {
   }
 }
 
-run "pypi_token" {
+run "pypi_and_testpypi_tokens" {
   command = apply
   variables {
-    pypi_token_secret = "ellmender-pypi-test"
+    pypi_token_secret     = "ellmender-pypi-token"
+    testpypi_token_secret = "ellmender-pypi-test"
   }
   assert {
-    condition     = google_secret_manager_secret.secrets["pypi_token"].secret_id == "ellmender-pypi-test"
-    error_message = "the PyPI token secret is managed with the others"
+    condition     = google_secret_manager_secret.secrets["pypi_org_token"].secret_id == "ellmender-pypi-token" && google_secret_manager_secret.secrets["testpypi_token"].secret_id == "ellmender-pypi-test"
+    error_message = "both token secrets are managed with the others"
   }
   assert {
-    condition     = strcontains(google_secret_manager_secret_version.config.secret_data, "\npypi_token_file = \"/secrets/pypi/token\"\n")
-    error_message = "the config points at the mounted PyPI token"
+    condition     = strcontains(google_secret_manager_secret_version.config.secret_data, "\npypi_token_file = \"/secrets/pypi/token\"\ntestpypi_token_file = \"/secrets/testpypi/token\"\n")
+    error_message = "the config points at both mounted tokens"
+  }
+}
+
+run "testpypi_only" {
+  command = apply
+  variables {
+    pypi_token_secret     = "ellmender-pypi-token"
+    pypi_token_ready      = false
+    testpypi_token_secret = "ellmender-pypi-test"
+  }
+  assert {
+    condition     = google_secret_manager_secret.secrets["pypi_org_token"].secret_id == "ellmender-pypi-token"
+    error_message = "the secret exists, so that a version can be added"
+  }
+  assert {
+    condition     = !strcontains(google_secret_manager_secret_version.config.secret_data, "\npypi_token_file") && strcontains(google_secret_manager_secret_version.config.secret_data, "\ntestpypi_token_file = ") && !contains([for v in google_cloud_run_v2_service.tasks.template[0].volumes : v.name], "pypi_org_token")
+    error_message = "only the TestPyPI token is mounted"
   }
 }
 

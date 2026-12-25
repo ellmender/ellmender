@@ -75,8 +75,11 @@ module "supervisor" {
   name       = "ellmender"
   image      = "${local.image_repository}/supervisor@${local.image_digest}"
   config     = local.config
-  # A TestPyPI token for now (created by hand 2026-12-20, imported below); see [pypi] in config.toml.
-  pypi_token_secret = "ellmender-pypi-test"
+  # Python releases (docs/OPERATOR_GUIDE.md, 3a). The pypi.org token has no version yet: add one,
+  # then remove pypi_token_ready. TestPyPI stays available next to it.
+  pypi_token_secret     = "ellmender-pypi-token"
+  pypi_token_ready      = false
+  testpypi_token_secret = "ellmender-pypi-test"
   # The npm access token (docs/OPERATOR_GUIDE.md, 3b). It has no version yet: add one, then remove
   # npm_token_ready.
   npm_token_secret = "ellmender-npm-token"
@@ -87,9 +90,21 @@ module "supervisor" {
   depends_on          = [google_project_service.apis]
 }
 
-import {
-  to = module.supervisor.google_secret_manager_secret.secrets["pypi_token"]
-  id = "projects/${local.project_id}/secrets/ellmender-pypi-test"
+# The TestPyPI token was "pypi_token" until both indexes could be used. Without these moves,
+# Terraform would delete the secret and its value.
+moved {
+  from = module.supervisor.google_secret_manager_secret.secrets["pypi_token"]
+  to   = module.supervisor.google_secret_manager_secret.secrets["testpypi_token"]
+}
+
+moved {
+  from = module.supervisor.google_secret_manager_secret_iam_member.access["pypi_token|http"]
+  to   = module.supervisor.google_secret_manager_secret_iam_member.access["testpypi_token|http"]
+}
+
+moved {
+  from = module.supervisor.google_secret_manager_secret_iam_member.access["pypi_token|tasks"]
+  to   = module.supervisor.google_secret_manager_secret_iam_member.access["testpypi_token|tasks"]
 }
 
 # Refuse to deploy with placeholders left in.

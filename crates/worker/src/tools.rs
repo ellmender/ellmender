@@ -105,8 +105,9 @@ pub fn definitions() -> Value {
             "description": "Request an organization-level action from the supervisor: fork a free-software repository into the \
                 organization, create a new repository, archive one, or release a repository's package to PyPI or npm. \
                 A PyPI release takes two actions: build_python_dists (repo, ref) builds the sdist and wheels of that commit \
-                in a fixed build workflow; once its run has succeeded, publish_pypi (repo, sha) uploads them as the PyPI \
-                project \"ellmender-<repo>\" (the distribution name in pyproject.toml must be exactly that; the import name \
+                in a fixed build workflow; once its run has succeeded, publish_pypi (repo, sha, index) uploads them as the \
+                project \"ellmender-<repo>\" to PyPI (index \"pypi\", for releases) or TestPyPI (index \"testpypi\", for trials); \
+                the same build can go to both (the distribution name in pyproject.toml must be exactly that; the import name \
                 stays the same). An npm release works the same way with build_npm_package (repo, ref) and publish_npm (repo, sha); \
                 the package is \"@ellmender/<repo>\" in lower case, which must be the name in the package.json at the top of the \
                 repository. The supervisor applies hard rules (e.g. license allow-list) and returns the result.",
@@ -119,6 +120,7 @@ pub fn definitions() -> Value {
                 "repo": {"type": "string", "description": "archive and the build and publish actions: repository name"},
                 "ref": {"type": "string", "description": "build actions: branch, tag or commit to build"},
                 "sha": {"type": "string", "description": "publish actions: the full commit id that the build action reported"},
+                "index": {"type": "string", "enum": ["pypi", "testpypi"], "description": "publish_pypi (required): the package index"},
                 "rationale": {"type": "string"}
             }}
         },
@@ -196,7 +198,12 @@ impl Toolbox {
                     Some("build_python_dists") => {
                         OrgAction::BuildPythonDists { repo: s("repo").context("repo")?, git_ref: s("ref").context("ref")?, rationale }
                     }
-                    Some("publish_pypi") => OrgAction::PublishPypi { repo: s("repo").context("repo")?, sha: s("sha").context("sha")?, rationale },
+                    Some("publish_pypi") => OrgAction::PublishPypi {
+                        repo: s("repo").context("repo")?,
+                        sha: s("sha").context("sha")?,
+                        index: serde_json::from_value(input["index"].clone()).context("index must be pypi or testpypi")?,
+                        rationale,
+                    },
                     Some("build_npm_package") => {
                         OrgAction::BuildNpmPackage { repo: s("repo").context("repo")?, git_ref: s("ref").context("ref")?, rationale }
                     }

@@ -77,21 +77,26 @@ Publish the recipe, the image ids and the measurements, so that anyone can rebui
 ## 3a. PyPI releases (optional)
 
 Forks of Python packages are released to PyPI as `<project_prefix><repo>` (default
-`ellmender-<repo>`); see `pypi.rs` and [the architecture](ARCHITECTURE.md).
+`ellmender-<repo>`); see `pypi.rs` and [the architecture](ARCHITECTURE.md). Each release names its
+index: `pypi` (pypi.org) or `testpypi` (test.pypi.org, for trials). An index is available if its
+token is configured, so you can use one of them or both.
 
 1. Create a PyPI account used only for the ellmender, with 2FA. Create an API token for it with
-   the scope "Entire account", because a project-scoped token cannot create projects. Try
-   everything on test.pypi.org first, with its own account and token.
-2. Store the token in Secret Manager and set `pypi_token_secret` in the GCP module. On AWS, add
-   `"pypi_token"` to the Secrets Manager document. In server mode, use `pypi_token_file`.
-3. Add a `[pypi]` section to the configuration: `index = "testpypi"` or `"pypi"`,
-   `project_prefix`, and `dists_repo` (default `dists`; it is reserved).
+   the scope "Entire account", because a project-scoped token cannot create projects. For
+   trials, do the same on test.pypi.org, which has separate accounts and tokens.
+2. Store the tokens in Secret Manager and set `pypi_token_secret` and `testpypi_token_secret` in
+   the GCP module. For a new pypi.org token, first apply with `pypi_token_ready = false`, which
+   only creates the secret; add the value, remove that line and apply again. On AWS, add
+   `"pypi_token"` and `"testpypi_token"` to the Secrets Manager document. In server mode, use
+   `pypi_token_file` and `testpypi_token_file`.
+3. Add a `[pypi]` section to the configuration: `project_prefix` and `dists_repo` (default `dists`; it is reserved).
 4. Apply `deploy/terraform/github`. It creates the `dists` repository and commits its build
    workflow, which needs the App's `workflows` permission (`github-app.json`). Accept the
    permission on the installation first.
 
-`ellmender-supervisor publish-pypi --repo <repo> --token-file <file> [--dry-run] <files…>` applies
-the same checks to local files and uploads them, which is useful for trying a token.
+`ellmender-supervisor publish-pypi --index <pypi|testpypi> --repo <repo> --token-file <file> [--dry-run]
+<files…>` applies the same checks to local files and uploads them (default: `testpypi`), which is
+useful for trying a token.
 
 ## 3b. npm releases (optional)
 

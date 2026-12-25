@@ -107,6 +107,50 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// The package index of a Python release. Only these two are possible: no configurable URLs.
+/// The default is for requests that do not name one (older workers): a version on
+/// pypi.org can never be replaced, so publishing there must be asked for explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PypiIndex {
+    /// pypi.org, for releases.
+    Pypi,
+    /// test.pypi.org, for trying out a release.
+    #[default]
+    Testpypi,
+}
+
+impl PypiIndex {
+    /// The name in requests, configuration keys and audit records.
+    pub fn id(self) -> &'static str {
+        match self {
+            PypiIndex::Pypi => "pypi",
+            PypiIndex::Testpypi => "testpypi",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            PypiIndex::Pypi => "PyPI",
+            PypiIndex::Testpypi => "TestPyPI",
+        }
+    }
+
+    pub fn upload_url(self) -> &'static str {
+        match self {
+            PypiIndex::Pypi => "https://upload.pypi.org/legacy/",
+            PypiIndex::Testpypi => "https://test.pypi.org/legacy/",
+        }
+    }
+
+    pub fn project_url(self, project: &str) -> String {
+        match self {
+            PypiIndex::Pypi => format!("https://pypi.org/project/{project}/"),
+            PypiIndex::Testpypi => format!("https://test.pypi.org/project/{project}/"),
+        }
+    }
+}
+
 /// Organization-level actions the worker cannot perform itself. They are executed by the
 /// supervisor after hard policy checks (e.g. license allow-list for forks).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,8 +169,14 @@ pub enum OrgAction {
     /// commit) in the reserved dists repository.
     BuildPythonDists { repo: String, git_ref: String, rationale: String },
     /// Publish the distributions of a successful `build_python_dists` run of `repo` at commit
-    /// `sha` to PyPI, as the project `<prefix><repo>`.
-    PublishPypi { repo: String, sha: String, rationale: String },
+    /// `sha` to `index`, as the project `<prefix><repo>`.
+    PublishPypi {
+        repo: String,
+        sha: String,
+        #[serde(default)]
+        index: PypiIndex,
+        rationale: String,
+    },
     /// Build and pack the npm package of an organization repository at `git_ref` (branch, tag or
     /// commit) in the reserved dists repository.
     BuildNpmPackage { repo: String, git_ref: String, rationale: String },
