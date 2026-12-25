@@ -46,12 +46,11 @@ reference_measurements = [ { "4" = "91a08d02368e34ddbe79eaaab5bc8808ed3d83ade145
 project_prefix = "ellmender-"
 dists_repo = "dists"
 
-# npm releases (crates/supervisor/src/npm.rs): repository <repo> publishes @ellmender/<repo>. Off
-# until the npm organization and its token exist (docs/OPERATOR_GUIDE.md, 3b); set
-# npm_token_secret in main.tf in the same change.
-# [npm]
-# scope = "ellmender"
-# dists_repo = "dists"
+# npm releases (crates/supervisor/src/npm.rs): repository <repo> publishes @ellmender/<repo>
+# (docs/OPERATOR_GUIDE.md, 3b).
+[npm]
+scope = "ellmender"
+dists_repo = "dists"
 
 [gcp_sponsors]
 ellmender-workspace = "felixhuttmann"

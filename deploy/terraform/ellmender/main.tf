@@ -30,7 +30,7 @@ locals {
   region     = "us-central1"
   config     = file("${path.module}/config.toml")
   # The supervisor image digest (scripts/build-image.sh prints it).
-  image_digest = "sha256:014ef0d213d33bd3a277815142deeeefcf66b396e09aa8c55702f098910d4d63"
+  image_digest = "sha256:4dc069d5a1b2ab25b42c50926868b106f5057a2fda31875cfdfc4dd1c64ce2dd"
 }
 
 provider "google" {
@@ -75,19 +75,21 @@ module "supervisor" {
   name       = "ellmender"
   image      = "${local.image_repository}/supervisor@${local.image_digest}"
   config     = local.config
-  # Python releases (docs/OPERATOR_GUIDE.md, 3a). The pypi.org token has no version yet: add one,
-  # then remove pypi_token_ready. TestPyPI stays available next to it.
-  pypi_token_secret     = "ellmender-pypi-token"
-  pypi_token_ready      = false
+  # Python releases (docs/OPERATOR_GUIDE.md, 3a), to pypi.org and TestPyPI.
+  pypi_token_secret     = "ellmender-pypi"
   testpypi_token_secret = "ellmender-pypi-test"
-  # The npm access token (docs/OPERATOR_GUIDE.md, 3b). It has no version yet: add one, then remove
-  # npm_token_ready.
+  # The npm access token (docs/OPERATOR_GUIDE.md, 3b).
   npm_token_secret = "ellmender-npm-token"
-  npm_token_ready  = false
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1
   depends_on          = [google_project_service.apis]
+}
+
+# The secret with the pypi.org token was created by hand.
+import {
+  to = module.supervisor.google_secret_manager_secret.secrets["pypi_org_token"]
+  id = "projects/ellmender/secrets/ellmender-pypi"
 }
 
 # The TestPyPI token was "pypi_token" until both indexes could be used. Without these moves,
