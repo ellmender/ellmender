@@ -421,7 +421,7 @@ pub mod endpoints {
 
 /// Licenses under which the ellmender may fork / maintain a project (SPDX ids, plus the
 /// short forms GitHub's license API reports). Everything else is refused before the LLM is
-/// even asked. The constitution additionally tells the model to double-check licensing itself.
+/// even asked. The constitution also tells the model to fork only free software.
 pub const FREE_LICENSES: &[&str] = &[
     "0BSD", "AFL-3.0", "AGPL-3.0", "AGPL-3.0-only", "AGPL-3.0-or-later", "Apache-2.0",
     "Artistic-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSD-3-Clause-Clear", "BSL-1.0", "CC0-1.0",

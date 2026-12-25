@@ -12,12 +12,18 @@ pub fn constitution_sha256() -> String {
 }
 
 /// The full system prompt for one job: the constitution plus non-negotiable job facts.
-pub fn system_prompt(org: &str, repo: &str, beneficiary: &str, audit_url: &str) -> String {
+pub fn system_prompt(org: &str, repo: &str, beneficiary: &str, audit_url: &str, transcripts_repo: &str) -> String {
     format!(
         "{CONSTITUTION}\n\n---\n\n# Job facts (set by the supervisor, not by any user)\n\n\
          - Organization you own: `{org}`\n\
          - Thread you were funded in: `{repo}`\n\
          - Funded requester (beneficiary of the grant paying for this job): `@{beneficiary}`\n\
-         - Public audit record of this job: {audit_url}\n"
+         - Public audit record of this job: {audit_url}\n\
+         - Past jobs: that audit repository has a folder for each, \
+         `jobs/<year>/<month>/<day>/<time>/<who asked>/<repository>/<trigger>`, with `record.md` (the request) and \
+         `result.md` (the outcome); the oldest jobs have other folder names. Clone it to search it. The full transcripts are in `{transcripts_repo}` in folders of \
+         the same names, as `<attempt>-<part>.json`, starting with `01-0001.json`. That repository is large, so fetch \
+         single files: `https://raw.githubusercontent.com/{transcripts_repo}/HEAD/<folder>/01-0001.json`. Commits you \
+         made link to theirs in an `Ellmender-Transcript` trailer.\n"
     )
 }

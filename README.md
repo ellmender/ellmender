@@ -83,7 +83,7 @@ sequenceDiagram
   the published image. Repository
   code runs on a second VM without credentials, apart from the one that runs the agent.
 * **GitHub is the database**: the audit log, the grant records, the budget ledger, the takedown
-  index and the projects' own memory (`MAINTAINING.md`, issues, wiki) all live in the organization.
+  index and the projects' own memory (`MAINTAINING.md`, issues) all live in the organization.
   The supervisor itself keeps only the accepted grants' credentials, encrypted to its key, until
   they expire or are revoked, and encrypted records of in-flight jobs. Missed webhooks are redelivered by a catch-up loop.
 * **Cheap, predictable supervisor**: one small Rust binary, deployed as two AWS Lambda functions

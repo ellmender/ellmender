@@ -164,7 +164,7 @@ async fn run(
     spec: JobSpec,
     journal: &mut Journal,
 ) -> Result<()> {
-    let system = prompt::system_prompt(&spec.org, &spec.repo, &spec.beneficiary, &spec.audit_url);
+    let system = prompt::system_prompt(&spec.org, &spec.repo, &spec.beneficiary, &spec.audit_url, &spec.transcripts_repo);
     let mut tb = tools::Toolbox {
         org: spec.org.clone(),
         commit_trailer: transcript::commit_trailer(&spec.transcripts_repo, &spec.transcripts_dir),
