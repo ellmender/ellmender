@@ -27,6 +27,7 @@ pub mod envelope;
 pub mod gcp;
 pub mod github;
 pub mod identity;
+pub mod live;
 pub mod llm;
 pub mod policy;
 pub mod prompt;

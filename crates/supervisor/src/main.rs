@@ -305,7 +305,7 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
     let public_key = key_document(&state.key, Some(&state.cfg.public_url));
     // What the funding page offers: the pinned model and the accepted billing paths.
     let models: Vec<_> = state.cfg.llm.models.iter().map(|m| serde_json::json!({"id": m, "providers": state.cfg.llm.allowed(m)})).collect();
-    let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "delegated_gcp": !state.cfg.gcp_sponsors.is_empty() && state.cfg.gcp_attestation.is_some() && matches!(state.dispatcher, tasks::Dispatcher::CloudTasks { .. })});
+    let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "delegated_gcp": !state.cfg.gcp_sponsors.is_empty() && state.cfg.gcp_attestation.is_some() && matches!(state.dispatcher, tasks::Dispatcher::CloudTasks { .. })});
     let funding_key = public_key.clone();
     let funding_html = include_str!("../../../site/index.html").replace(" __SUPERVISOR_ORIGIN__", "");
     let funding_page = axum::Router::new()
@@ -325,8 +325,14 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(grants::client_ip_layer))
         .layer(axum::middleware::from_fn(move |req, next| cors(origin.clone(), req, next)));
+    // The viewer is on another origin than the funding page, and may do only this.
+    let viewer = state.cfg.viewer_origin().unwrap_or_default();
+    let live_api = axum::Router::new()
+        .route("/v1/grants/:id/live", post(grants::live).options(|| async {}))
+        .layer(axum::middleware::from_fn(move |req, next| cors(viewer.clone(), req, next)));
     axum::Router::new()
         .merge(grant_api)
+        .merge(live_api)
         .merge(funding_page)
         .route("/webhook", post(webhook::handle))
         .route("/v1/worker/hello", post(worker_api::hello))
@@ -473,7 +479,7 @@ async fn lambda_main() -> Result<()> {
     }
 }
 
-/// CORS for the grant API: only the funding page's origin may call it from a browser.
+/// CORS: only pages of `origin` may call these routes from a browser.
 async fn cors(origin: String, req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::http::{header, HeaderValue, Method, StatusCode};
     use axum::response::IntoResponse;

@@ -47,14 +47,14 @@ impl Google {
     }
 
     /// Obtain a short-lived access token for the sponsor's dedicated launch identity.
-    pub async fn sponsor_token(&self, project: &str) -> Result<ellmender_core::gcp::GcpToken> {
+    pub async fn sponsor_token(&self, project: &str, scope: &str) -> Result<ellmender_core::gcp::GcpToken> {
         ellmender_core::policy::validate_gcp_project(project)?;
         let client_email = format!("ellmender-worker-launcher@{project}.iam.gserviceaccount.com");
         let url = format!("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{client_email}:generateAccessToken");
         let expires_at = ellmender_core::now_unix() + 3600;
         let v: Value = self.http.post(url)
             .bearer_auth(self.token().await?)
-            .json(&json!({"scope": ["https://www.googleapis.com/auth/compute"], "lifetime": "3600s"}))
+            .json(&json!({"scope": [scope], "lifetime": "3600s"}))
             .send().await?
             .error_for_status().context("sponsor service account impersonation")?
             .json().await?;

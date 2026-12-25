@@ -1,7 +1,8 @@
 // node --test tests/js/viewer.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AUDIT, Parts, TRANSCRIPTS, cleanDir, describeDir, fields, jobsInTree, parseOutput, parseRecord, parseResult, summarize } from "../../viewer/transcript.js";
+import { readFileSync } from "node:fs";
+import { AUDIT, LiveBucket, Parts, SUPERVISOR, TRANSCRIPTS, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, summarize, watchUrl } from "../../viewer/transcript.js";
 
 const DIR = "jobs/2026/12/25/00-34Z/alice/hello-world/issue-2";
 const OLD = "jobs/2026/12/1798158893-97b5fb484843";
@@ -57,6 +58,47 @@ test("a failed request does not lose or repeat parts", async () => {
   down = false;
   await parts.poll((p) => seen.push(...p.entries));
   assert.deepEqual(seen, ["a", "b"]);
+});
+
+test("a live token is taken only from a well-formed address", () => {
+  const [grant, token] = ["a".repeat(32), "b".repeat(64)];
+  assert.deepEqual(handedOver(`#live=${grant}.${token}`), { grant, token });
+  for (const bad of ["", "#01-0001.2", `#live=${grant}`, `#live=../x.${token}`, `#live=${grant}.${token}x`]) assert.equal(handedOver(bad), null, bad);
+  assert.equal(new URL(watchUrl(grant, DIR)).searchParams.get("job"), DIR);
+  assert.ok(readFileSync(new URL("../../viewer/index.html", import.meta.url), "utf8").includes(`${SUPERVISOR} https://storage.googleapis.com;`));
+});
+
+test("live parts are read from the bucket with access that is renewed", async () => {
+  let expires = 0;
+  let refuse = false;
+  const asked = [];
+  const fetch = async (url, { method = "GET", headers }) => {
+    asked.push([method, headers.authorization]);
+    if (url.startsWith(SUPERVISOR)) {
+      if (refuse) return new Response("this grant has ended", { status: 404 });
+      return Response.json({ bucket: "b", token: "short", expires_at: expires });
+    }
+    const name = decodeURIComponent(new URL(url).pathname.split("/o/")[1]);
+    return name === `${DIR}/01-0001.json` ? new Response(part("a")) : new Response("", { status: 404 });
+  };
+  const posts = () => asked.filter(([m]) => m === "POST");
+  const bucket = new LiveBucket(fetch, "g", "long");
+  expires = Date.now() / 1000 + 3600;
+  const seen = [];
+  await new Parts((_, path) => bucket.get(path), DIR).poll((p) => seen.push(...p.entries));
+  assert.deepEqual(seen, ["a"]);
+  assert.deepEqual(posts(), [["POST", "Bearer long"]], "one request for access");
+  assert.ok(asked.filter(([m]) => m === "GET").every(([, a]) => a === "Bearer short"));
+
+  expires = Date.now() / 1000 + 60;
+  bucket.access = null;
+  await bucket.get("x");
+  await bucket.get("x");
+  assert.equal(posts().length, 3, "renewed when it is about to expire");
+  refuse = true;
+  await assert.rejects(bucket.get("x"), { refused: true });
+  refuse = false;
+  assert.equal(await bucket.get("x"), null, "a refusal is not remembered");
 });
 
 test("old transcripts are found in the audit log", async () => {

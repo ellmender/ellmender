@@ -1,7 +1,9 @@
-import { AUDIT, TRANSCRIPTS, Parts, cleanDir, describeDir, fields, jobsInTree, parseOutput, parseRecord, parseResult, rawUrl, resultText, summarize } from "./transcript.js";
+import { AUDIT, LiveBucket, TRANSCRIPTS, Parts, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, rawUrl, resultText, summarize, watchUrl } from "./transcript.js";
 import { code, el, link, markdown } from "./markdown.js";
 
 const POLL_MS = 60_000; // GitHub caches files for five minutes, so more often is of no use
+const LIVE_POLL_MS = 5_000; // as often as the worker uploads
+const LIVE_DAYS = 7; // KEEP_DAYS in crates/core/src/live.rs
 const $ = (id) => document.getElementById(id);
 const main = $("main");
 
@@ -82,10 +84,15 @@ function showResult(md) {
 class Log {
   constructor(root) {
     this.root = root;
+    this.clear();
+  }
+
+  clear() {
+    this.root.replaceChildren();
     this.calls = new Map(); // ids are unique only within an attempt
     this.failed = [];
     this.attempt = 0;
-    this.expanded = false;
+    this.expanded ??= false;
   }
 
   add(part) {
@@ -106,7 +113,7 @@ class Log {
         this.root.append(node);
       });
     });
-    this.root.append(el("p.published", {}, link(github(part.repo, part.path), `published as ${part.name}`)));
+    if (!part.live) this.root.append(el("p.published", {}, link(github(part.repo, part.path), `published as ${part.name}`)));
   }
 
   block(role, b, attempt) {
@@ -202,6 +209,23 @@ function revealLinked() {
   if (node?.closest("#log")) reveal(node);
 }
 
+// ---- live transcripts, for the funder
+
+const liveKey = (grant) => `ellmender-live-${grant}`;
+
+/// Take the token out of the address, where the funding page put it.
+function keepHandedOver() {
+  const live = handedOver(location.hash);
+  if (!live) return;
+  localStorage.setItem(liveKey(live.grant), live.token);
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
+function liveBucket(grant) {
+  const token = grant && localStorage.getItem(liveKey(grant));
+  return token ? new LiveBucket((...a) => fetch(...a), grant, token) : null;
+}
+
 async function showJob(dir) {
   $("status").textContent = "loading…";
   const recordMd = await get(AUDIT, `${dir}/record.md`);
@@ -213,6 +237,13 @@ async function showJob(dir) {
 
   const log = new Log(root);
   const parts = new Parts(get, dir);
+  const started = describeDir(dir).at ?? 0;
+  const recent = Date.now() - started < LIVE_DAYS * 86_400_000;
+  let bucket = recent ? liveBucket(record.grant_id) : null;
+  const liveParts = new Parts((_, path) => bucket.get(path), dir);
+  const watch = el("p.muted", { hidden: !recent || !record.grant_id || !!bucket },
+    "Did you fund this job? ", el("a", { href: watchUrl(record.grant_id, dir) }, "Watch it live"), ", in the browser in which you submitted the grant.");
+  root.before(watch);
   $("toggle").addEventListener("click", () => ($("toggle").textContent = log.toggle() ? "Collapse all" : "Expand all"));
   let at = -1;
   let resultSeen;
@@ -220,6 +251,30 @@ async function showJob(dir) {
   addEventListener("hashchange", revealLinked);
   $("tools").hidden = false;
 
+  /// Everything the worker uploaded for the funder. It replaces the published transcript, which has
+  /// less and comes later. If it cannot be read, the published one is still shown.
+  let updated = 0;
+  let liveError = null;
+  const updateLive = async () => {
+    if (!bucket) return;
+    try {
+      await liveParts.poll((part) => {
+        if (liveParts.found === 1) {
+          log.clear();
+          updated = 0; // the status changes too
+        }
+        log.add({ ...part, live: true });
+      });
+      liveError = null;
+    } catch (e) {
+      liveError = e.refused ? null : e;
+      if (!e.refused) return;
+      localStorage.removeItem(liveKey(record.grant_id));
+      bucket = null;
+    }
+  };
+
+  let running = true;
   const update = async () => {
     // The result first: if it is there, so are all parts, apart from what GitHub still has cached.
     const result = await get(AUDIT, `${dir}/result.md`);
@@ -227,14 +282,15 @@ async function showJob(dir) {
       outcome.replaceChildren(...showResult(result));
       outcome.hidden = false;
     }
-    await parts.poll((part) => log.add(part));
+    await updateLive();
+    if (!liveParts.found) await parts.poll((part) => log.add(part));
     $("next-error").hidden = !log.failed.length;
     $("next-error").textContent = `Next failure (${log.failed.length})`;
     const overdue = Date.now() / 1000 > (record.budget?.deadline ?? 0) + 1800;
-    const running = result === null && !overdue;
+    running = result === null && !overdue;
     $("status").replaceChildren(el(running ? "span.badge.live" : "span.badge", {}, running ? "running" : result === null ? "ended without a result" : "finished"),
-      running ? " updates with up to five minutes' delay" : "");
-    if (!parts.found) root.replaceChildren(el("p.muted", { id: "empty" }, running ? "Nothing published yet." : "No transcript was published."));
+      liveParts.found ? " live transcript with unpublished parts, only for you as the funder" : running ? " updates with up to five minutes' delay" : "");
+    if (!parts.found && !liveParts.found) root.replaceChildren(el("p.muted", { id: "empty" }, running ? "Nothing published yet." : "No transcript was published."));
     else $("empty")?.remove();
     // The last parts may still be cached as missing when the result appears: keep looking until
     // that has expired, unless the job is long over.
@@ -244,23 +300,31 @@ async function showJob(dir) {
     return more;
   };
 
+  updated = Date.now();
+  let more = true;
   const again = async () => {
-    let more = true;
     if (!document.hidden) {
       try {
-        more = await update();
-        showError(null);
+        if (Date.now() - updated >= POLL_MS) {
+          more = await update();
+          updated = Date.now();
+        } else {
+          await updateLive();
+          if (liveParts.found) $("empty")?.remove();
+        }
+        showError(liveError);
       } catch (e) {
         showError(e);
       }
     }
-    if (more) setTimeout(again, POLL_MS);
+    if (more) setTimeout(again, bucket && running ? LIVE_POLL_MS : POLL_MS);
   };
-  const more = await update().catch((e) => (showError(e), true));
+  more = await update().then((m) => (showError(liveError), m), (e) => (showError(e), true));
   revealLinked();
-  if (more) setTimeout(again, POLL_MS);
+  if (more) setTimeout(again, bucket && running ? LIVE_POLL_MS : POLL_MS);
 }
 
+keepHandedOver();
 const wanted = new URLSearchParams(location.search).get("job");
 const dir = cleanDir(wanted);
 (wanted === null ? showJobs() : dir ? showJob(dir) : Promise.reject(new Error("the address does not name a job"))).catch((e) => {

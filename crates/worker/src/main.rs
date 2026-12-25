@@ -8,6 +8,7 @@
 mod attestation;
 mod codex;
 mod journal;
+mod live;
 mod push;
 mod sandbox;
 mod storage;
@@ -145,6 +146,9 @@ async fn main() -> Result<()> {
 
     let sup = Arc::new(Supervisor::new(http.clone(), url, job_id.clone(), session, spec.credentials.clone()));
     let mut journal = Journal::new(&spec);
+    if spec.credentials.live.is_some() {
+        journal.live = Some(live::Live::start(sup.clone(), spec.transcripts_dir.clone(), spec.attempt));
+    }
     let outcome = run(&cli, &http, &sup, spec, &mut journal).await;
     if let Err(e) = &outcome {
         tracing::error!("job failed: {e:#}");

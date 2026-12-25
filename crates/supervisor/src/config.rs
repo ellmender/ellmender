@@ -182,6 +182,11 @@ impl Config {
     pub fn audit_full(&self) -> String { format!("{}/{}", self.org, self.audit_repo) }
     pub fn transcripts_full(&self) -> String { format!("{}/{}", self.org, self.transcripts_repo) }
 
+    /// The viewer's origin, for CORS.
+    pub fn viewer_origin(&self) -> Option<String> {
+        Some(url::Url::parse(self.viewer_url.as_ref()?).ok()?.origin().ascii_serialization())
+    }
+
     /// The page that shows a job (`audit::job_dir`) in the viewer.
     pub fn viewer_job_url(&self, dir: &str) -> Option<String> {
         self.viewer_url.as_ref().map(|u| format!("{}/?job={dir}", u.trim_end_matches('/')))
@@ -267,6 +272,7 @@ mod tests {
         let cfg = super::Config::parse(&rendered).unwrap();
         assert_eq!(cfg.llm.models, ["claude-opus-5-5", "gpt-6.2-sol"]);
         assert!(cfg.envelope_key_file.is_some());
+        assert_eq!(cfg.viewer_origin().unwrap(), "https://ellmender.github.io");
         assert_eq!(cfg.viewer_job_url("jobs/d").unwrap(), "https://ellmender.github.io/ellmender/?job=jobs/d");
         // Delegated GCP grants need the attestation policy.
         // Jobs must never be able to publish the worker that later jobs download.

@@ -4,6 +4,8 @@
 /// present somebody else's files as the ellmender's.
 export const AUDIT = "ellmender/audit";
 export const TRANSCRIPTS = "ellmender/transcripts";
+/// Also in the Content-Security-Policy of index.html.
+export const SUPERVISOR = "https://ellmender-http-844372224211.us-central1.run.app";
 
 /// MAX_ATTEMPTS in crates/supervisor/src/jobs.rs, with room to raise it.
 const MAX_ATTEMPTS = 9;
@@ -101,6 +103,48 @@ export class Parts {
         onPart({ repo, path: `${this.dir}/${names[i]}.json`, name: names[i], attempt, usage: part.usage, entries });
       }
     }
+  }
+}
+
+/// The funding page, which hands this page the token for a grant's live transcripts if the grant was
+/// submitted in this browser. (It is on another origin, so its storage cannot be read from here.)
+export const watchUrl = (grant, dir) => `${SUPERVISOR}/fund/?${new URLSearchParams({ watch: grant, job: dir })}`;
+
+/// The {grant, token} that the funding page put into the address, or null.
+export function handedOver(hash) {
+  const m = hash.match(/^#live=([0-9a-f]{16,64})\.([0-9a-f]{64})$/);
+  return m && { grant: m[1], token: m[2] };
+}
+
+/// Reads live transcripts from the bucket in the funder's project, with short-lived access that the
+/// supervisor gives in return for the grant's token.
+export class LiveBucket {
+  constructor(fetch, grant, token) {
+    this.fetch = fetch;
+    this.grant = grant;
+    this.token = token;
+    this.access = null;
+  }
+
+  async renew() {
+    const r = await this.fetch(`${SUPERVISOR}/v1/grants/${this.grant}/live`, { method: "POST", headers: { authorization: `Bearer ${this.token}` } });
+    if (!r.ok) throw Object.assign(new Error((await r.text()) || `the supervisor answered ${r.status}`), { refused: r.status === 403 || r.status === 404 });
+    return r.json();
+  }
+
+  /// The text of a job's part, or null if there is none (yet).
+  async get(path) {
+    // One request for all parts that are asked for at the same time.
+    if (!this.access || (await this.access).expires_at < Date.now() / 1000 + 300) {
+      const access = this.renew();
+      this.access = access;
+      access.catch(() => this.access === access && (this.access = null));
+    }
+    const { bucket, token } = await this.access;
+    const r = await this.fetch(`https://storage.googleapis.com/storage/v1/b/${bucket}/o/${encodeURIComponent(path)}?alt=media`, { headers: { authorization: `Bearer ${token}` } });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`Google Cloud Storage answered ${r.status}`);
+    return r.text();
   }
 }
 
