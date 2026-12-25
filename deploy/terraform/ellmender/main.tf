@@ -77,6 +77,9 @@ module "supervisor" {
   config     = local.config
   # A TestPyPI token for now (created by hand 2026-12-20, imported below); see [pypi] in config.toml.
   pypi_token_secret = "ellmender-pypi-test"
+  # The npm access token (docs/OPERATOR_GUIDE.md, 3b). Add a version before a full apply: Cloud Run
+  # cannot mount a secret without one.
+  npm_token_secret = "ellmender-npm-token"
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1
