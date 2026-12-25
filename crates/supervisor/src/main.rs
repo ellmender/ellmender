@@ -297,6 +297,7 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
         .route("/webhook", post(webhook::handle))
         .route("/v1/worker/hello", post(worker_api::hello))
         .route("/v1/worker/report", post(worker_api::report))
+        .route("/v1/worker/credentials", post(worker_api::credentials))
         .route("/v1/public-key", get(move || async move { axum::Json(public_key) }))
         .route("/healthz", get(|| async { "ok" }))
         // Cloud Run reserves paths ending in "z".

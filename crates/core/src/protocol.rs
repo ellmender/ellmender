@@ -48,9 +48,7 @@ pub struct JobSpec {
     pub audit_url: String,
     pub system_prompt_sha256: String,
     pub llm: LlmAccess,
-    /// GitHub App installation token restricted to `github_repos` and repository-level permissions.
-    pub github_token: String,
-    pub github_repos: Vec<String>,
+    pub credentials: Credentials,
     pub max_llm_usd: f64,
     /// UNIX time at which the worker must have reported its final result.
     pub deadline: i64,
@@ -66,9 +64,9 @@ fn one() -> u32 {
     1
 }
 
-impl std::fmt::Debug for RefreshResponse {
+impl std::fmt::Debug for Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RefreshResponse(..)")
+        f.write_str("Credentials(..)")
     }
 }
 
@@ -105,7 +103,7 @@ pub struct OrgActionResult {
 #[serde(rename_all = "snake_case")]
 pub enum ReportKind {
     /// Intermediate: the transcript that must be public before the worker's next external effect,
-    /// plus org actions to execute now. Without a transcript: only renews credentials.
+    /// plus org actions to execute now.
     Progress,
     /// The job is done; the supervisor publishes the transcript and tears the VM down.
     Final,
@@ -133,17 +131,20 @@ pub struct ReportAck {
     pub org_action_results: Vec<OrgActionResult>,
     /// Remaining LLM budget according to the public ledger.
     pub remaining_llm_usd: f64,
-    /// Fresh short-lived credentials (Vertex access token / GitHub token), when they rotate.
-    #[serde(default)]
-    pub refresh: Option<RefreshResponse>,
 }
 
+/// The short-lived credentials of a job. The worker gets a first set with its [`JobSpec`] and
+/// fetches a new one from `POST /v1/worker/credentials` whenever they are about to expire.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct RefreshResponse {
-    pub llm: Option<LlmAccess>,
-    pub github_token: Option<String>,
+pub struct Credentials {
+    /// GitHub App installation token restricted to `github_repos` and repository-level permissions.
+    pub github_token: String,
+    pub github_repos: Vec<String>,
+    /// Only for LLM access that expires within a job (Vertex); replaces [`JobSpec::llm`].
     #[serde(default)]
-    pub github_repos: Option<Vec<String>>,
+    pub llm: Option<LlmAccess>,
+    /// UNIX time at which the first of them expires.
+    pub expires_at: i64,
 }
 
 /// Envelope used on the wire for sealed worker requests.

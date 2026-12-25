@@ -8,21 +8,21 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
-use ellmender_core::github::Gh;
-use ellmender_core::protocol::{OrgAction, RefreshResponse};
+use ellmender_core::protocol::OrgAction;
 use serde_json::{json, Value};
+
+use crate::supervisor::Supervisor;
 
 const MAX_OUTPUT: usize = 30_000;
 
 pub struct Toolbox {
     pub work: PathBuf,
     pub org: String,
-    pub repos: Vec<String>,
-    pub gh: Gh,
-    pub token: String,
+    pub sup: Arc<Supervisor>,
     pub sandbox: bool,
     pub pending_org_actions: Vec<OrgAction>,
     pub finished: Option<String>,
@@ -140,9 +140,10 @@ impl Toolbox {
         Ok(self.work.join(p))
     }
 
-    fn org_repo(&self, full: &str) -> Option<String> {
+    /// The name of a repository of the organization that this job may write to.
+    fn org_repo(&self, full: &str, repos: &[String]) -> Option<String> {
         let (owner, name) = full.split_once('/')?;
-        (owner.eq_ignore_ascii_case(&self.org) && self.repos.iter().any(|r| r.eq_ignore_ascii_case(name))).then(|| name.to_string())
+        (owner.eq_ignore_ascii_case(&self.org) && repos.iter().any(|r| r.eq_ignore_ascii_case(name))).then(|| name.to_string())
     }
 
     /// Whether a call can change something outside this VM. The transcript is published before
@@ -155,17 +156,6 @@ impl Toolbox {
             // With network access a command can send data anywhere.
             "bash" => !self.sandbox || input["network"].as_bool().unwrap_or(false),
             _ => false,
-        }
-    }
-
-    /// Apply renewed GitHub access from the supervisor.
-    pub fn refresh(&mut self, http: &reqwest::Client, r: &RefreshResponse) {
-        if let Some(token) = &r.github_token {
-            self.gh = Gh::new(http.clone(), token.clone());
-            self.token = token.clone();
-        }
-        if let Some(repos) = &r.github_repos {
-            self.repos = repos.clone();
         }
     }
 
@@ -264,22 +254,22 @@ impl Toolbox {
         }
     }
 
-    fn auth_header(&self) -> String {
-        let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{}", self.token));
+    fn auth_header(token: &str) -> String {
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
         format!("http.extraHeader=Authorization: Basic {basic}")
     }
 
-    async fn git(&self, dir: &Path, args: &[&str], authenticated: bool) -> Result<String> {
+    async fn git(&self, dir: &Path, args: &[&str], token: Option<&str>) -> Result<String> {
         let mut c = tokio::process::Command::new("git");
         c.current_dir(dir).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").env("HOME", &self.work)
             .env("GIT_TERMINAL_PROMPT", "0")
             .args(["-c", "user.name=ellmender", "-c", "user.email=ellmender@users.noreply.github.com"]);
-        if authenticated {
-            c.arg("-c").arg(self.auth_header());
+        if let Some(token) = token {
+            c.arg("-c").arg(Self::auth_header(token));
         }
         let out = c.args(args).output().await?;
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let text = text.replace(&self.token, "***");
+        let text = token.map_or(text.clone(), |t| text.replace(t, "***"));
         if !out.status.success() {
             bail!("git {} failed: {}", args.first().unwrap_or(&""), truncate(text));
         }
@@ -289,23 +279,25 @@ impl Toolbox {
     async fn git_clone(&self, repo: &str) -> Result<String> {
         let (_, name) = repo.split_once('/').context("repo must be owner/name")?;
         ensure!(name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && !name.starts_with('.'), "bad repo name");
-        let authenticated = self.org_repo(repo).is_some();
+        let creds = self.sup.credentials().await?;
+        let token = self.org_repo(repo, &creds.github_repos).map(|_| creds.github_token.as_str());
         let url = format!("https://github.com/{repo}.git");
-        self.git(&self.work, &["clone", "--no-recurse-submodules", &url, name], authenticated).await?;
+        self.git(&self.work, &["clone", "--no-recurse-submodules", &url, name], token).await?;
         // Never let repository hooks or config run in the agent process.
         let dir = self.work.join(name);
-        self.git(&dir, &["config", "core.hooksPath", "/dev/null"], false).await?;
-        Ok(format!("cloned {repo} into /work/{name} ({})", if authenticated { "read-write" } else { "read-only" }))
+        self.git(&dir, &["config", "core.hooksPath", "/dev/null"], None).await?;
+        Ok(format!("cloned {repo} into /work/{name} ({})", if token.is_some() { "read-write" } else { "read-only" }))
     }
 
     async fn git_push(&self, input: &Value) -> Result<String> {
         let dir = self.resolve(input["dir"].as_str().context("dir")?)?;
         let branch = input["branch"].as_str().context("branch")?;
         ensure!(branch.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) && !branch.starts_with('-'), "bad branch name");
-        let remote = self.git(&dir, &["remote", "get-url", "origin"], false).await?;
+        let remote = self.git(&dir, &["remote", "get-url", "origin"], None).await?;
         let full = remote.trim().trim_start_matches("https://github.com/").trim_end_matches(".git").to_string();
-        let name = self.org_repo(&full).context("pushing is only allowed to repositories of your organization in this job's scope")?;
-        let repo = self.gh.repo(&format!("{}/{name}", self.org)).await?;
+        let creds = self.sup.credentials().await?;
+        let name = self.org_repo(&full, &creds.github_repos).context("pushing is only allowed to repositories of your organization in this job's scope")?;
+        let repo = self.sup.gh().await?.repo(&format!("{}/{name}", self.org)).await?;
         let default = repo["default_branch"].as_str().unwrap_or("main");
         ensure!(branch != default, "pushing to the default branch is not allowed; open a pull request instead");
         let refspec = format!("HEAD:refs/heads/{branch}");
@@ -313,7 +305,7 @@ impl Toolbox {
         if input["force"].as_bool().unwrap_or(false) {
             args.insert(1, "--force-with-lease");
         }
-        self.git(&dir, &args, true).await
+        self.git(&dir, &args, Some(&creds.github_token)).await
     }
 
     async fn github(&self, input: &Value) -> Result<String> {
@@ -324,7 +316,7 @@ impl Toolbox {
             let rest = path.strip_prefix("/repos/").context("write calls must target /repos/<org>/<repo>/…")?;
             let mut parts = rest.splitn(3, '/');
             let (owner, name) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-            ensure!(self.org_repo(&format!("{owner}/{name}")).is_some(), "repository is outside this job's scope");
+            ensure!(self.org_repo(&format!("{owner}/{name}"), &self.sup.credentials().await?.github_repos).is_some(), "repository is outside this job's scope");
             ensure!(parts.next().is_some_and(|r| !r.is_empty()), "repository-level settings cannot be changed");
         }
         let body = input.get("body").filter(|b| !b.is_null());
@@ -334,7 +326,7 @@ impl Toolbox {
             }
         }
         let m = reqwest::Method::from_bytes(method.as_bytes())?;
-        let v = self.gh.api(m, path, body).await?;
+        let v = self.sup.gh().await?.api(m, path, body).await?;
         Ok(truncate(serde_json::to_string_pretty(&v)?))
     }
 }
@@ -356,7 +348,7 @@ fn discussion_comments_path(path: &str) -> Option<(&str, u64)> {
 impl Toolbox {
     async fn comment_on_discussion(&self, repo: &str, number: u64, body: Option<&Value>) -> Result<String> {
         let text = body.and_then(|b| b["body"].as_str()).context("body.body (the comment text) is required")?;
-        let discussion = self.gh.get(&format!("/repos/{repo}/discussions/{number}")).await?;
+        let discussion = self.sup.gh().await?.get(&format!("/repos/{repo}/discussions/{number}")).await?;
         let id = discussion["node_id"].as_str().context("discussion has no node_id")?;
         let mut vars = json!({"id": id, "body": text});
         let mutation = if let Some(reply_to) = body.and_then(|b| b["reply_to_node_id"].as_str()) {
@@ -365,7 +357,7 @@ impl Toolbox {
         } else {
             "mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){comment{url}}}"
         };
-        let v = self.gh.graphql(mutation, vars).await?;
+        let v = self.sup.gh().await?.graphql(mutation, vars).await?;
         Ok(format!("comment posted: {}", v["addDiscussionComment"]["comment"]["url"].as_str().unwrap_or("(no url)")))
     }
 }
@@ -378,9 +370,7 @@ mod tests {
         Toolbox {
             work: PathBuf::from("/tmp/w"),
             org: "ellmender".into(),
-            repos: vec!["foo".into()],
-            gh: Gh::new(reqwest::Client::new(), "t".into()),
-            token: "t".into(),
+            sup: Arc::new(crate::supervisor::tests::offline(&["foo"])),
             sandbox: true,
             pending_org_actions: vec![],
             finished: None,
@@ -407,9 +397,10 @@ mod tests {
     #[test]
     fn repo_scope() {
         let t = tb();
-        assert!(t.org_repo("ellmender/foo").is_some());
-        assert!(t.org_repo("ellmender/audit").is_none());
-        assert!(t.org_repo("other/foo").is_none());
+        let repos = ["foo".to_string()];
+        assert!(t.org_repo("ellmender/foo", &repos).is_some());
+        assert!(t.org_repo("ellmender/audit", &repos).is_none());
+        assert!(t.org_repo("other/foo", &repos).is_none());
     }
 
     #[test]

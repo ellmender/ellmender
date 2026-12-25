@@ -10,10 +10,10 @@ use ellmender_core::llm::Usage;
 use ellmender_core::protocol::{OrgAction, Report, ReportAck, ReportKind};
 use serde_json::Value;
 
-use crate::Supervisor;
+use crate::supervisor::Supervisor;
 
-/// Flush at this size even without an external effect: a larger report would have to be
-/// shortened to fit the request limit (`MAX_REPORT_JSON`).
+/// Flush at this size even without an external effect. Reports travel encrypted and
+/// base64-encoded (about x1.4) and must stay below the 6 MB limit of Lambda function URLs.
 const MAX_UNSENT_BYTES: usize = 2_500_000;
 
 #[derive(Default)]
@@ -58,17 +58,5 @@ impl Journal {
         self.sent = self.entries.len();
         self.unsent_bytes = 0;
         Ok(ack)
-    }
-
-    /// Book the usage and fetch fresh credentials without publishing anything (no commit).
-    pub async fn renew_credentials(&self, sup: &Supervisor) -> anyhow::Result<ReportAck> {
-        sup.report(&Report {
-            kind: ReportKind::Progress,
-            transcript: vec![],
-            usage: self.usage.clone(),
-            org_actions: vec![],
-            summary: String::new(),
-        })
-        .await
     }
 }

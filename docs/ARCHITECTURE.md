@@ -104,13 +104,14 @@
     it is about to change. Before a push, a GitHub write or a `bash` call with network access,
     and with every org action, the worker sends the unpublished part and the usage so far as a
     sealed report, and waits. The supervisor commits it as one file, then executes any org
-    actions, enforces the budget, and refreshes the token (the scope grows after a fork). If the
-    transcript cannot be published, the action does not happen. The rest follows when the job
+    actions and enforces the budget. If the transcript cannot be published, the action does not happen. The rest follows when the job
     ends or is interrupted, or earlier if it nears the size limit of a report. A worker that
     crashes loses the transcript and usage since its last report, but nothing it did outside
     the VM. The worker enforces this order; the supervisor enforces it only for org actions.
-    Vertex tokens expire, so those jobs also send a report without a transcript, which causes no
-    commit, when they had no contact for 15 minutes.
+    Short-lived credentials (the GitHub token, and the access token of Vertex-funded jobs) are
+    independent of reports: the worker asks for new ones (`/v1/worker/credentials`) when it is
+    about to use credentials with less than 10 minutes left, and after an org action, which may
+    have changed the job's repositories.
 11. **Org actions** (`org_actions.rs`) are checked in code. A fork needs a public upstream with a
     licence on the allow-list. Repository names are validated. Reserved repositories and names
     under legal hold are refused. The limit is 3 actions per job (configurable).

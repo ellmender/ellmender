@@ -15,6 +15,7 @@ pub struct GcpToken {
     pub access_token: String,
     pub project_id: String,
     pub client_email: String,
+    pub expires_at: i64,
 }
 
 impl std::fmt::Debug for GcpToken {
@@ -47,6 +48,7 @@ pub async fn access_token(http: &reqwest::Client, creds: &GcpCredentials) -> Res
     #[derive(Deserialize)]
     struct TokenResponse {
         access_token: String,
+        expires_in: i64,
     }
     let resp = http
         .post(GCP_TOKEN_URI)
@@ -57,5 +59,5 @@ pub async fn access_token(http: &reqwest::Client, creds: &GcpCredentials) -> Res
         bail!("GCP token exchange failed: {} {}", resp.status(), resp.text().await.unwrap_or_default());
     }
     let token: TokenResponse = resp.json().await?;
-    Ok(GcpToken { access_token: token.access_token, project_id, client_email: email })
+    Ok(GcpToken { access_token: token.access_token, project_id, client_email: email, expires_at: now + token.expires_in })
 }

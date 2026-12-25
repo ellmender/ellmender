@@ -20,7 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::journal::Journal;
 use crate::tools::Toolbox;
-use crate::Supervisor;
+use crate::supervisor::Supervisor;
 
 /// Private directory for Codex's home and the tool socket. `/run` is a tmpfs, and the bash
 /// sandbox does not mount it.
@@ -264,7 +264,7 @@ pub async fn run(
                     // Let Codex write its last message, but do not wait for it indefinitely.
                     finish_grace = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(120));
                 } else if journal.is_large() {
-                    progress(sup, tb, journal, vec![]).await?;
+                    progress(sup, journal, vec![]).await?;
                 }
             }
         }
@@ -321,7 +321,7 @@ async fn serve_call(
     let id = format!("codex-{}", journal.len());
     journal.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}));
     if tb.has_external_effect(&name, &input) {
-        progress(sup, tb, journal, vec![]).await?;
+        progress(sup, journal, vec![]).await?;
     }
     let Some(outcome) = crate::unless_preempted(preempted, tb.call(&name, &input)).await else { return Ok(false) };
     let (mut text, is_error) = match outcome {
@@ -330,7 +330,7 @@ async fn serve_call(
     };
     if !tb.pending_org_actions.is_empty() {
         let actions = std::mem::take(&mut tb.pending_org_actions);
-        let decisions = progress(sup, tb, journal, actions).await?;
+        let decisions = progress(sup, journal, actions).await?;
         text = format!("Supervisor decisions on your organization actions:\n{decisions}");
     }
     journal.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": is_error}]}));
@@ -340,16 +340,15 @@ async fn serve_call(
     Ok(true)
 }
 
-/// Send the transcript so far (and any organization actions); apply refreshed GitHub access.
+/// Send the transcript so far (and any organization actions).
 async fn progress(
     sup: &Supervisor,
-    tb: &mut Toolbox,
     journal: &mut Journal,
     org_actions: Vec<ellmender_core::protocol::OrgAction>,
 ) -> Result<String> {
     let ack = journal.flush(sup, ReportKind::Progress, org_actions, String::new()).await?;
-    if let Some(r) = &ack.refresh {
-        tb.refresh(&sup.http, r);
+    if ack.org_action_results.iter().any(|r| r.ok) {
+        sup.invalidate_credentials().await; // the job's repositories may have changed
     }
     Ok(ack
         .org_action_results
@@ -455,39 +454,9 @@ mod tests {
 #[cfg(test)]
 mod flush_tests {
     use super::*;
-    use ellmender_core::protocol::{Report, ReportAck, SealedRequest};
-    use ellmender_core::seal::{Direction, Session, WorkerKey};
-    use tokio::io::AsyncReadExt;
-
-    /// Answers `reports` reports, noting for each whether `marker` existed when it arrived.
-    async fn stub_supervisor(listener: tokio::net::TcpListener, session: Session, marker: PathBuf, reports: usize) -> Vec<(Report, bool)> {
-        let mut seen = Vec::new();
-        for _ in 0..reports {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream = BufReader::new(stream);
-            let mut len = 0;
-            loop {
-                let mut line = String::new();
-                stream.read_line(&mut line).await.unwrap();
-                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap();
-                }
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
-            let mut body = vec![0; len];
-            stream.read_exact(&mut body).await.unwrap();
-            let req: SealedRequest = serde_json::from_slice(&body).unwrap();
-            seen.push((session.open_json(Direction::WorkerToSupervisor, "j", &req.body).unwrap(), marker.exists()));
-            let ack = ReportAck { org_action_results: vec![], remaining_llm_usd: 1.0, refresh: None };
-            let body = session.seal_json(Direction::SupervisorToWorker, "j", &ack).unwrap();
-            let body = serde_json::to_string(&SealedRequest { job_id: "j".into(), body }).unwrap();
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
-            stream.get_mut().write_all((head + &body).as_bytes()).await.unwrap();
-        }
-        seen
-    }
+    use crate::supervisor::tests::{at, credentials, serve_one};
+    use ellmender_core::protocol::{Report, ReportAck};
+    use ellmender_core::seal::Direction;
 
     async fn call(tb: &mut Toolbox, sup: &Supervisor, journal: &mut Journal, name: &str, input: Value) -> Result<bool> {
         let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
@@ -501,23 +470,25 @@ mod flush_tests {
         let work = std::env::temp_dir().join(format!("ellmender-flush-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
         let marker = work.join("marker");
-        let key = WorkerKey::generate();
-        let (theirs, epk) = Session::initiate(&key.public()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let sup = Supervisor {
-            http: http.clone(),
-            url: format!("http://{}", listener.local_addr().unwrap()),
-            job_id: "j".into(),
-            session: key.accept(&epk).unwrap(),
-        };
-        let stub = tokio::spawn(stub_supervisor(listener, theirs, marker.clone(), 1));
+        let (sup, theirs) = at(format!("http://{}", listener.local_addr().unwrap()), credentials(&[], 3600));
+        let sup = std::sync::Arc::new(sup);
+        let at_report = marker.clone();
+        let stub = tokio::spawn(async move {
+            let mut seen = None;
+            serve_one(&listener, |_, req| {
+                let report: Report = theirs.open_json(Direction::WorkerToSupervisor, "j", &req.body).unwrap();
+                seen = Some((report, at_report.exists()));
+                let ack = ReportAck { org_action_results: vec![], remaining_llm_usd: 1.0 };
+                theirs.seal_json(Direction::SupervisorToWorker, "j", &ack).unwrap()
+            })
+            .await;
+            seen.unwrap()
+        });
         let mut tb = Toolbox {
             work: work.clone(),
             org: "ellmender".into(),
-            repos: vec![],
-            gh: ellmender_core::github::Gh::new(http, "t".into()),
-            token: "t".into(),
+            sup: sup.clone(),
             sandbox: false,
             pending_org_actions: vec![],
             finished: None,
@@ -532,8 +503,7 @@ mod flush_tests {
         let touch = json!({"command": "touch marker", "network": true});
         assert!(call(&mut tb, &sup, &mut journal, "bash", touch.clone()).await.unwrap());
         assert!(marker.exists());
-        let seen = stub.await.unwrap();
-        let (report, effect_happened) = &seen[0];
+        let (report, effect_happened) = stub.await.unwrap();
         assert!(!effect_happened);
         assert_eq!(report.usage.output_tokens, 5);
         assert_eq!(report.transcript.len(), 3, "write_file, its result, and the bash call");

@@ -51,6 +51,7 @@ impl Google {
         ellmender_core::policy::validate_gcp_project(project)?;
         let client_email = format!("ellmender-worker-launcher@{project}.iam.gserviceaccount.com");
         let url = format!("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{client_email}:generateAccessToken");
+        let expires_at = ellmender_core::now_unix() + 3600;
         let v: Value = self.http.post(url)
             .bearer_auth(self.token().await?)
             .json(&json!({"scope": ["https://www.googleapis.com/auth/compute"], "lifetime": "3600s"}))
@@ -58,7 +59,7 @@ impl Google {
             .error_for_status().context("sponsor service account impersonation")?
             .json().await?;
         let access_token = v["accessToken"].as_str().context("missing sponsor access token")?.to_owned();
-        Ok(ellmender_core::gcp::GcpToken { access_token, client_email, project_id: project.to_owned() })
+        Ok(ellmender_core::gcp::GcpToken { access_token, client_email, project_id: project.to_owned(), expires_at })
     }
 
     /// Create a Cloud Tasks HTTP task that POSTs `body` to `url`, authenticated with an OIDC

@@ -11,7 +11,7 @@ use ellmender_core::compute::instance_name;
 use ellmender_core::github::App;
 use ellmender_core::llm::{LlmAccess, LlmCredentials};
 use ellmender_core::policy::{ComputeChoice, LlmChoice};
-use ellmender_core::protocol::{Evidence, Hello, HelloResponse, JobSpec, RefreshResponse, Report, ReportAck, ReportKind, SealedRequest};
+use ellmender_core::protocol::{Evidence, Hello, Credentials, HelloResponse, JobSpec, Report, ReportAck, ReportKind, SealedRequest};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt};
 
@@ -72,11 +72,14 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
     tracing::info!(job = %job.id, platform = %attested.platform, measurement = %attested.measurement, "worker attested");
 
     let gh = state.gh().await?;
-    let repos = worker_repos(state, &gh, &job).await?;
-    let github_token = state.app.token(Some(&repos), Some(App::worker_permissions())).await?;
-    let llm = llm_credentials(state, &job).await?;
+    let credentials = credentials_for(state, &gh, &job).await?;
+    let llm = match &credentials.llm {
+        Some(llm) => llm.clone(),
+        None => llm_credentials(state, &job).await?.0,
+    };
 
     let (session, supervisor_epk) = Session::initiate(&worker_pk)?;
+    let repos = credentials.github_repos.clone();
     let spec = JobSpec {
         job_id: job.id.clone(),
         org: state.cfg.org.clone(),
@@ -87,8 +90,7 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         audit_url: job.audit_url.clone(),
         system_prompt_sha256: prompt::constitution_sha256(),
         llm,
-        github_token,
-        github_repos: repos.clone(),
+        credentials,
         max_llm_usd: (job.max_llm_usd - job.usage_base.usd(job.model())).max(0.0),
         deadline: job.deadline - 120,
         attempt: job.attempts,
@@ -126,18 +128,63 @@ async fn worker_repos(state: &AppState, gh: &ellmender_core::github::Gh, _job: &
     Ok(repos)
 }
 
-async fn llm_credentials(state: &AppState, job: &Job) -> Result<LlmAccess> {
+/// Fresh short-lived credentials for a job's worker.
+async fn credentials_for(state: &AppState, gh: &ellmender_core::github::Gh, job: &Job) -> Result<Credentials> {
+    let github_repos = worker_repos(state, gh, job).await?;
+    let (github_token, github_expiry) = state.app.token(Some(&github_repos), Some(App::worker_permissions())).await?;
+    let (llm, expires_at) = match llm_credentials(state, job).await? {
+        (llm, Some(expiry)) => (Some(llm), expiry.min(github_expiry)),
+        (_, None) => (None, github_expiry),
+    };
+    Ok(Credentials { github_token, github_repos, llm, expires_at })
+}
+
+pub async fn credentials(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {
+    credentials_inner(&state, req).await.map(Json).map_err(reject)
+}
+
+async fn credentials_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
+    let (job, session) = attested_job(state, &req.job_id).await?;
+    let () = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body)?;
+    let gh = state.gh().await?;
+    let credentials = credentials_for(state, &gh, &job).await?;
+    // Organization actions check repositories against the same list.
+    jobs::update(state, &job.id, |j| {
+        let changed = j.github_repos != credentials.github_repos;
+        j.github_repos = credentials.github_repos.clone();
+        changed
+    })
+    .await?;
+    let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &credentials)?;
+    Ok(SealedRequest { job_id: job.id, body })
+}
+
+/// The running job behind a sealed request, and its channel.
+async fn attested_job(state: &AppState, id: &str) -> Result<(Job, Session)> {
+    let (job, _) = jobs::load(state, id).await?.context("unknown job")?;
+    ensure!(job.finishing.is_none(), "job already finished");
+    let session = job.session.clone().context("worker has not attested")?;
+    Ok((job, session))
+}
+
+/// The job's LLM access, and when it expires if that can happen during a job.
+async fn llm_credentials(state: &AppState, job: &Job) -> Result<(LlmAccess, Option<i64>)> {
     let s = &job.secret;
+    let mut expires_at = None;
     let creds = match s.llm {
         LlmChoice::Anthropic => LlmCredentials::Anthropic { api_key: s.anthropic_api_key.clone().context("key")? },
         LlmChoice::Openai => LlmCredentials::Openai { api_key: s.openai_api_key.clone().context("key")? },
         LlmChoice::Bedrock => LlmCredentials::Bedrock { aws: s.aws.clone().context("aws")? },
-        LlmChoice::Vertex => LlmCredentials::vertex_from(&jobs::gcp_token(state, job).await?.context("gcp token")?),
+        LlmChoice::Vertex => {
+            let token = jobs::gcp_token(state, job).await?.context("gcp token")?;
+            expires_at = Some(token.expires_at);
+            LlmCredentials::vertex_from(&token)
+        }
         LlmChoice::Chatgpt => LlmCredentials::Chatgpt {
             codex_auth: ellmender_core::chatgpt::for_worker(s.codex_auth.as_ref().context("codex_auth")?, time::OffsetDateTime::now_utc())?,
         },
     };
-    Ok(LlmAccess { model: job.model().id.to_string(), creds })
+    Ok((LlmAccess { model: job.model().id.to_string(), creds }, expires_at))
 }
 
 pub async fn report(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {
@@ -145,9 +192,7 @@ pub async fn report(State(state): State<Arc<AppState>>, Json(req): Json<SealedRe
 }
 
 async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
-    let (job, _) = jobs::load(state, &req.job_id).await?.context("unknown job")?;
-    ensure!(job.finishing.is_none(), "job already finished");
-    let session = job.session.clone().context("worker has not attested")?;
+    let (job, session) = attested_job(state, &req.job_id).await?;
     let report: Report = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body)?;
     let gh = state.gh().await?;
 
@@ -195,25 +240,9 @@ async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seale
         });
     }
 
-    // Rotate credentials: the repo set may have grown (fork / new repo), Vertex tokens expire.
-    let refresh = if results.iter().any(|r| r.ok) || matches!(job.secret.llm, LlmChoice::Vertex) {
-        let repos = worker_repos(state, &gh, &job).await?;
-        let token = state.app.token(Some(&repos), Some(App::worker_permissions())).await?;
-        jobs::update(state, &job.id, |j| {
-            j.github_repos = repos.clone();
-            true
-        })
-        .await?;
-        let llm = llm_credentials(state, &job).await?;
-        Some(RefreshResponse { llm: Some(llm), github_token: Some(token), github_repos: Some(repos) })
-    } else {
-        None
-    };
-
     let ack = ReportAck {
         org_action_results: results,
         remaining_llm_usd: (job.max_llm_usd - job.total_usage().usd(job.model())).max(0.0),
-        refresh,
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &ack)?;
 

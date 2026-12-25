@@ -62,7 +62,8 @@ impl App {
 
     /// An installation token. `repositories` restricts it to the named repositories of the org;
     /// `permissions` restricts it to the given permissions. Both are enforced by GitHub.
-    pub async fn token(&self, repositories: Option<&[String]>, permissions: Option<Value>) -> Result<String> {
+    /// Returns the token and its expiry (UNIX time).
+    pub async fn token(&self, repositories: Option<&[String]>, permissions: Option<Value>) -> Result<(String, i64)> {
         let id = self.installation_id().await?;
         let mut body = json!({});
         if let Some(repos) = repositories {
@@ -83,7 +84,10 @@ impl App {
             .error_for_status()?
             .json()
             .await?;
-        v["token"].as_str().map(str::to_string).context("token")
+        let token = v["token"].as_str().map(str::to_string).context("token")?;
+        let expires_at = v["expires_at"].as_str().context("token expiry")?;
+        let expires_at = time::OffsetDateTime::parse(expires_at, &time::format_description::well_known::Rfc3339)?;
+        Ok((token, expires_at.unix_timestamp()))
     }
 
     /// Call an endpoint authenticated as the App itself (e.g. `/app/hook/deliveries`). Returns
@@ -108,7 +112,7 @@ impl App {
     }
 
     pub async fn client(&self) -> Result<Gh> {
-        Ok(Gh { http: self.http.clone(), token: self.token(None, None).await? })
+        Ok(Gh { http: self.http.clone(), token: self.token(None, None).await?.0 })
     }
 
     /// The permission set handed to workers: repository-level only, never administration.
