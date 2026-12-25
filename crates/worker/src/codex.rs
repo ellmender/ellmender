@@ -303,7 +303,6 @@ impl Codex<'_> {
                         if !seen.usage {
                             journal.usage.add(&unreported_usage(&home));
                         }
-                        tb.finished = None;
                         return Ok(End::Redacted);
                     }
                     if tb.finished.is_some() && finish_grace.is_none() {
@@ -432,6 +431,7 @@ async fn serve_call(
     let id = format!("codex-{}", journal.len());
     journal.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}));
     let outcome = if name == REDACT {
+        tb.finished = None; // the summary may contain it too
         match journal.redact(&input) {
             Ok(()) => return Ok(Served::Redacted),
             Err(e) => Err(e),
@@ -439,8 +439,7 @@ async fn serve_call(
     } else if let Err(e) = journal.check_not_held() {
         Err(e)
     } else {
-        // A large transcript is only published now, because Codex had to see the last result first.
-        if tb.has_external_effect(&name, &input) || journal.is_large() {
+        if tb.has_external_effect(&name, &input) {
             journal.flush(sup).await?;
         }
         tb.call(&name, &input).await
@@ -455,6 +454,9 @@ async fn serve_call(
         text = format!("Supervisor decisions on your organization actions:\n{decisions}");
     }
     journal.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": is_error}]}));
+    if name == "finish" && !is_error {
+        journal.acknowledge(journal.len());
+    }
     let mut reply = serde_json::to_vec(&json!({"text": text, "is_error": is_error}))?;
     reply.push(b'\n');
     write.write_all(&reply).await?;

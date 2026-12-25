@@ -127,8 +127,11 @@
     * **The transcript** (`worker/src/journal.rs`) stays in the VM until something outside the
       job's VMs is about to change. Before a push, a GitHub write or a `bash` call with network
       access, and before every org action, the proxy commits the unpublished part and the usage so
-      far to the `transcripts` repository, as one file and one commit. If that fails, the action
-      does not happen. The rest follows when the job ends, or earlier if it gets large. It goes
+      far to the `transcripts` repository, as one file and one commit (more if it is large). If that
+      fails, the action does not happen. Such an action is also the model's implicit confirmation
+      that what came before contains nothing private, and so is `finish`, which publishes the rest.
+      Nothing is published without that: if a job ends otherwise (deadline, budget, an error), a
+      note gives only the number of entries since the last confirmation. The transcript goes
       to GitHub directly, not through the supervisor. A proxy that crashes loses the transcript and
       usage since its last flush, but nothing it did outside the VMs. The attested worker
       enforces this order, not the supervisor. `viewer/` shows a job's record, transcript and
@@ -143,8 +146,7 @@
       Nothing removed can have changed anything outside the job's VMs, because the transcript is
       published before every such change. For the same reason, what was published before stays;
       then the result says so. If the call fails (say, because no message has the quoted text), no
-      other tool runs until a redaction succeeds, and if the job ends first, everything
-      unpublished is removed. Where one turn has several calls, the results that the model has
+      other tool runs until a redaction succeeds. Where one turn has several calls, the results that the model has
       not seen yet are not published with it. Codex cannot forget a part of its conversation, so
       it is killed and a new one continues from a condensed record of what is left.
     * **Reports** carry org actions with the usage so far, and the final result. The supervisor

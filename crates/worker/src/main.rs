@@ -148,8 +148,7 @@ async fn main() -> Result<()> {
     let outcome = run(&cli, &http, &sup, spec, &mut journal).await;
     if let Err(e) = &outcome {
         tracing::error!("job failed: {e:#}");
-        journal.push(json!({"role": "system", "content": format!("worker error: {e:#}")}));
-        if let Err(e) = journal.flush(&sup).await {
+        if let Err(e) = journal.close(&sup, Some(&format!("{e:#}"))).await {
             tracing::error!("{e:#}");
         }
         let _ = report(&sup, ReportKind::Final, &journal, vec![], format!("The worker failed: {e:#}")).await;
@@ -257,10 +256,8 @@ async fn run(
             }
         } else if let Err(e) = journal.check_not_held() {
             refused = Some(format!("error: {e:#}"));
-        } else if journal.is_large() {
-            // Only now, because the model had to see the latest results before they are published.
-            journal.flush(sup).await?;
         }
+        let only_call = uses.len() == 1;
 
         let mut results: Vec<Value> = Vec::new();
         for (id, name, input) in uses {
@@ -303,6 +300,8 @@ async fn run(
         }
         messages.push(Message { role: "user".into(), content: Value::Array(results) });
         if tb.finished.is_some() {
+            // The model has not seen the results of other calls in this turn.
+            journal.acknowledge(if only_call { journal.len() } else { decision + 1 });
             break;
         }
     }
@@ -317,7 +316,8 @@ fn say(messages: &mut Vec<Message>, journal: &mut Journal, role: &str, content: 
     index
 }
 
-/// Report the rest of the transcript. Without a `finish` call, tell the thread why the work stopped.
+/// Publish the rest of the transcript, as far as the model acknowledged it, and report. Without a
+/// `finish` call, tell the thread why the work stopped.
 async fn wrap_up(
     sup: &Supervisor,
     spec: &JobSpec,
@@ -331,7 +331,7 @@ async fn wrap_up(
             let reason = if stop_reason.is_empty() { "turn limit reached".to_string() } else { stop_reason };
             let text = format!("I had to stop working on this proposal: {reason}. Work done so far is recorded in the audit log ({}).", spec.audit_url);
             // The comment is an external effect too, and the final report ends the job.
-            match journal.flush(sup).await {
+            match journal.close(sup, None).await {
                 Ok(_) => {
                     if let Ok(gh) = sup.gh().await {
                         if let Ok(thread) = gh.thread(&spec.repo, &spec.thread).await {
@@ -344,7 +344,7 @@ async fn wrap_up(
             text
         }
     };
-    journal.flush(sup).await?;
+    journal.close(sup, None).await?;
     report(sup, ReportKind::Final, journal, vec![], summary).await.context("final report")?;
     Ok(())
 }

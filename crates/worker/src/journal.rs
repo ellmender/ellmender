@@ -1,16 +1,20 @@
 //! The part of the transcript that exists only in this VM, and when it has to leave.
 //!
 //! Invariant: nothing outside the job's VMs changes before the transcript that led to the change
-//! is published. Entries collect here and are flushed (one file, one commit in the transcripts
-//! repository) right before a tool call with an external effect, before organization actions, and
-//! when the job ends. A crash loses only steps that had no external effect, together with their
-//! usage.
+//! is published. Entries collect here and are flushed (to files in the transcripts repository, one
+//! commit each) right before a tool call with an external effect and before organization actions.
+//! A crash loses only steps that had no external effect, together with their usage.
+//!
+//! Second invariant: nothing is published that the model has not acknowledged to contain nothing
+//! private. It does so implicitly with such a call, which publishes what came before, and with
+//! `finish`. If a job ends in any other way (deadline, budget, an error), the entries since the last
+//! acknowledgement are not published, only their number.
 //!
 //! Until an entry is published, the model can take it back (`redact`): a tool may have returned
 //! private information. That also removes it from the model's own conversation, so the transcript
 //! remains a complete account of what the model acts on. By the invariant, a removed entry cannot
 //! have led to a change outside the job's VMs. If the model asked for a removal that failed, no
-//! other tool runs until one succeeds; should the job end first, everything unpublished is removed.
+//! other tool runs until one succeeds, so nothing can be acknowledged either.
 
 use anyhow::{ensure, Context, Result};
 use ellmender_core::llm::{Message, Usage};
@@ -20,8 +24,8 @@ use serde_json::{json, Value};
 
 use crate::supervisor::Supervisor;
 
-/// Flush at this size even without an external effect, to keep files and commits manageable.
-const MAX_UNSENT_BYTES: usize = 2_500_000;
+/// A flush with more than this is split into several files, to keep them manageable.
+const MAX_PART_BYTES: usize = 2_500_000;
 
 /// The tool with which the model removes entries (defined in `tools.rs`).
 pub const REDACT: &str = "redact_info";
@@ -40,7 +44,8 @@ pub struct Journal {
     parts: u32,
     entries: Vec<Value>,
     sent: usize,
-    unsent_bytes: usize,
+    /// End of what the model acknowledged with `finish`. (What it acknowledged otherwise is sent.)
+    acknowledged: usize,
     /// A redaction was refused, so the unpublished entries contain something private.
     held: bool,
     pub usage: Usage,
@@ -60,7 +65,7 @@ impl Journal {
             parts: 0,
             entries: vec![],
             sent: 0,
-            unsent_bytes: 0,
+            acknowledged: 0,
             held: false,
             usage: Usage::default(),
         }
@@ -68,7 +73,6 @@ impl Journal {
 
     /// Add an entry and return its index.
     pub fn push(&mut self, entry: Value) -> usize {
-        self.unsent_bytes += entry.to_string().len();
         self.entries.push(entry);
         self.entries.len() - 1
     }
@@ -85,10 +89,6 @@ impl Journal {
     #[cfg(test)]
     pub fn is_sent(&self, index: usize) -> bool {
         index < self.sent
-    }
-
-    pub fn is_large(&self) -> bool {
-        self.unsent_bytes > MAX_UNSENT_BYTES
     }
 
     /// The entries that are part of the conversation with the model.
@@ -118,6 +118,7 @@ impl Journal {
     /// place. What is published stays. On an error nothing was removed; if there is something to
     /// remove, the journal is then held (`check_not_held`).
     pub fn redact(&mut self, input: &Value) -> Result<()> {
+        self.acknowledged = 0; // asking to remove something revokes it
         let asking = self.turns_asking_for_redaction();
         self.held = (self.sent..self.entries.len()).any(|i| !asking[i]);
         self.try_redact(input, &asking)?;
@@ -168,35 +169,51 @@ impl Journal {
 
         // For readers only; the model does not see it.
         let note = format!("The AI removed private information here with {REDACT}: {count} transcript entries{tools}. Their content was not published.");
-        self.complete_calls();
+        self.complete_calls("The call ran, but its result was removed with redact_info.");
         self.entries.push(json!({"role": "system", "content": note}));
         let id = format!("warning-{}", self.entries.len());
         let warning = if clamped { format!("{warning}\n\n{ALREADY_PUBLIC}") } else { warning.into() };
         self.entries.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": WARNING, "input": {}}]}));
         self.entries.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": warning, "is_error": false}]}));
-        self.count_unsent();
         Ok(())
     }
 
-    /// The job ends while the journal is held: remove everything unpublished, except why it ended.
-    fn remove_unsent(&mut self) {
-        let removed = self.entries.split_off(self.sent);
-        self.complete_calls();
+    /// The model called `finish`, which confirms that the entries before `end` contain nothing private.
+    pub fn acknowledge(&mut self, end: usize) {
+        self.acknowledged = end;
+    }
+
+    /// The job ends: publish what the model acknowledged, and only the number of the entries after
+    /// that. `error` says why the worker failed, if it did.
+    pub async fn close(&mut self, sup: &Supervisor, error: Option<&str>) -> Result<()> {
+        self.withhold();
+        if let Some(e) = error {
+            self.entries.push(json!({"role": "system", "content": format!("worker error: {e}")}));
+        }
+        // What is left is safe, also if publishing fails and is tried again.
+        self.acknowledged = self.entries.len();
+        self.flush(sup).await
+    }
+
+    /// Remove the entries that the model has not acknowledged.
+    fn withhold(&mut self) {
+        self.held = false;
+        let removed = self.entries.split_off(self.acknowledged.max(self.sent).min(self.entries.len()));
+        if removed.is_empty() {
+            return;
+        }
+        self.complete_calls("The call ran, but its result was not published.");
         let note = format!(
-            "The AI tried to remove private information with {REDACT}, but the job ended before that succeeded. All {} transcript entries that \
-             were not published yet were removed.",
+            "The last {} transcript entries of this job were not published, because the AI did not confirm that they contain nothing private. \
+             It confirms that by calling finish or by an action outside the job's VMs. They led to no such action.",
             removed.len()
         );
         self.entries.push(json!({"role": "system", "content": note}));
-        self.entries.extend(removed.into_iter().last().filter(|e| e["role"] == "system"));
-        self.count_unsent();
-        self.held = false;
     }
 
     /// Every call that is kept needs a result.
-    fn complete_calls(&mut self) {
+    fn complete_calls(&mut self, text: &str) {
         for id in self.calls_without_result() {
-            let text = "The call ran, but its result was removed with redact_info.";
             self.entries.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": false}]}));
         }
     }
@@ -223,34 +240,37 @@ impl Journal {
         calls.filter(|b| !answered(&b["id"])).filter_map(|b| b["id"].as_str().map(str::to_owned)).collect()
     }
 
-    fn count_unsent(&mut self) {
-        self.unsent_bytes = self.entries[self.sent..].iter().map(|e| e.to_string().len()).sum();
-    }
-
-    /// Publish everything not yet published. When this returns `Ok`, it is on GitHub. On an error
-    /// the entries stay unsent, and the next flush writes the same file.
+    /// Publish everything not yet published. Only for a call that acknowledges it, see above. When
+    /// this returns `Ok`, it is on GitHub. On an error the entries that are not published stay
+    /// unsent, and the next flush writes the same file.
     pub async fn flush(&mut self, sup: &Supervisor) -> Result<()> {
-        if self.held {
-            self.remove_unsent(); // no tool runs while it is held, so the job is ending
-        }
         self.flush_before(sup, self.entries.len()).await
     }
 
     /// Like `flush`, but only up to (excluding) the entry with this index.
     pub async fn flush_before(&mut self, sup: &Supervisor, end: usize) -> Result<()> {
         self.check_not_held()?;
-        if self.sent >= end {
-            return Ok(());
+        while self.sent < end {
+            let part = self.sent + part_len(&self.entries[self.sent..end], MAX_PART_BYTES);
+            let path = transcript::path(&self.dir, self.attempt, self.parts + 1);
+            let content = transcript::render(&self.usage, &self.entries[self.sent..part]);
+            let gh = sup.transcripts().await?;
+            gh.create_file(&self.repo, &path, &content, &format!("job {}: transcript", self.job_id)).await.context("publishing the transcript")?;
+            self.parts += 1;
+            self.sent = part;
         }
-        let path = transcript::path(&self.dir, self.attempt, self.parts + 1);
-        let content = transcript::render(&self.usage, &self.entries[self.sent..end]);
-        let gh = sup.transcripts().await?;
-        gh.create_file(&self.repo, &path, &content, &format!("job {}: transcript", self.job_id)).await.context("publishing the transcript")?;
-        self.parts += 1;
-        self.sent = end;
-        self.count_unsent();
         Ok(())
     }
+}
+
+/// How many of these entries go into one file: at least one, and otherwise at most `max` bytes.
+fn part_len(entries: &[Value], max: usize) -> usize {
+    let mut size = 0;
+    let fitting = entries.iter().take_while(|e| {
+        size += e.to_string().len();
+        size <= max
+    });
+    fitting.count().max(1)
 }
 
 fn blocks_of(entry: &Value) -> &[Value] {
@@ -340,7 +360,6 @@ mod tests {
         assert_eq!(messages[3].content[0]["input"], json!({}));
         assert_eq!(messages[4].content[0]["content"], "Do not read b.");
         assert_valid(&j);
-        assert_eq!(j.unsent_bytes, j.entries.iter().map(|e| e.to_string().len()).sum::<usize>());
 
         // The conversation goes on, and can be redacted again.
         j.push(call("3", "read_file", json!({"path": "c"})));
@@ -401,15 +420,27 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_ends_after_a_failed_redaction_publishes_nothing_private() {
+    fn only_acknowledged_entries_are_published_at_the_end() {
+        // Nothing acknowledged, a call acknowledged by its effect, and a finish.
+        for (sent, acknowledged, kept) in [(0, 0, 0), (4, 0, 4), (0, 3, 3), (4, 5, 5)] {
+            let mut j = journal(start());
+            j.sent = sent;
+            j.acknowledge(acknowledged);
+            j.withhold();
+            assert_eq!(j.entries[..kept], start()[..kept]);
+            assert_eq!(text(&j).contains("hunter2"), kept == 5);
+            assert_eq!(text(&j).contains("were not published"), kept < 5);
+            assert_valid(&j);
+        }
+    }
+
+    #[test]
+    fn a_failed_redaction_revokes_the_acknowledgement() {
         let mut j = journal(start());
-        j.sent = 4;
+        j.acknowledge(5);
         assert!(redact(&mut j, "wrong quote").is_err());
-        j.push(json!({"role": "system", "content": "worker error: x"}));
-        j.remove_unsent();
+        j.withhold();
         assert!(!text(&j).contains("hunter2"));
-        assert_eq!(j.entries.last().unwrap()["content"], "worker error: x");
-        assert_valid(&j);
         assert!(j.check_not_held().is_ok());
 
         // With nothing left to remove, a refusal must not block the job.
@@ -417,6 +448,39 @@ mod tests {
         j.sent = 5;
         assert!(redact(&mut j, "wrong quote").is_err());
         assert!(j.check_not_held().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_failed_job_publishes_the_error_but_not_the_tail() {
+        use crate::supervisor::tests::{at, credentials, offline, serve_json};
+        use base64::Engine;
+        let mut j = journal(start());
+        j.usage.output_tokens = 7;
+        assert!(j.close(&offline(&[]), None).await.is_err(), "GitHub is unreachable; the worker reports that as an error");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (sup, _) = at(format!("http://{}", listener.local_addr().unwrap()), credentials(&[], 3600));
+        let stub = tokio::spawn(async move {
+            let mut content = Vec::new();
+            serve_json(&listener, |_, body| {
+                content = base64::engine::general_purpose::STANDARD.decode(body["content"].as_str().unwrap()).unwrap();
+                json!({})
+            })
+            .await;
+            String::from_utf8(content).unwrap()
+        });
+        j.close(&sup, Some("deadline")).await.unwrap();
+        let published = stub.await.unwrap();
+        assert!(!published.contains("hunter2") && !published.contains("content of a"), "{published}");
+        assert!(published.contains("The last 5 transcript entries") && published.contains("worker error: deadline"), "{published}");
+        assert!(published.contains("\"output_tokens\":7"), "the usage is still counted");
+    }
+
+    #[test]
+    fn large_flushes_are_split() {
+        let entries = vec![json!("aaaa"), json!("bbbb"), json!("c")]; // 6, 6 and 3 bytes
+        assert_eq!(part_len(&entries, 12), 2);
+        assert_eq!(part_len(&entries, 100), 3);
+        assert_eq!(part_len(&entries, 1), 1);
     }
 
     #[test]
