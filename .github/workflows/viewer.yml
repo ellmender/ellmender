@@ -3,7 +3,7 @@ name: viewer
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [master]
     paths: ["viewer/**", ".github/workflows/viewer.yml"]
 permissions:
   contents: read
