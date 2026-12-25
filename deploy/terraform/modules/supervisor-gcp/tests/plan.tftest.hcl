@@ -64,6 +64,22 @@ run "npm_token" {
   }
 }
 
+run "npm_token_without_a_version" {
+  command = apply
+  variables {
+    npm_token_secret = "ellmender-npm-token"
+    npm_token_ready  = false
+  }
+  assert {
+    condition     = google_secret_manager_secret.secrets["npm_token"].secret_id == "ellmender-npm-token"
+    error_message = "the secret exists, so that a version can be added"
+  }
+  assert {
+    condition     = !strcontains(google_secret_manager_secret_version.config.secret_data, "npm_token_file") && !contains([for v in google_cloud_run_v2_service.tasks.template[0].volumes : v.name], "npm_token")
+    error_message = "the services do not refer to a secret without a version"
+  }
+}
+
 run "config_with_public_url_is_rejected" {
   command = plan
   variables {

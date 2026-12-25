@@ -125,7 +125,7 @@ resource "github_repository" "source" {
   has_wiki           = false
   archive_on_destroy = true
 
-  # Pages (the job viewer) is switched on by hand: the App has no permission for it.
+  # Pages (the job viewer) is switched on by hand (docs/OPERATOR_GUIDE.md, 2).
   lifecycle {
     ignore_changes = [pages]
   }

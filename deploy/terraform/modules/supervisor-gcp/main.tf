@@ -46,6 +46,8 @@ locals {
     npm_token = { secret = var.npm_token_secret, dir = "/secrets/npm", file = "token" }
   }
   secret_files = merge(local.base_secret_files, local.pypi_files, local.npm_files)
+  # Cloud Run cannot mount a secret that has no version yet.
+  mounted_files = merge(local.base_secret_files, local.pypi_files, var.npm_token_ready ? local.npm_files : {})
 
   config = join("\n", [
     "public_url = \"${local.public_url}\"",
@@ -53,7 +55,7 @@ locals {
     "github_webhook_secret_file = \"${local.secret_files.webhook_secret.dir}/${local.secret_files.webhook_secret.file}\"",
     "envelope_key_file = \"${local.secret_files.envelope_key.dir}/${local.secret_files.envelope_key.file}\"",
     var.pypi_token_secret == null ? "" : "pypi_token_file = \"${local.pypi_files.pypi_token.dir}/${local.pypi_files.pypi_token.file}\"",
-    var.npm_token_secret == null ? "" : "npm_token_file = \"${local.npm_files.npm_token.dir}/${local.npm_files.npm_token.file}\"",
+    !contains(keys(local.mounted_files), "npm_token") ? "" : "npm_token_file = \"${local.npm_files.npm_token.dir}/${local.npm_files.npm_token.file}\"",
     var.config,
   ])
 }
@@ -290,7 +292,7 @@ resource "google_cloud_run_v2_service" "http" {
         startup_cpu_boost = false
       }
       dynamic "volume_mounts" {
-        for_each = merge(local.secret_files, { config = { dir = "/etc/ellmender" } })
+        for_each = merge(local.mounted_files, { config = { dir = "/etc/ellmender" } })
         content {
           name       = volume_mounts.key
           mount_path = volume_mounts.value.dir
@@ -298,7 +300,7 @@ resource "google_cloud_run_v2_service" "http" {
       }
     }
     dynamic "volumes" {
-      for_each = local.secret_files
+      for_each = local.mounted_files
       content {
         name = volumes.key
         secret {
@@ -355,7 +357,7 @@ resource "google_cloud_run_v2_service" "tasks" {
         startup_cpu_boost = false
       }
       dynamic "volume_mounts" {
-        for_each = merge(local.secret_files, { config = { dir = "/etc/ellmender" } })
+        for_each = merge(local.mounted_files, { config = { dir = "/etc/ellmender" } })
         content {
           name       = volume_mounts.key
           mount_path = volume_mounts.value.dir
@@ -363,7 +365,7 @@ resource "google_cloud_run_v2_service" "tasks" {
       }
     }
     dynamic "volumes" {
-      for_each = local.secret_files
+      for_each = local.mounted_files
       content {
         name = volumes.key
         secret {

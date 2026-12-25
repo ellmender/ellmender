@@ -51,6 +51,12 @@ variable "npm_token_secret" {
   default     = null
 }
 
+variable "npm_token_ready" {
+  description = "False while npm_token_secret has no version: the secret is then created but not mounted."
+  type        = bool
+  default     = true
+}
+
 variable "secrets_revision" {
   description = "Bump after adding new secret versions so running services pick them up."
   type        = string
