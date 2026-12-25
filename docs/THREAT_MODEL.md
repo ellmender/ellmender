@@ -45,9 +45,9 @@
   provider (or a malicious insider there) could read worker memory: no memory encryption against
   the hypervisor is used, by design. Funders and the operator already trust the provider.
 * Private information that a job reads is kept out of the public transcript only if the model notices
-  it and calls `redact_info` before its next action outside the VMs. What it read last is published
-  unchecked if the job ends there (deadline, budget, an error), and so is what a script of Codex's
-  code mode reads and acts on without showing it to the model. The LLM provider has seen it in any case.
+  it and calls `redact_info` before its next action outside the VMs or `finish`. A script of Codex's code
+  mode can read something and act or finish without showing it to the model first. The LLM provider has
+  seen it in any case.
 * Publishing account ids is a deliberate trade-off that funders consent to.
 * A beneficiary's request runs on the funder's money without the funder seeing it first. Funders
   should give grants only to people they trust and keep budgets small.

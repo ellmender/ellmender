@@ -131,7 +131,7 @@ pub fn definitions() -> Value {
                 credentials, personal data or other private information. Everything after the message you name is removed, including this call. \
                 In its place your earlier self finds only a call receive_warning_from_future_self that returns your message, and continues from there. \
                 Only what is not published yet can be removed. The transcript is published right before every git_push, github call other than GET, bash call \
-                with network=true and org_action, when it gets large, and when the job ends. So look at what a tool returned before you do any of \
+                with network=true and org_action, and when you call finish: with any of these you confirm that the conversation so far contains nothing private. So look at what a tool returned before you do any of \
                 these (also within one script), and call this first, on its own. It changes only the conversation: files in the workspace \
                 stay, and so does everything on GitHub.",
             "input_schema": {"type": "object", "additionalProperties": false,
