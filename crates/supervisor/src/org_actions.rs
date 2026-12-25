@@ -11,6 +11,7 @@ use std::sync::Arc;
 use ellmender_core::github::Thread;
 
 use crate::audit::Takedowns;
+use crate::dists;
 use crate::state::{AppState, Job};
 
 fn valid_repo_name(name: &str) -> bool {
@@ -86,10 +87,8 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
             let pypi = cfg.pypi.as_ref().context("this ellmender does not publish to PyPI")?;
             let name = job_repo(state, job, repo)?;
             let full = format!("{}/{name}", cfg.org);
-            ensure!(!git_ref.is_empty() && !git_ref.contains(['?', '#', ' ']) && !git_ref.contains(".."), "invalid ref");
-            let commit = gh.get(&format!("/repos/{full}/commits/{git_ref}")).await.context("ref not found")?;
-            let sha = commit["sha"].as_str().filter(|s| valid_sha(s)).context("commit sha")?.to_string();
-            crate::pypi::dispatch_build(gh, &cfg.org, pypi, &name, &sha).await?;
+            let sha = resolve_ref(gh, &full, git_ref).await?;
+            dists::PYTHON.dispatch(gh, &cfg.org, &pypi.dists_repo, &name, &sha).await?;
             format!(
                 "started building the Python distributions of {full}@{sha} in {org}/{dists}: follow the run titled \"{title}\" at \
                  https://github.com/{org}/{dists}/actions/workflows/dists.yml (GET /repos/{org}/{dists}/actions/runs). \
@@ -97,7 +96,7 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
                  Rationale: {rationale}",
                 org = cfg.org,
                 dists = pypi.dists_repo,
-                title = crate::pypi::run_title(&name, &sha),
+                title = dists::PYTHON.run_title(&name, &sha),
                 project = pypi.project_for_repo(&name),
             )
         }
@@ -106,11 +105,8 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
             ensure!(state.pypi_token.is_some(), "the PyPI token is not configured");
             let name = job_repo(state, job, repo)?;
             ensure!(valid_sha(sha), "sha must be a full commit id (40 lower-case hex digits)");
-            let run = crate::pypi::find_run(gh, &cfg.org, pypi, &name, sha).await?;
+            let run = dists::PYTHON.find_run(gh, &cfg.org, &pypi.dists_repo, &name, sha).await?;
             let run_id = run["id"].as_u64().context("run id")?;
-            let mut thread = job.thread.clone();
-            thread.comments.clear();
-            thread.body.clear();
             crate::tasks::dispatch(
                 state,
                 crate::tasks::Task::PublishPypi {
@@ -118,7 +114,7 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
                     repo: name.clone(),
                     sha: sha.clone(),
                     run_id,
-                    thread,
+                    thread: thread_ref(job),
                     audit_dir: job.audit_dir.clone(),
                 },
             )
@@ -133,9 +129,69 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
                 pypi.index.project_url(&project),
             )
         }
+        OrgAction::BuildNpmPackage { repo, git_ref, rationale } => {
+            let npm = cfg.npm.as_ref().context("this ellmender does not publish to npm")?;
+            let name = job_repo(state, job, repo)?;
+            let full = format!("{}/{name}", cfg.org);
+            let sha = resolve_ref(gh, &full, git_ref).await?;
+            dists::NPM.dispatch(gh, &cfg.org, &npm.dists_repo, &name, &sha).await?;
+            format!(
+                "started building the npm package of {full}@{sha} in {org}/{dists}: follow the run titled \"{title}\" at \
+                 https://github.com/{org}/{dists}/actions/workflows/{workflow} (GET /repos/{org}/{dists}/actions/runs). \
+                 When it has succeeded, request publish_npm with repo {name} and sha {sha}; it is published as {package}. \
+                 Rationale: {rationale}",
+                org = cfg.org,
+                dists = npm.dists_repo,
+                title = dists::NPM.run_title(&name, &sha),
+                workflow = dists::NPM.file,
+                package = npm.package_for_repo(&name),
+            )
+        }
+        OrgAction::PublishNpm { repo, sha, rationale } => {
+            let npm = cfg.npm.as_ref().context("this ellmender does not publish to npm")?;
+            ensure!(state.npm_token.is_some(), "the npm token is not configured");
+            let name = job_repo(state, job, repo)?;
+            ensure!(valid_sha(sha), "sha must be a full commit id (40 lower-case hex digits)");
+            let run = dists::NPM.find_run(gh, &cfg.org, &npm.dists_repo, &name, sha).await?;
+            crate::tasks::dispatch(
+                state,
+                crate::tasks::Task::PublishNpm {
+                    job_id: job.id.clone(),
+                    repo: name.clone(),
+                    sha: sha.clone(),
+                    run_id: run["id"].as_u64().context("run id")?,
+                    thread: thread_ref(job),
+                    audit_dir: job.audit_dir.clone(),
+                },
+            )
+            .await?;
+            let package = npm.package_for_repo(&name);
+            format!(
+                "publishing the npm package of {}/{name}@{sha} (run {}) as {package}. The supervisor checks and publishes it in \
+                 the background and reports the outcome in the proposal thread; it appears at {}. Rationale: {rationale}",
+                cfg.org,
+                run["html_url"].as_str().unwrap_or_default(),
+                crate::npm::package_url(&package),
+            )
+        }
     };
     tracing::info!(job = %job.id, "org action: {detail}");
     Ok(detail)
+}
+
+/// The commit that a branch, tag or commit id of a repository names.
+async fn resolve_ref(gh: &Gh, full: &str, git_ref: &str) -> Result<String> {
+    ensure!(!git_ref.is_empty() && !git_ref.contains(['?', '#', ' ']) && !git_ref.contains(".."), "invalid ref");
+    let commit = gh.get(&format!("/repos/{full}/commits/{git_ref}")).await.context("ref not found")?;
+    Ok(commit["sha"].as_str().filter(|s| valid_sha(s)).context("commit sha")?.to_string())
+}
+
+/// The job's thread without its contents, for a task that only comments there.
+fn thread_ref(job: &Job) -> Thread {
+    let mut thread = job.thread.clone();
+    thread.comments.clear();
+    thread.body.clear();
+    thread
 }
 
 fn valid_sha(s: &str) -> bool {
@@ -182,6 +238,47 @@ pub async fn publish_pypi(state: &Arc<AppState>, job_id: &str, repo: &str, sha: 
     let url = crate::audit::write(&gh, cfg, &format!("{audit_dir}/pypi-{run_id}.md"), &record, &format!("job {job_id}: PyPI {project}")).await?;
     gh.comment(thread, &format!("{line} ([audit record]({url}))")).await?;
     tracing::info!(job = %job_id, "PyPI: {status}");
+    outcome.map(|_| ())
+}
+
+/// The `publish_npm` task: check the run's package, publish it, record the outcome in the audit
+/// log and report it in the proposal thread.
+pub async fn publish_npm(state: &Arc<AppState>, job_id: &str, repo: &str, sha: &str, run_id: u64, thread: &Thread, audit_dir: &str) -> Result<()> {
+    let cfg = &state.cfg;
+    let npm = cfg.npm.as_ref().context("this ellmender does not publish to npm")?;
+    let token = state.npm_token.as_deref().context("the npm token is not configured")?;
+    let gh = state.gh().await?;
+    let name = npm.package_for_repo(repo);
+    let run_url = format!("https://github.com/{}/{}/actions/runs/{run_id}", cfg.org, npm.dists_repo);
+    let outcome: Result<(String, String)> = async {
+        let package = crate::npm::collect(&gh, &cfg.org, npm, run_id, &name).await?;
+        let tag = crate::npm::publish(&state.http, crate::npm::REGISTRY, token, &package, Some(sha)).await?;
+        Ok((package.version.to_string(), tag))
+    }
+    .await;
+    let (status, line) = match &outcome {
+        Ok((version, tag)) => (
+            format!("published {version} with the tag `{tag}`"),
+            format!(
+                "Published [{name} {version}]({}/v/{version}) (tag `{tag}`) from {}/{repo}@{sha} ([build]({run_url})).",
+                crate::npm::package_url(&name),
+                cfg.org
+            ),
+        ),
+        Err(e) => (
+            format!("failed: {e:#}"),
+            format!("Publishing {}/{repo}@{sha} ([build]({run_url})) to npm as `{name}` failed: {e:#}", cfg.org),
+        ),
+    };
+    let record = format!(
+        "# npm publication of `{name}`\n\n- job: `{job_id}`\n- source: https://github.com/{}/{repo}/commit/{sha}\n- build: {run_url}\n\
+         - registry: {}\n- outcome: {status}\n",
+        cfg.org,
+        crate::npm::REGISTRY,
+    );
+    let url = crate::audit::write(&gh, cfg, &format!("{audit_dir}/npm-{run_id}.md"), &record, &format!("job {job_id}: npm {name}")).await?;
+    gh.comment(thread, &format!("{line} ([audit record]({url}))")).await?;
+    tracing::info!(job = %job_id, "npm: {status}");
     outcome.map(|_| ())
 }
 

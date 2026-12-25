@@ -155,7 +155,17 @@
     the audit log (`pypi-<run>.md`) and the proposal thread. Binding the project name to the
     repository name stands in for the namespaces PyPI lacks: a job can publish only the
     projects of repositories it may write to.
-13. **Lost VMs.** Sandbox VMs run on spot / preemptible capacity by default (funders can opt out in
+13. **npm releases** (`npm.rs`) work the same way, with `build_npm_package` and `publish_npm`. The
+    workflow `npm.yml` in `dists` installs the dependencies with the project's package manager,
+    runs its `build` script and packs it (runs titled `npm <repo>@<sha>`). The task checks the
+    tarball: `package.json` names `@<scope>/<repo>` in lower case, is not private, has a semantic
+    version and no dependency that only resolves in the checkout, and no file name is ambiguous.
+    It then publishes with a token that bypasses 2FA; the first release creates the package. The
+    highest stable version gets the tag `latest`, prereleases `next`, fixes for older lines
+    `release-<major>.<minor>`. Only the package at the top of a repository is published.
+    npm plans to end direct publishing with such tokens (target: 2027-02-28). Trusted publishing
+    is no replacement yet, because it cannot create packages.
+14. **Lost VMs.** Sandbox VMs run on spot / preemptible capacity by default (funders can opt out in
     the grant). When the proxy can no longer reach its sandbox VM, it asks the supervisor for
     another one (on-demand after two losses, at most 6 replacements) and tells the model that the
     workspace is empty again; the conversation continues. The proxy VM is never spot. Should it
@@ -163,7 +173,7 @@
     only with 15+ minutes left). The supervisor takes the lost
     proxy's usage, and a condensed record for the new one, from the published transcript. The new
     proxy continues from what is on GitHub.
-14. **Finish.** Both VMs are terminated, the ledger is updated with the LLM cost and compute time,
+15. **Finish.** Both VMs are terminated, the ledger is updated with the LLM cost and compute time,
     and `result.md` is published. A watchdog enforces the deadline even if the worker
     disappears.
 

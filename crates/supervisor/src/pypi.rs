@@ -4,7 +4,7 @@
 //!
 //! 1. `build_python_dists`: the supervisor resolves the requested ref of an organization repository
 //!    to a commit and sends a `repository_dispatch` event to the reserved dists repository. Its
-//!    fixed workflow (`deploy/github/dists.yml`) builds the sdist and the wheels of that commit
+//!    fixed workflow (`dists.rs`, `deploy/terraform/github/files/dists.yml`) builds the sdist and the wheels of that commit
 //!    and keeps them as workflow artifacts. Building runs the project's code, so it happens there:
 //!    never in the supervisor, and never in the source repository whose releases workers boot.
 //! 2. `publish_pypi`: the supervisor finds the successful run for that repository and commit,
@@ -16,12 +16,11 @@
 //! ellmender's namespace, and a job working on one fork cannot publish another fork's project. A
 //! new project is created by its first upload.
 
-use std::io::Read;
-
 use anyhow::{bail, ensure, Context, Result};
 use ellmender_core::github::Gh;
 use serde::Deserialize;
-use serde_json::{json, Value};
+
+use crate::dists::{self, read_limited};
 
 /// Largest distribution file accepted (PyPI's default upload limit is 100 MB).
 const MAX_FILE: u64 = 100 * 1024 * 1024;
@@ -31,8 +30,6 @@ const MAX_ARTIFACT: u64 = 120 * 1024 * 1024;
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
 /// Most files in one release.
 const MAX_FILES: usize = 200;
-/// The workflow in the dists repository (`deploy/github/dists.yml`).
-pub const DISTS_WORKFLOW: &str = ".github/workflows/dists.yml";
 
 /// The package index to publish to. Only these two are possible: no configurable URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -69,12 +66,11 @@ pub struct PypiConfig {
     #[serde(default = "default_prefix")]
     pub project_prefix: String,
     /// Reserved repository (inside the organization) whose workflow builds the distributions.
-    #[serde(default = "default_dists_repo")]
+    #[serde(default = "dists::default_repo")]
     pub dists_repo: String,
 }
 
 fn default_prefix() -> String { "ellmender-".into() }
-fn default_dists_repo() -> String { "dists".into() }
 
 impl PypiConfig {
     pub fn project_for_repo(&self, repo: &str) -> String {
@@ -147,13 +143,6 @@ pub fn inspect(filename: &str, bytes: Vec<u8>) -> Result<Dist> {
     ensure!(field("version") == version, "{filename}: metadata names version {:?}", field("version"));
     ensure!(!field("metadata_version").is_empty(), "{filename}: no Metadata-Version");
     Ok(Dist { filename: filename.to_string(), bytes, filetype, pyversion, name, version, metadata })
-}
-
-fn read_limited(r: impl Read, limit: u64, what: &str) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    r.take(limit + 1).read_to_end(&mut out)?;
-    ensure!(out.len() as u64 <= limit, "{what} is larger than {limit} bytes");
-    Ok(out)
 }
 
 fn wheel_metadata(bytes: &[u8]) -> Result<String> {
@@ -262,65 +251,11 @@ pub async fn upload(http: &reqwest::Client, index: Index, token: &str, d: &Dist)
     Ok(())
 }
 
-/// The title the dists workflow gives a run (`run-name`), which binds a run to its inputs.
-pub fn run_title(repo: &str, sha: &str) -> String {
-    format!("dists {repo}@{sha}")
-}
-
-/// Ask the dists repository to build `repo` at `sha`.
-pub async fn dispatch_build(gh: &Gh, org: &str, cfg: &PypiConfig, repo: &str, sha: &str) -> Result<()> {
-    gh.api(
-        reqwest::Method::POST,
-        &format!("/repos/{org}/{}/dispatches", cfg.dists_repo),
-        Some(&json!({"event_type": "build", "client_payload": {"repo": repo, "sha": sha}})),
-    )
-    .await?;
-    Ok(())
-}
-
-/// The newest successful run of the dists workflow for `repo` at `sha`.
-pub async fn find_run(gh: &Gh, org: &str, cfg: &PypiConfig, repo: &str, sha: &str) -> Result<Value> {
-    let dists = format!("{org}/{}", cfg.dists_repo);
-    let default_branch = gh.repo(&dists).await?["default_branch"].as_str().unwrap_or("main").to_string();
-    let runs = gh
-        .get(&format!("/repos/{dists}/actions/workflows/dists.yml/runs?event=repository_dispatch&status=success&per_page=100"))
-        .await?;
-    let title = run_title(repo, sha);
-    runs["workflow_runs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|r| {
-            r["display_title"] == title.as_str()
-                && r["path"] == DISTS_WORKFLOW
-                && r["head_branch"] == default_branch.as_str()
-                && r["conclusion"] == "success"
-        })
-        .cloned()
-        .with_context(|| format!("no successful build of {org}/{repo}@{sha} in {dists}; request build_python_dists first and wait for its run"))
-}
-
 /// Download the run's `dists-*` artifacts, inspect every file and check the release as a whole.
 pub async fn collect(gh: &Gh, org: &str, cfg: &PypiConfig, run_id: u64, project: &str) -> Result<Vec<Dist>> {
-    let dists = format!("{org}/{}", cfg.dists_repo);
-    let list = gh.get(&format!("/repos/{dists}/actions/runs/{run_id}/artifacts?per_page=100")).await?;
     let mut out = Vec::new();
-    for a in list["artifacts"].as_array().into_iter().flatten() {
-        let name = a["name"].as_str().unwrap_or_default();
-        if !name.starts_with("dists-") || a["expired"] == true {
-            continue;
-        }
-        ensure!(a["size_in_bytes"].as_u64().unwrap_or(u64::MAX) <= MAX_ARTIFACT, "artifact {name} is too large");
-        let id = a["id"].as_u64().context("artifact id")?;
-        let zip_bytes = gh.download(&format!("/repos/{dists}/actions/artifacts/{id}/zip"), MAX_ARTIFACT).await?;
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).with_context(|| format!("artifact {name}"))?;
-        for i in 0..zip.len() {
-            let entry = zip.by_index(i)?;
-            if entry.is_dir() {
-                continue;
-            }
-            let filename = entry.name().to_string();
-            let bytes = read_limited(entry, MAX_FILE, &filename)?;
+    for artifact in dists::artifacts(gh, org, &cfg.dists_repo, run_id, "dists-", MAX_ARTIFACT).await? {
+        for (filename, bytes) in dists::download(gh, org, &cfg.dists_repo, &artifact, MAX_ARTIFACT, MAX_FILE).await? {
             out.push(inspect(&filename, bytes)?);
             ensure!(out.len() <= MAX_FILES, "more than {MAX_FILES} files");
         }

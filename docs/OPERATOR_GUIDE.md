@@ -85,6 +85,32 @@ Forks of Python packages are released to PyPI as `<project_prefix><repo>` (defau
 `ellmender-supervisor publish-pypi --repo <repo> --token-file <file> [--dry-run] <files…>` applies
 the same checks to local files and uploads them, which is useful for trying a token.
 
+## 3b. npm releases (optional)
+
+Packages are released to npm as `@<scope>/<repo>`; see `npm.rs` and
+[the architecture](ARCHITECTURE.md).
+
+**This will probably stop working around 2027-02-28**, when npm plans to end direct publishing
+with tokens that bypass 2FA and to expire those tokens. Nothing else can create packages without a
+person today. `publish_npm` then fails and reports that in the proposal thread. Look for npm's
+account-level trusted publishing as the replacement.
+
+1. Create an npm account used only for the ellmender, with 2FA, and with it a (free) npm
+   organization. Its name is the scope.
+2. Create a granular access token on npmjs.com: bypass two-factor authentication, permission "Read
+   and write (publish and stage)", only the organization's scope. Do not select single packages,
+   because such a token cannot create new ones. The organization and its packages must not require
+   2FA in a way that disallows tokens. Note when the token expires.
+3. Store the token in Secret Manager and set `npm_token_secret` in the GCP module. On AWS, add
+   `"npm_token"` to the Secrets Manager document. In server mode, use `npm_token_file`.
+4. Add an `[npm]` section to the configuration: `scope` and `dists_repo` (default `dists`; it is
+   reserved).
+5. Apply `deploy/terraform/github`, as for PyPI. It commits the build workflow `npm.yml`.
+
+`ellmender-supervisor publish-npm --repo <repo> --token-file <file> [--dry-run] <tarball>` applies
+the same checks to a local `npm pack` tarball and publishes it. npm has no test registry, but
+`--registry` accepts a local one such as Verdaccio.
+
 ## 4. Constitution changes
 
 The constitution is compiled into both binaries, and its hash is published with every job.

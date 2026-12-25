@@ -26,7 +26,7 @@ variable "config" {
   EOT
   type        = string
   validation {
-    condition     = !can(regex("(?m)^\\s*(public_url|listen|state_dir|github_app_key_file|github_webhook_secret_file|envelope_key_file|pypi_token_file)\\s*=", var.config))
+    condition     = !can(regex("(?m)^\\s*(public_url|listen|state_dir|github_app_key_file|github_webhook_secret_file|envelope_key_file|pypi_token_file|npm_token_file)\\s*=", var.config))
     error_message = "Remove public_url, listen, state_dir and the *_file settings from config."
   }
 }
@@ -36,6 +36,16 @@ variable "pypi_token_secret" {
     Secret Manager secret id of a PyPI API token (scoped to the whole account, so that it can
     create projects), mounted as pypi_token_file. Null: no PyPI publishing. The module creates
     the secret; add its value out of band.
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "npm_token_secret" {
+  description = <<-EOT
+    Secret Manager secret id of an npm granular access token (read and write for the whole scope,
+    bypassing 2FA, so that it can create packages), mounted as npm_token_file. Null: no npm
+    publishing. The module creates the secret; add its value out of band.
   EOT
   type        = string
   default     = null

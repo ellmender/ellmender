@@ -1,0 +1,70 @@
+# Builds and packs the npm package of a repository of this organization at one commit. The
+# ellmender supervisor starts it with a repository_dispatch event ("build_npm_package") and, on
+# request ("publish_npm"), publishes the tarball of a successful run to npm after its own checks.
+# The run title binds a run to its inputs; the supervisor looks runs up by it.
+#
+# Managed by Terraform (deploy/terraform/github in the ellmender repository): edits here are
+# overwritten. The build runs the project's own code, so this repository holds no secrets, the
+# token has no permissions, and nothing is cached between runs.
+name: npm
+run-name: npm ${{ github.event.client_payload.repo }}@${{ github.event.client_payload.sha }}
+on:
+  repository_dispatch:
+    types: [build_npm]
+permissions: {}
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    steps:
+      - name: Check the inputs
+        env:
+          REPO: ${{ github.event.client_payload.repo }}
+          SHA: ${{ github.event.client_payload.sha }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ && "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid inputs"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/${{ github.event.client_payload.repo }}
+          ref: ${{ github.event.client_payload.sha }}
+          persist-credentials: false
+          submodules: recursive
+      # Node.js 24 is the last release line that ships corepack (for pnpm and yarn).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install the dependencies
+        run: |
+          corepack enable
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then
+            # Yarn 1 and later versions name the option differently.
+            case "$(yarn --version)" in
+              1.*) yarn install --frozen-lockfile ;;
+              *) yarn install --immutable ;;
+            esac
+          elif [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
+            npm ci
+          else
+            npm install --no-package-lock
+          fi
+      - name: Build (the "build" script, if there is one) and pack
+        run: |
+          npm run build --if-present
+          mkdir "$RUNNER_TEMP/package"
+          # pnpm rewrites its own "workspace:" and "catalog:" versions while packing.
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm pack --pack-destination "$RUNNER_TEMP/package"
+          else
+            npm pack --pack-destination "$RUNNER_TEMP/package"
+          fi
+          tar -tzf "$RUNNER_TEMP"/package/*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+          retention-days: 14

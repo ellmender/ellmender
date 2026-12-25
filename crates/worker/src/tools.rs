@@ -103,20 +103,22 @@ pub fn definitions() -> Value {
         {
             "name": "org_action",
             "description": "Request an organization-level action from the supervisor: fork a free-software repository into the \
-                organization, create a new repository, archive one, or release a repository's Python package to PyPI. \
+                organization, create a new repository, archive one, or release a repository's package to PyPI or npm. \
                 A PyPI release takes two actions: build_python_dists (repo, ref) builds the sdist and wheels of that commit \
                 in a fixed build workflow; once its run has succeeded, publish_pypi (repo, sha) uploads them as the PyPI \
                 project \"ellmender-<repo>\" (the distribution name in pyproject.toml must be exactly that; the import name \
-                stays the same). The supervisor applies hard rules (e.g. license allow-list) and returns the result.",
+                stays the same). An npm release works the same way with build_npm_package (repo, ref) and publish_npm (repo, sha); \
+                the package is \"@ellmender/<repo>\" in lower case, which must be the name in the package.json at the top of the \
+                repository. The supervisor applies hard rules (e.g. license allow-list) and returns the result.",
             "input_schema": {"type": "object", "additionalProperties": false, "required": ["action", "rationale"], "properties": {
-                "action": {"type": "string", "enum": ["fork", "create_repo", "archive", "build_python_dists", "publish_pypi"]},
+                "action": {"type": "string", "enum": ["fork", "create_repo", "archive", "build_python_dists", "publish_pypi", "build_npm_package", "publish_npm"]},
                 "upstream": {"type": "string", "description": "fork: owner/name of the upstream"},
                 "name": {"type": "string", "description": "fork: new name (optional); create_repo: name"},
                 "description": {"type": "string"},
                 "license_spdx": {"type": "string", "description": "create_repo: SPDX id of the license"},
-                "repo": {"type": "string", "description": "archive, build_python_dists, publish_pypi: repository name"},
-                "ref": {"type": "string", "description": "build_python_dists: branch, tag or commit to build"},
-                "sha": {"type": "string", "description": "publish_pypi: the full commit id that build_python_dists reported"},
+                "repo": {"type": "string", "description": "archive and the build and publish actions: repository name"},
+                "ref": {"type": "string", "description": "build actions: branch, tag or commit to build"},
+                "sha": {"type": "string", "description": "publish actions: the full commit id that the build action reported"},
                 "rationale": {"type": "string"}
             }}
         },
@@ -195,6 +197,10 @@ impl Toolbox {
                         OrgAction::BuildPythonDists { repo: s("repo").context("repo")?, git_ref: s("ref").context("ref")?, rationale }
                     }
                     Some("publish_pypi") => OrgAction::PublishPypi { repo: s("repo").context("repo")?, sha: s("sha").context("sha")?, rationale },
+                    Some("build_npm_package") => {
+                        OrgAction::BuildNpmPackage { repo: s("repo").context("repo")?, git_ref: s("ref").context("ref")?, rationale }
+                    }
+                    Some("publish_npm") => OrgAction::PublishNpm { repo: s("repo").context("repo")?, sha: s("sha").context("sha")?, rationale },
                     _ => bail!("unknown action"),
                 };
                 self.pending_org_actions.push(action);

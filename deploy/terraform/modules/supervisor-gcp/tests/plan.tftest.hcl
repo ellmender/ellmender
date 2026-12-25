@@ -49,6 +49,21 @@ run "pypi_token" {
   }
 }
 
+run "npm_token" {
+  command = apply
+  variables {
+    npm_token_secret = "ellmender-npm-token"
+  }
+  assert {
+    condition     = google_secret_manager_secret.secrets["npm_token"].secret_id == "ellmender-npm-token"
+    error_message = "the npm token secret is managed with the others"
+  }
+  assert {
+    condition     = strcontains(google_secret_manager_secret_version.config.secret_data, "\nnpm_token_file = \"/secrets/npm/token\"\n")
+    error_message = "the config points at the mounted npm token"
+  }
+}
+
 run "config_with_public_url_is_rejected" {
   command = plan
   variables {

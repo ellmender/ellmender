@@ -127,6 +127,12 @@ pub enum OrgAction {
     /// Publish the distributions of a successful `build_python_dists` run of `repo` at commit
     /// `sha` to PyPI, as the project `<prefix><repo>`.
     PublishPypi { repo: String, sha: String, rationale: String },
+    /// Build and pack the npm package of an organization repository at `git_ref` (branch, tag or
+    /// commit) in the reserved dists repository.
+    BuildNpmPackage { repo: String, git_ref: String, rationale: String },
+    /// Publish the package of a successful `build_npm_package` run of `repo` at commit `sha` to
+    /// npm, as `@<scope>/<repo>`.
+    PublishNpm { repo: String, sha: String, rationale: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

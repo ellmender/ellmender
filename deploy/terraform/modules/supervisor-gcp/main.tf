@@ -5,8 +5,8 @@
 # * Cloud Tasks queue: the http service enqueues tasks for the tasks service.
 # * Cloud Scheduler: {"kind":"tick"} to the tasks service every minute.
 # * Cloud Storage bucket: the state store (grants, encrypted job records, locks, counters).
-# * Secret Manager: the three secrets (values added out of band), the optional PyPI token, and the
-#   configuration, mounted into the containers as files.
+# * Secret Manager: the three secrets (values added out of band), the optional PyPI and npm
+#   tokens, and the configuration, mounted into the containers as files.
 #
 # The public URL is Cloud Run's deterministic service URL, so the configuration can contain it
 # without a dependency cycle.
@@ -41,7 +41,11 @@ locals {
   pypi_files = var.pypi_token_secret == null ? {} : {
     pypi_token = { secret = var.pypi_token_secret, dir = "/secrets/pypi", file = "token" }
   }
-  secret_files = merge(local.base_secret_files, local.pypi_files)
+  # Likewise the npm token.
+  npm_files = var.npm_token_secret == null ? {} : {
+    npm_token = { secret = var.npm_token_secret, dir = "/secrets/npm", file = "token" }
+  }
+  secret_files = merge(local.base_secret_files, local.pypi_files, local.npm_files)
 
   config = join("\n", [
     "public_url = \"${local.public_url}\"",
@@ -49,6 +53,7 @@ locals {
     "github_webhook_secret_file = \"${local.secret_files.webhook_secret.dir}/${local.secret_files.webhook_secret.file}\"",
     "envelope_key_file = \"${local.secret_files.envelope_key.dir}/${local.secret_files.envelope_key.file}\"",
     var.pypi_token_secret == null ? "" : "pypi_token_file = \"${local.pypi_files.pypi_token.dir}/${local.pypi_files.pypi_token.file}\"",
+    var.npm_token_secret == null ? "" : "npm_token_file = \"${local.npm_files.npm_token.dir}/${local.npm_files.npm_token.file}\"",
     var.config,
   ])
 }

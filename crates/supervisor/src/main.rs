@@ -13,9 +13,11 @@ mod audit;
 mod aws;
 mod catchup;
 mod config;
+mod dists;
 mod google;
 mod grants;
 mod jobs;
+mod npm;
 mod org_actions;
 mod pypi;
 mod state;
@@ -105,6 +107,24 @@ enum Cmd {
         dry_run: bool,
         files: Vec<PathBuf>,
     },
+    /// Check a tarball from `npm pack` with the same rules as `publish_npm` and publish it: for the
+    /// operator, and to try the npm token. It must hold the package `@<scope>/<repo>`.
+    PublishNpm {
+        /// Another registry, for trying the flow (npm has no test registry).
+        #[arg(long, default_value = npm::REGISTRY)]
+        registry: String,
+        #[arg(long)]
+        token_file: PathBuf,
+        #[arg(long, default_value = "ellmender")]
+        scope: String,
+        /// Repository name inside the organization.
+        #[arg(long)]
+        repo: String,
+        /// Only check, do not publish.
+        #[arg(long)]
+        dry_run: bool,
+        file: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -186,6 +206,18 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::PublishNpm { registry, token_file, scope, repo, dry_run, file } => {
+            let cfg = npm::NpmConfig { scope, dists_repo: String::new() };
+            cfg.check()?;
+            let package = npm::inspect(&cfg.package_for_repo(&repo), std::fs::read(file)?)?;
+            println!("{} {} passes the checks", package.name, package.version);
+            if !dry_run {
+                let token = std::fs::read_to_string(token_file)?.trim().to_string();
+                let tag = npm::publish(&http_client()?, registry.trim_end_matches('/'), &token, &package, None).await?;
+                println!("published with the tag {tag}");
+            }
+            Ok(())
+        }
         Cmd::Constitution => {
             println!("{}", ellmender_core::prompt::constitution_sha256());
             Ok(())
@@ -256,6 +288,7 @@ fn build_state(
         key,
         webhook_secret: secrets.webhook_secret,
         pypi_token: secrets.pypi_token,
+        npm_token: secrets.npm_token,
         app,
         http,
         store,

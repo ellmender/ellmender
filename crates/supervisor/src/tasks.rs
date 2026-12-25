@@ -28,6 +28,8 @@ pub enum Task {
     StartAt { grant_id: String },
     /// Upload the distributions of a dists run to PyPI (`publish_pypi`), then report in the thread.
     PublishPypi { job_id: String, repo: String, sha: String, run_id: u64, thread: ellmender_core::github::Thread, audit_dir: String },
+    /// Publish the package of an npm build run (`publish_npm`), then report in the thread.
+    PublishNpm { job_id: String, repo: String, sha: String, run_id: u64, thread: ellmender_core::github::Thread, audit_dir: String },
     /// Every minute: job deadlines and liveness, webhook catch-up when due.
     Tick,
 }
@@ -61,6 +63,7 @@ pub async fn run_logged(state: &Arc<AppState>, task: Task) {
         Task::Takedown { .. } => "takedown",
         Task::StartAt { .. } => "start_at",
         Task::PublishPypi { .. } => "publish_pypi",
+        Task::PublishNpm { .. } => "publish_npm",
         Task::Tick => "tick",
     };
     if let Err(e) = run(state, task).await {
@@ -80,6 +83,9 @@ pub async fn run(state: &Arc<AppState>, task: Task) -> Result<()> {
         }
         Task::PublishPypi { job_id, repo, sha, run_id, thread, audit_dir } => {
             crate::org_actions::publish_pypi(state, &job_id, &repo, &sha, run_id, &thread, &audit_dir).await
+        }
+        Task::PublishNpm { job_id, repo, sha, run_id, thread, audit_dir } => {
+            crate::org_actions::publish_npm(state, &job_id, &repo, &sha, run_id, &thread, &audit_dir).await
         }
         Task::Tick => {
             crate::jobs::tick(state).await?;

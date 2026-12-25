@@ -76,6 +76,13 @@ pub struct Config {
     /// Publishing to PyPI (`pypi.rs`). Without this section the PyPI actions are refused.
     #[serde(default)]
     pub pypi: Option<crate::pypi::PypiConfig>,
+    /// npm granular access token with write access to the whole scope (so that it can create
+    /// packages) that bypasses 2FA. Optional: without it, `publish_npm` is refused.
+    #[serde(default)]
+    pub npm_token_file: Option<PathBuf>,
+    /// Publishing to npm (`npm.rs`). Without this section the npm actions are refused.
+    #[serde(default)]
+    pub npm: Option<crate::npm::NpmConfig>,
 
     #[serde(default)]
     pub takedown_action: TakedownAction,
@@ -128,6 +135,9 @@ impl Config {
         let cfg: Config = toml::from_str(text)?;
         anyhow::ensure!(cfg.public_url.starts_with("https://") || cfg.insecure_dev_mode, "public_url must be https");
         cfg.llm.check().context("[llm]")?;
+        if let Some(npm) = &cfg.npm {
+            npm.check().context("[npm]")?;
+        }
         Ok(cfg)
     }
 
@@ -137,14 +147,18 @@ impl Config {
             let p = p.as_ref().with_context(|| format!("{what} file is not configured"))?;
             std::fs::read(p).with_context(|| format!("reading {}", p.display()))
         };
+        let optional = |p: &Option<PathBuf>, what: &str| -> Result<Option<String>> {
+            if p.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(String::from_utf8(read(p, what)?)?.trim().to_string()))
+        };
         Ok(Secrets {
             github_app_key: read(&self.github_app_key_file, "github_app_key")?,
             webhook_secret: String::from_utf8(read(&self.github_webhook_secret_file, "github_webhook_secret")?)?.trim().as_bytes().to_vec(),
             envelope_key: String::from_utf8(read(&self.envelope_key_file, "envelope_key")?)?.trim().to_string(),
-            pypi_token: match &self.pypi_token_file {
-                Some(_) => Some(String::from_utf8(read(&self.pypi_token_file, "pypi_token")?)?.trim().to_string()),
-                None => None,
-            },
+            pypi_token: optional(&self.pypi_token_file, "pypi_token")?,
+            npm_token: optional(&self.npm_token_file, "npm_token")?,
         })
     }
 
@@ -164,23 +178,25 @@ impl Config {
     /// Repositories that the agent must never receive write access to.
     pub fn reserved_repos(&self) -> Vec<String> {
         let mut repos = vec![self.audit_repo.clone(), self.transcripts_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()];
-        // It builds whatever it is asked to; only the supervisor may change its workflow.
-        repos.push(self.pypi.as_ref().map_or_else(|| "dists".to_string(), |p| p.dists_repo.clone()));
+        // It builds whatever it is asked to; only the supervisor may change its workflows.
+        repos.push(self.pypi.as_ref().map_or_else(crate::dists::default_repo, |p| p.dists_repo.clone()));
+        repos.extend(self.npm.as_ref().map(|n| n.dists_repo.clone()));
         repos
     }
 }
 
-/// The supervisor's three secrets, and the optional PyPI token.
+/// The supervisor's three secrets, and the optional PyPI and npm tokens.
 pub struct Secrets {
     pub github_app_key: Vec<u8>,
     pub webhook_secret: Vec<u8>,
     pub envelope_key: String,
     pub pypi_token: Option<String>,
+    pub npm_token: Option<String>,
 }
 
 impl Secrets {
     /// From the Secrets Manager JSON document `{"github_app_key", "webhook_secret", "envelope_key"}`
-    /// (plus `"pypi_token"`, optional).
+    /// (plus `"pypi_token"` and `"npm_token"`, optional).
     pub fn from_json(text: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct Doc {
@@ -189,13 +205,17 @@ impl Secrets {
             envelope_key: String,
             #[serde(default)]
             pypi_token: Option<String>,
+            #[serde(default)]
+            npm_token: Option<String>,
         }
+        let optional = |t: Option<String>| t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let d: Doc = serde_json::from_str(text).context("secret must be JSON with github_app_key, webhook_secret, envelope_key")?;
         Ok(Self {
             github_app_key: d.github_app_key.into_bytes(),
             webhook_secret: d.webhook_secret.trim().as_bytes().to_vec(),
             envelope_key: d.envelope_key.trim().to_string(),
-            pypi_token: d.pypi_token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+            pypi_token: optional(d.pypi_token),
+            npm_token: optional(d.npm_token),
         })
     }
 }

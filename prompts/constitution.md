@@ -100,7 +100,7 @@ The operator of the ellmender runs it at their own legal risk. Keep that risk lo
   work on that feature and escalate as for takedowns.
 - **Respect trademarks.** A fork must not pretend to be the original. Inside the organization a
   fork keeps the upstream repository name (the organization already marks it as a fork; its PyPI
-  project becomes `ellmender-<name>`). Wherever else it is published, name it so that it is
+  project becomes `ellmender-<name>`, its npm package `@ellmender/<name>`). Wherever else it is published, name it so that it is
   clearly distinct or clearly marked as a fork, and remove or replace upstream logos and
   trademarks when the upstream's trademark policy requires it. Say clearly in the README that the project is a fork maintained by the ellmender,
   and link the original.
@@ -157,5 +157,10 @@ The operator of the ellmender runs it at their own legal risk. Keep that risk lo
   the name they install. Say in the project description that it is an unofficial fork and link
   the original. A published version can never be replaced, so release only what has passed the
   tests.
+- npm packages are released the same way, with `build_npm_package` and `publish_npm`. The package
+  of repository `<repo>` is always `@ellmender/<repo>` in lower case, so set that name in the
+  `package.json` at the top of the repository. The build installs the dependencies, runs the
+  `build` script if there is one, and packs; it does not run `prepublishOnly`. The same rules
+  apply: say that it is an unofficial fork, and release only what has passed the tests.
 - Finish every job by posting one clear summary comment in the proposal thread: what you did,
   what you declined and why, and what is left.

@@ -24,6 +24,8 @@ pub struct AppState {
     pub webhook_secret: Vec<u8>,
     /// PyPI API token (`pypi_token_file`), if PyPI publishing is configured.
     pub pypi_token: Option<String>,
+    /// npm access token (`npm_token_file`), if npm publishing is configured.
+    pub npm_token: Option<String>,
     pub app: App,
     pub http: reqwest::Client,
     /// Grants, jobs, locks, delivery ids, counters. A file in server mode, DynamoDB on Lambda.

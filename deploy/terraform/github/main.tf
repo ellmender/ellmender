@@ -165,13 +165,13 @@ import {
   id       = "${each.key}:README.md:main"
 }
 
-# Builds the Python distributions that the supervisor publishes to PyPI (publish_pypi). The
-# supervisor reserves it (config [pypi] dists_repo): jobs never get write access, because its
-# workflow decides what is built. Builds run untrusted project code, so they run here and never
+# Builds the packages that the supervisor publishes to PyPI and npm (publish_pypi, publish_npm).
+# The supervisor reserves it (config dists_repo): jobs never get write access, because its
+# workflows decide what is built. Builds run untrusted project code, so they run here and never
 # in the source repository, whose releases worker VMs boot.
 resource "github_repository" "dists" {
   name               = "dists"
-  description        = "Builds the Python distributions that ellmender publishes to PyPI"
+  description        = "Builds the packages that ellmender publishes to PyPI and npm"
   visibility         = "public"
   has_issues         = false
   has_discussions    = false
@@ -199,5 +199,13 @@ resource "github_repository_file" "dists_workflow" {
   file                = ".github/workflows/dists.yml"
   content             = file("${path.module}/files/dists.yml")
   commit_message      = "Update the build workflow"
+  overwrite_on_create = true
+}
+
+resource "github_repository_file" "npm_workflow" {
+  repository          = github_repository.dists.name
+  file                = ".github/workflows/npm.yml"
+  content             = file("${path.module}/files/npm.yml")
+  commit_message      = "Update the npm build workflow"
   overwrite_on_create = true
 }
