@@ -13,7 +13,9 @@ request with your cloud and LLM accounts.
   accounts with two-factor authentication.
 * **Budget**: maximum LLM spend in USD and maximum compute hours, across all jobs of the grant,
   plus a validity of at most 90 days. Your cloud spending limits are the real safety net; the
-  budget is an estimate the ellmender keeps to.
+  budget is an estimate the ellmender keeps to. It pays for the requests and for keeping the
+  project maintainable: if a request adds complexity or maintenance burden, the ellmender may
+  clean something up first.
 * **Starting point** (optional): an issue, pull request, discussion or comment URL in the
   organization. Work starts there as soon as the grant is accepted. Without one, nothing happens
   until the beneficiary mentions the ellmender.
