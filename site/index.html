@@ -38,7 +38,7 @@
         <label>Valid for (days) <input name="days" type="number" min="1" max="90" value="14" required></label>
       </div>
       <label class="check"><input type="checkbox" name="spot" checked> Use spot / preemptible VMs (60–90% cheaper; if one is
-        reclaimed, the job resumes on a new VM, switching to regular VMs after two interruptions)</label>
+        reclaimed, the job continues with a new one, switching to regular VMs after two losses)</label>
     </fieldset>
 
     <fieldset>
@@ -55,7 +55,7 @@
       <label data-llm="openai">OpenAI API key <input name="openai_api_key" type="password"></label>
       <div data-llm="chatgpt">
         <label>Codex login (<code>~/.codex/auth.json</code> after <code>codex login</code>) <input name="codex_auth" type="file" accept=".json,application/json"></label>
-        <p class="hint">The worker runs Codex CLI with this login inside the attested VM; the supervisor never runs Codex. The login is
+        <p class="hint">The worker runs Codex CLI with this login inside an attested VM that runs no repository code; the supervisor never runs Codex. The login is
           never refreshed by ellmender, so the grant ends before its access token expires (about ten days after your last
           Codex use). Use a ChatGPT account you are willing to dedicate to this work; running Codex elsewhere with the same
           login later may refresh it and end the grant early.</p>

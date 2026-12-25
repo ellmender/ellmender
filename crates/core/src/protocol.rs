@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::compute::Role;
 use crate::envelope::ThreadRef;
 use crate::llm::{LlmAccess, Usage};
 use crate::seal::Sealed;
@@ -24,6 +25,10 @@ pub enum Evidence {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
     pub job_id: String,
+    pub role: Role,
+    /// Sandbox VMs: the internal address (`ip:port`) where this VM's proxy reaches it.
+    #[serde(default)]
+    pub address: Option<String>,
     /// b64url X25519 public key; bound into the evidence via [`crate::seal::binding_nonce`].
     pub worker_pk: String,
     pub evidence: Evidence,
@@ -32,8 +37,38 @@ pub struct Hello {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloResponse {
     pub supervisor_epk: String,
-    /// A sealed [`JobSpec`].
+    /// A sealed [`JobSpec`] for a proxy, [`SandboxSpec`] for a sandbox.
     pub job: Sealed,
+}
+
+/// All that a sandbox VM learns: the key by which it recognises calls from its job's proxy.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SandboxSpec {
+    #[serde(with = "crate::seal::key_b64")]
+    pub channel_key: [u8; 32],
+}
+
+/// `POST /v1/worker/sandbox`, sealed proxy→supervisor.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SandboxRequest {
+    /// The proxy can no longer reach the sandbox VM with this number: replace it.
+    #[serde(default)]
+    pub lost: Option<u32>,
+}
+
+/// Reply to a [`SandboxRequest`].
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SandboxStatus {
+    Starting,
+    Ready {
+        number: u32,
+        address: String,
+        #[serde(with = "crate::seal::key_b64")]
+        channel_key: [u8; 32],
+    },
+    /// There will be no other sandbox VM for this job.
+    Unavailable { reason: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +87,7 @@ pub struct JobSpec {
     pub max_llm_usd: f64,
     /// UNIX time at which the worker must have reported its final result.
     pub deadline: i64,
-    /// 1 for the first worker of a job; higher after spot interruptions.
+    /// 1 for the first proxy VM of a job; higher if one was lost.
     #[serde(default = "one")]
     pub attempt: u32,
     /// For resumed jobs: a condensed account of what earlier workers did.
@@ -105,11 +140,8 @@ pub enum ReportKind {
     /// Intermediate: the transcript that must be public before the worker's next external effect,
     /// plus org actions to execute now.
     Progress,
-    /// The job is done; the supervisor publishes the transcript and tears the VM down.
+    /// The job is done; the supervisor publishes the transcript and tears the VMs down.
     Final,
-    /// The VM is being reclaimed (spot / preemption). The supervisor publishes the transcript and
-    /// resumes the job on a new VM.
-    Interrupted,
 }
 
 /// `POST /v1/worker/report`, sealed worker→supervisor.

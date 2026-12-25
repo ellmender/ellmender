@@ -1,10 +1,15 @@
-//! The ellmender worker. Runs inside an attested VM in the funder's cloud account:
-//! attests, receives the job over the attested channel, runs the maintainer agent loop with the
-//! pinned model, and reports everything back to the supervisor for publication.
+//! The ellmender worker. Runs inside the attested VMs of a job in the funder's cloud account. Both
+//! attest to the supervisor with a fresh key, then:
+//!
+//! * the **proxy** receives the job over the attested channel, runs the maintainer agent loop with
+//!   the pinned model, and reports everything back to the supervisor for publication;
+//! * the **sandbox** executes the proxy's tool calls (`sandbox::server`).
 
 mod attestation;
 mod codex;
 mod journal;
+mod push;
+mod sandbox;
 mod storage;
 mod supervisor;
 mod tools;
@@ -15,9 +20,10 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use clap::Parser;
+use ellmender_core::compute::Role;
 use ellmender_core::llm::{LlmClient, LlmCredentials, Message};
-use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, ReportKind};
-use ellmender_core::seal::{binding_nonce, Direction, WorkerKey};
+use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, ReportKind, SandboxSpec};
+use ellmender_core::seal::{binding_nonce, Direction, Session, WorkerKey};
 use ellmender_core::{now_unix, prompt};
 use serde_json::{json, Value};
 
@@ -33,13 +39,16 @@ struct Cli {
     /// Supervisor URL. Read from instance metadata (GCP) or user data (AWS) when not given.
     #[arg(long, env = "ELLMENDER_SUPERVISOR_URL")]
     supervisor_url: Option<String>,
+    /// proxy or sandbox. Read from instance metadata (GCP) or user data (AWS) when not given.
+    #[arg(long, env = "ELLMENDER_ROLE")]
+    role: Option<Role>,
     #[arg(long, value_enum, env = "ELLMENDER_PLATFORM", default_value = "gcp-shielded-vm")]
     platform: attestation::Platform,
     #[arg(long, env = "ELLMENDER_WORKDIR", default_value = "/work")]
     workdir: PathBuf,
-    /// Run tool commands without the bubblewrap sandbox (development only).
+    /// Sandbox role: run commands without namespaces of their own, which need root (development only).
     #[arg(long)]
-    no_sandbox: bool,
+    no_isolation: bool,
     #[arg(long, default_value_t = 400)]
     max_turns: usize,
 }
@@ -56,16 +65,18 @@ async fn main() -> Result<()> {
     }
     let mut cli = Cli::parse();
     let http = reqwest::Client::builder().user_agent("ellmender-worker").timeout(std::time::Duration::from_secs(900)).build()?;
-    if cli.job_id.is_none() || cli.supervisor_url.is_none() {
+    if cli.job_id.is_none() || cli.supervisor_url.is_none() || cli.role.is_none() {
         let boot = match cli.platform {
             attestation::Platform::AwsNitroTpm => attestation::boot_info_from_imds(&http).await?,
             attestation::Platform::GcpShieldedVm => attestation::boot_info_from_gce_metadata(&http).await?,
-            attestation::Platform::InsecureDev => bail!("--job-id and --supervisor-url are required"),
+            attestation::Platform::InsecureDev => bail!("--job-id, --supervisor-url and --role are required"),
         };
         cli.job_id.get_or_insert(boot.job_id);
         cli.supervisor_url.get_or_insert(boot.supervisor_url);
+        cli.role.get_or_insert(boot.role);
     }
     let job_id = cli.job_id.clone().expect("set above");
+    let role = cli.role.expect("set above");
     let url = cli.supervisor_url.as_deref().expect("set above").trim_end_matches('/').to_string();
     // A release may pin its supervisor at build time, so that a funder cannot point the worker
     // at another server through VM metadata / user data.
@@ -81,18 +92,26 @@ async fn main() -> Result<()> {
         storage::check(&storage::Live, &workdir)?;
     }
 
-    // 1. Attest with a fresh key, bound to this job.
+    // Listen before attesting: the proxy may call as soon as the supervisor knows the address.
+    let listener = match role {
+        Role::Proxy => None,
+        Role::Sandbox => Some(tokio::net::TcpListener::bind(("0.0.0.0", sandbox::PORT)).await?),
+    };
+
+    // Attest with a fresh key, bound to this job and role.
     let key = WorkerKey::generate();
     let pk = key.public();
-    let nonce = binding_nonce(&job_id, &pk);
+    let nonce = binding_nonce(&job_id, role, &pk);
     let evidence = attestation::evidence(cli.platform, &nonce, &pk).await?;
     if let ellmender_core::protocol::Evidence::GcpShieldedVm(ev) = &evidence {
         // Boot measurements are public; operators pin them from this line (worker-image README).
         let pcr = |i: u32| ev.pcrs.get(&i).map(String::as_str).unwrap_or("-");
-        tracing::info!("attesting with SHA-256 PCR4={} PCR7={} PCR11={}", pcr(4), pcr(7), pcr(11));
+        tracing::info!("attesting as {} with SHA-256 PCR4={} PCR7={} PCR8={} PCR11={}", role.name(), pcr(4), pcr(7), pcr(8), pcr(11));
     }
     let hello = Hello {
         job_id: job_id.clone(),
+        role,
+        address: listener.is_some().then(sandbox::server::internal_address).transpose()?,
         worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pk),
         evidence,
     };
@@ -102,6 +121,21 @@ async fn main() -> Result<()> {
     }
     let hello_resp: HelloResponse = resp.json().await?;
     let session = key.accept(&hello_resp.supervisor_epk)?;
+    if let Some(listener) = listener {
+        let spec: SandboxSpec = session.open_json(Direction::SupervisorToWorker, &job_id, &hello_resp.job)?;
+        // From here on this VM runs untrusted code, and must never attest again.
+        attestation::taint(cli.platform).await?;
+        tracing::info!("sandbox ready");
+        let server = sandbox::server::Server {
+            job_id,
+            session: Session::from_secret(&spec.channel_key),
+            work: std::fs::canonicalize(&cli.workdir)?,
+            isolate: !cli.no_isolation,
+            git_base: "https://github.com".into(),
+            last: Default::default(),
+        };
+        return sandbox::server::serve(server, listener).await;
+    }
     let spec: JobSpec = session.open_json(Direction::SupervisorToWorker, &job_id, &hello_resp.job)?;
     anyhow::ensure!(
         spec.system_prompt_sha256 == prompt::constitution_sha256(),
@@ -109,12 +143,9 @@ async fn main() -> Result<()> {
     );
     tracing::info!(job = %spec.job_id, repo = %spec.repo, "job received");
 
-    let sup = Arc::new(Supervisor::new(http.clone(), url, job_id, session, spec.credentials.clone()));
-    tokio::fs::create_dir_all(&cli.workdir).await?;
-    let (preempt_tx, preempt_rx) = tokio::sync::watch::channel(false);
-    attestation::watch_preemption(cli.platform, http.clone(), preempt_tx);
+    let sup = Arc::new(Supervisor::new(http.clone(), url, job_id.clone(), session, spec.credentials.clone()));
     let mut journal = Journal::default();
-    let outcome = run(&cli, &http, &sup, spec, preempt_rx, &mut journal).await;
+    let outcome = run(&cli, &http, &sup, spec, &mut journal).await;
     if let Err(e) = &outcome {
         tracing::error!("job failed: {e:#}");
         journal.push(json!({"role": "system", "content": format!("worker error: {e:#}")}));
@@ -123,31 +154,19 @@ async fn main() -> Result<()> {
     outcome
 }
 
-/// Run `fut` unless the VM is being reclaimed first.
-async fn unless_preempted<T>(rx: &mut tokio::sync::watch::Receiver<bool>, fut: impl std::future::Future<Output = T>) -> Option<T> {
-    if *rx.borrow() {
-        return None;
-    }
-    tokio::select! {
-        v = fut => Some(v),
-        _ = rx.wait_for(|p| *p) => None,
-    }
-}
-
 async fn run(
     cli: &Cli,
     http: &reqwest::Client,
     sup: &Arc<Supervisor>,
     spec: JobSpec,
-    mut preempted: tokio::sync::watch::Receiver<bool>,
     journal: &mut Journal,
 ) -> Result<()> {
     let system = prompt::system_prompt(&spec.org, &spec.repo, &spec.beneficiary, &spec.audit_url);
     let mut tb = tools::Toolbox {
-        work: cli.workdir.clone(),
         org: spec.org.clone(),
         sup: sup.clone(),
-        sandbox: !cli.no_sandbox,
+        sandbox: sandbox::client::Client::new(sup.clone(), spec.job_id.clone()),
+        clones: Default::default(),
         pending_org_actions: vec![],
         finished: None,
     };
@@ -155,8 +174,8 @@ async fn run(
 
     let resume = match &spec.resume_context {
         Some(ctx) => format!(
-            "\n\n---\nThis is attempt {} of this job: earlier workers were interrupted (spot capacity was reclaimed). \
-             Their local checkouts are gone; anything they pushed or posted on GitHub remains. Before continuing, check the \
+            "\n\n---\nThis is attempt {} of this job: the VMs of earlier attempts were lost. \
+             Their workspaces are gone; anything they pushed or posted on GitHub remains. Before continuing, check the \
              current state on GitHub (branches, pull requests, comments). Condensed record of the earlier attempts:\n\n{ctx}",
             spec.attempt
         ),
@@ -177,11 +196,8 @@ async fn run(
     ) + &resume;
     if matches!(spec.llm.creds, LlmCredentials::Chatgpt { .. }) {
         let exe = std::env::current_exe()?;
-        let out = codex::run(&exe, sup, &spec, &system, &kickoff, &mut tb, &mut preempted, journal).await?;
-        if out.interrupted {
-            return report_interrupted(sup, journal).await;
-        }
-        return wrap_up(sup, &spec, &mut tb, journal, out.stop_reason).await;
+        let out = codex::run(&exe, sup, &spec, &system, &kickoff, &cli.workdir, &mut tb, journal).await?;
+        return wrap_up(sup, &spec, &mut tb, journal, out).await;
     }
     let mut llm = LlmClient::new(http.clone(), spec.llm.clone())?;
     let mut messages = Vec::new();
@@ -205,10 +221,7 @@ async fn run(
             llm = LlmClient::new(http.clone(), access)?;
             llm_expiry = creds.expires_at;
         }
-        let Some(resp) = unless_preempted(&mut preempted, llm.create(&system, &tool_defs, &messages)).await else {
-            return report_interrupted(sup, journal).await;
-        };
-        let resp = resp?;
+        let resp = llm.create(&system, &tool_defs, &messages).await?;
         journal.usage.add(&resp.usage);
         let decision = say(&mut messages, journal, "assistant", resp.content.clone());
 
@@ -230,15 +243,11 @@ async fn run(
 
         let mut results: Vec<Value> = Vec::new();
         for (id, name, input) in uses {
-            // The model's decision is public before it takes effect. The flush itself is not cut
-            // short by a preemption notice, which would publish the same entries twice.
+            // The model's decision is public before it takes effect.
             if tb.has_external_effect(&name, &input) && !journal.is_sent(decision) {
                 journal.flush(sup, ReportKind::Progress, vec![], String::new()).await?;
             }
-            let Some(outcome) = unless_preempted(&mut preempted, tb.call(&name, &input)).await else {
-                return report_interrupted(sup, journal).await;
-            };
-            let (content, is_error) = match outcome {
+            let (content, is_error) = match tb.call(&name, &input).await {
                 Ok(out) => (out, false),
                 Err(e) => (format!("error: {e:#}"), true),
             };
@@ -296,7 +305,7 @@ async fn wrap_up(
         None => {
             let reason = if stop_reason.is_empty() { "turn limit reached".to_string() } else { stop_reason };
             let text = format!("I had to stop working on this proposal: {reason}. Work done so far is recorded in the audit log ({}).", spec.audit_url);
-            // The comment is an external effect too, and the final report ends the VM.
+            // The comment is an external effect too, and the final report ends the job.
             match journal.flush(sup, ReportKind::Progress, vec![], String::new()).await {
                 Ok(_) => {
                     if let Ok(gh) = sup.gh().await {
@@ -311,13 +320,5 @@ async fn wrap_up(
         }
     };
     journal.flush(sup, ReportKind::Final, vec![], summary).await.context("final report")?;
-    Ok(())
-}
-
-/// The VM is being reclaimed: hand the transcript so far to the supervisor, which resumes the
-/// job on a new VM.
-async fn report_interrupted(sup: &Supervisor, journal: &mut Journal) -> Result<()> {
-    tracing::warn!("preemption notice received; reporting and stopping");
-    journal.flush(sup, ReportKind::Interrupted, vec![], String::new()).await.context("interruption report")?;
     Ok(())
 }

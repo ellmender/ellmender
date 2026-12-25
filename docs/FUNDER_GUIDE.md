@@ -52,11 +52,13 @@ accepts for it.
 
 * *Google Cloud* (a Shielded VM booted from the published worker image, attested via its vTPM).
   The service account you enter needs:
-  * `roles/compute.instanceAdmin.v1` on the project (to create and delete the worker VM),
+  * `roles/compute.instanceAdmin.v1` on the project (to create and delete the worker VMs),
   * optionally `roles/browser`, so that the project's organization can be published.
 
-  The worker VM gets no service account at all. Enable the Compute Engine API. Quota: one
-  `e2-standard-4` (or the machine type the operator configured) in your zone.
+  The worker VMs get no service account at all. Enable the Compute Engine API. Quota per
+  running job: one `e2-standard-4` and one `e2-small` (or the machine types the operator
+  configured) in your zone. The default network must exist and allow internal traffic (it does
+  unless you changed it), because the two VMs of a job talk to each other.
 * *AWS* (an EC2 instance booted from the published attestable worker AMI and attested via
   NitroTPM). An IAM user or role with `ec2:RunInstances`, `ec2:TerminateInstances`,
   `ec2:CreateTags`, plus
@@ -83,19 +85,25 @@ save the revocation token. From the approved GitHub account, comment `@ellmender
 on a public issue or discussion in the organization. Revoke the grant after the test to stop
 active jobs, then remove the IAM bindings when access is no longer needed.
 
-With **only AWS** credentials you can fund both the model (Bedrock) and the compute. The default
-instance type is `m7i.xlarge` in the default VPC; make sure your account has quota for it.
+With **only AWS** credentials you can fund both the model (Bedrock) and the compute. Each
+job uses an `m7i.xlarge` and a `t3.small` by default, in the default VPC; make sure your account has
+quota for them. The default security group must allow traffic between its members (it does unless
+you changed it).
 
-Each worker VM also gets a blank scratch disk (100 GB by default; `pd-balanced` on GCP, `gp3` on
+Each job runs on two VMs: a small one that runs the agent and holds the credentials, and a larger
+one that builds and tests, without any credentials.
+
+Each VM also gets a blank scratch disk (100 GB by default for the larger one, 10 GB for the other; `pd-balanced` on GCP, `gp3` on
 AWS), deleted together with the VM. Disk quota and the cost of the disk for the length of the job
 are on your account. The worker encrypts the disk with a key it generates at boot and keeps only
 in memory. Its root disk is the public image, and everything else it writes stays in memory. So
 neither you nor anyone else with access to the account can read the worker's data or the
 credentials it holds from a disk snapshot.
 
-By default the worker runs on spot / preemptible capacity, typically 60–90% cheaper. If the cloud
-reclaims the VM, the job resumes on a new one; after two interruptions it switches to regular
-capacity. Untick the spot option on the funding page if you prefer regular VMs from the start.
+By default the larger VM runs on spot / preemptible capacity, typically 60–90% cheaper. If the
+cloud reclaims it, the job continues with a new one; after two losses it switches to regular
+capacity. The small VM is always a regular one. Untick the spot option on the funding page if you
+prefer regular VMs from the start.
 Your spot quota must allow the instance type.
 
 ## 3. Submit the grant

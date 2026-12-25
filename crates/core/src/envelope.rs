@@ -78,7 +78,7 @@ pub struct Header {
     pub created_at: i64,
     pub expires_at: i64,
     pub budget: Budget,
-    /// Run workers on spot / preemptible capacity (default). Interrupted jobs resume on a new VM;
+    /// Run sandbox VMs on spot / preemptible capacity (default). A reclaimed one is replaced;
     /// after repeated interruptions the supervisor falls back to on-demand capacity.
     #[serde(default = "default_spot")]
     pub spot: bool,

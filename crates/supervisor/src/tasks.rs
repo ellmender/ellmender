@@ -1,6 +1,6 @@
 //! Work that must not happen inside a request: processing a webhook event (GitHub gives us 10
-//! seconds), starting at a grant's starting point, resuming an interrupted job, and the periodic
-//! tick.
+//! seconds), starting at a grant's starting point, and the periodic tick (which also resumes jobs whose
+//! proxy VM was lost).
 //!
 //! * Server mode: tasks run on the tokio runtime (`tokio::spawn`), the tick every minute.
 //! * Lambda: the HTTP function invokes the tasks function asynchronously with the task as its
@@ -26,8 +26,6 @@ pub enum Task {
     Takedown { post: Post },
     /// Start work at the starting point of a freshly accepted grant.
     StartAt { grant_id: String },
-    /// Continue an interrupted job on a new VM, if it is still at `attempt`.
-    Resume { job_id: String, attempt: u32, reason: String },
     /// Upload the distributions of a dists run to PyPI (`publish_pypi`), then report in the thread.
     PublishPypi { job_id: String, repo: String, sha: String, run_id: u64, thread: ellmender_core::github::Thread, audit_dir: String },
     /// Every minute: job deadlines and liveness, webhook catch-up when due.
@@ -62,7 +60,6 @@ pub async fn run_logged(state: &Arc<AppState>, task: Task) {
         Task::Post { .. } => "post",
         Task::Takedown { .. } => "takedown",
         Task::StartAt { .. } => "start_at",
-        Task::Resume { .. } => "resume",
         Task::PublishPypi { .. } => "publish_pypi",
         Task::Tick => "tick",
     };
@@ -81,7 +78,6 @@ pub async fn run(state: &Arc<AppState>, task: Task) -> Result<()> {
             let sp = parse_starting_point(&url, &state.cfg.org)?;
             crate::jobs::start_at(state, &sp, grant).await
         }
-        Task::Resume { job_id, attempt, reason } => crate::jobs::resume(state, &job_id, attempt, &reason).await,
         Task::PublishPypi { job_id, repo, sha, run_id, thread, audit_dir } => {
             crate::org_actions::publish_pypi(state, &job_id, &repo, &sha, run_id, &thread, &audit_dir).await
         }

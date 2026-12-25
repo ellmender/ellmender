@@ -1,5 +1,6 @@
 # Worker images (AWS attestable AMI, GCE Shielded VM image)
 
+Each job runs on two VMs, a proxy and a sandbox (docs/ARCHITECTURE.md), booted from the same image.
 Workers run on ordinary VMs in the funder's cloud account, booted from a published image whose
 boot measurements are attested by the cloud's virtual TPM:
 
@@ -24,12 +25,13 @@ only the platform file and the attestation tool differ. The image must:
   signed PE binary) whose command line carries the dm-verity root hash. The firmware measures the
   UKI into PCR4, so PCR4 pins kernel, initrd, command line and, through dm-verity, the whole root
   filesystem. With systemd-stub, PCR11 does the same.
+* **leave PCR 8 at zero**: the sandbox VM extends it to give up attesting (`attest::TAINT_PCR`).
 * **not rely on PCR7 alone**. On GCE the default Secure Boot database trusts Microsoft-signed
   shims, so PCR7 says little about what booted. On AWS, PCR7 is enough only with a custom
   Secure Boot database that contains just the release signing key.
 * have a read-only root filesystem with `start-worker` (this directory) as
-  `/usr/lib/ellmender/start-worker`, `curl`, `git`, `bubblewrap` and the toolchains the
-  maintained projects need, plus
+  `/usr/lib/ellmender/start-worker`, `curl`, `git`, `unshare` (util-linux), `tpm2_pcrextend`
+  (tpm2-tools) and the toolchains the maintained projects need, plus
   * AWS: `/usr/bin/nitro-tpm-attest` (package `aws-nitro-tpm-tools`),
   * GCP: `ellmender-gcp-quote`, built from `gcp-attest/` using Google’s go-tpm-tools,
 * contain `/usr/lib/ellmender/platform.env` with `ELLMENDER_PLATFORM=aws-nitro-tpm` or
@@ -37,7 +39,7 @@ only the platform file and the attestation tool differ. The image must:
 * provide **no interactive access**: no sshd, no guest agents (no SSM agent, no EC2 Instance
   Connect, no Google guest agent or OS Login), no getty on any console, no cloud-init /
   startup-script handling. Instance metadata and user data are read only by the worker, as boot
-  information (job id and supervisor URL),
+  information (job id, supervisor URL and role),
 * make **every writable location** either memory or the encrypted scratch disk. The funder can
   snapshot every disk of the running VM, and tools and the agent may write anything anywhere, so
   this is not left to them. The worker checks it (`crates/worker/src/storage.rs`) once,
@@ -131,13 +133,14 @@ boot it. Any machine type that supports Shielded VM works, including small and c
 [worker]
 gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
 gcp_machine_type = "e2-standard-4"
-scratch_disk_gb = 100   # encrypted scratch disk, attached to every worker (AWS: gp3, GCP: pd-balanced)
+gcp_proxy_machine_type = "e2-small"
+scratch_disk_gb = 100   # encrypted scratch disk of the sandbox VM (AWS: gp3, GCP: pd-balanced)
 
 [gcp_attestation]
 reference_measurements = [ { "4" = "<sha256 hex>" } ]
 ```
 
 To get the reference measurements, boot the exact signed image once and read the quoted
-SHA-256 PCRs from the worker's `attesting with SHA-256 PCR4=… PCR7=… PCR11=…` line on the serial
+SHA-256 PCRs from the worker's `attesting as proxy with SHA-256 PCR4=… PCR7=… PCR8=… PCR11=…` line on the serial
 console (it is logged before the supervisor checks the quote, so a boot without a job works). Compare the readings with the boot measurements of the release artifact
 before pinning them in the supervisor configuration.

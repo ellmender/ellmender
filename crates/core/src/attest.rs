@@ -42,6 +42,21 @@ pub fn match_reference(references: &[std::collections::BTreeMap<String, String>]
         .map(|r| r.iter().map(|(i, v)| format!("pcr{i}={v}")).collect::<Vec<_>>().join(","))
 }
 
+/// The PCR that a sandbox VM extends after it has attested and before it runs any untrusted code.
+///
+/// Sandbox VMs boot the same image as proxy VMs and run code that anyone may have written, as
+/// root, with access to the TPM. A PCR cannot be reset without a reboot, so requiring it to be
+/// zero means that such code can never attest: not as another job's worker, nor as a proxy.
+/// Boot leaves PCR 8 alone (only GRUB uses it; the images boot a unified kernel image).
+pub const TAINT_PCR: u32 = 8;
+
+/// Refuse evidence of a VM that has run untrusted code since it booted.
+pub fn ensure_untainted(pcrs: &std::collections::BTreeMap<u64, String>) -> Result<()> {
+    let value = pcrs.get(&(TAINT_PCR as u64)).with_context(|| format!("evidence lacks PCR{TAINT_PCR}"))?;
+    ensure!(!value.is_empty() && value.bytes().all(|b| b == b'0'), "this VM has run untrusted code (PCR{TAINT_PCR}={value})");
+    Ok(())
+}
+
 /// SHA-256 fingerprint of the AWS Nitro attestation root certificate (Root-G1, commercial
 /// partitions), as published in the EC2 user guide ("Validate a NitroTPM Attestation Document").
 pub const AWS_NITRO_ROOT_G1_SHA256: &str = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b";
@@ -163,6 +178,7 @@ pub fn verify_nitrotpm_document(
         .iter()
         .filter_map(|(k, v)| Some((u64::try_from(k.as_integer()?).ok()?, hex::encode(v.as_bytes()?))))
         .collect();
+    ensure_untainted(&pcrs)?;
     let Some(measurement) = match_reference(&policy.reference_measurements, &pcrs) else {
         bail!(
             "instance is not running a published ellmender worker AMI (PCR4={}, PCR7={}, PCR12={})",
@@ -257,8 +273,12 @@ mod nitrotpm_tests {
     }
 
     fn document(pki: &Pki, nonce: &[u8], user_data: &[u8], pcr4: u8, now: i64) -> Vec<u8> {
+        document_with(pki, nonce, user_data, pcr4, 0, now)
+    }
+
+    fn document_with(pki: &Pki, nonce: &[u8], user_data: &[u8], pcr4: u8, pcr8: u8, now: i64) -> Vec<u8> {
         let pcrs: Vec<(Value, Value)> =
-            [(4u8, pcr4), (7, 7), (12, 12)].iter().map(|(i, b)| (Value::from(*i as u64), Value::Bytes(vec![*b; 48]))).collect();
+            [(4u8, pcr4), (7, 7), (8, pcr8), (12, 12)].iter().map(|(i, b)| (Value::from(*i as u64), Value::Bytes(vec![*b; 48]))).collect();
         let payload = Value::Map(vec![
             (Value::Text("module_id".into()), Value::Text("i-0123".into())),
             (Value::Text("timestamp".into()), Value::from((now * 1000) as u64)),
@@ -326,6 +346,9 @@ mod nitrotpm_tests {
         assert!(verify_nitrotpm_document(&doc, &p, &nonce, &pk, now + 3600).is_err(), "stale");
         let other_ami = document(&pki, &nonce, &pk, 5, now);
         assert!(verify_nitrotpm_document(&other_ami, &p, &nonce, &pk, now).is_err(), "unpublished AMI");
+        let tainted = document_with(&pki, &nonce, &pk, 4, 1, now);
+        let e = verify_nitrotpm_document(&tainted, &p, &nonce, &pk, now).unwrap_err();
+        assert!(e.to_string().contains("untrusted code"), "{e}");
         let mut wrong_root = p.clone();
         wrong_root.root_cert_sha256 = AWS_NITRO_ROOT_G1_SHA256.into();
         assert!(verify_nitrotpm_document(&doc, &wrong_root, &nonce, &pk, now).is_err(), "root pin");

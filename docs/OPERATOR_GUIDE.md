@@ -58,7 +58,8 @@ produces both outputs:
 
 * **GCP**: a GCE image (`worker.gcp_image`) accessible from the sponsor project and the image's
   reference PCRs (typically PCR4) in `gcp_attestation`. Any Shielded VM machine type
-  works (`worker.gcp_machine_type`, default `e2-standard-4`).
+  works (`worker.gcp_machine_type` for the sandbox VM, default `e2-standard-4`;
+  `worker.gcp_proxy_machine_type` for the proxy VM, default `e2-small`).
 * **AWS**: a public attestable AMI per supported region (`worker.aws_amis`), plus its reference
   measurements (PCR4 + PCR12, or PCR7 with a custom Secure Boot database) in `aws_attestation`.
   The AWS Nitro root fingerprint is built in.
@@ -100,12 +101,14 @@ together: a worker refuses to run under a supervisor with a different constituti
 
 ## 6. Local development
 
-`insecure_dev_mode = true` launches no VMs and accepts unattested workers. Run the worker by
-hand:
+`insecure_dev_mode = true` launches no VMs and accepts unattested workers. Run both
+workers of a job by hand:
 
 ```sh
-ellmender-worker --job-id <id from the supervisor log> --supervisor-url http://127.0.0.1:8080 \
-  --platform insecure-dev --workdir /tmp/work
+ellmender-worker --role proxy --job-id <id from the supervisor log> --supervisor-url http://127.0.0.1:8080 \
+  --platform insecure-dev --workdir /tmp/proxy
+ellmender-worker --role sandbox --job-id <the same id> --supervisor-url http://127.0.0.1:8080 \
+  --platform insecure-dev --workdir /tmp/work --no-isolation   # commands run as you, unconfined
 ```
 
 Audit records of such jobs say `UNATTESTED`. Never enable this on a public deployment.

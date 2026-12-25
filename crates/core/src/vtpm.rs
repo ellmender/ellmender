@@ -304,6 +304,7 @@ fn verify_quote(
     ensure!(pcr_digest(&ev.pcrs, &quote.pcrs)? == quote.pcr_digest, "reported PCR values do not match the quote");
     let quoted: BTreeMap<u64, String> =
         quote.pcrs.iter().map(|i| (*i as u64, ev.pcrs[i].to_ascii_lowercase())).collect();
+    crate::attest::ensure_untainted(&quoted)?;
     let measurement = policy.reference_measurements.iter()
         .filter(|reference| reference.contains_key("4") || reference.contains_key("11"))
         .find_map(|reference| match_reference(std::slice::from_ref(reference), &quoted));
@@ -418,8 +419,14 @@ mod tests {
         q
     }
 
-    fn pcrs(pcr4: u8) -> BTreeMap<u32, String> {
+    fn all_pcrs(pcr4: u8) -> BTreeMap<u32, String> {
         QUOTED_PCRS.map(|i| (i, hex::encode([if i == 4 { pcr4 } else { i as u8 }; 32]))).collect()
+    }
+
+    fn pcrs(pcr4: u8) -> BTreeMap<u32, String> {
+        let mut m = all_pcrs(pcr4);
+        m.insert(crate::attest::TAINT_PCR, hex::encode([0; 32]));
+        m
     }
 
     fn evidence(p: &Pki, nonce: &[u8], pcr_values: &BTreeMap<u32, String>) -> GceEvidence {
@@ -500,6 +507,7 @@ mod tests {
 
         fails(check(&evidence(&p, &[8; 32], &pcrs(0xaa)), "funder-proj", "ellmender-worker-1"), "nonce does not bind");
         fails(check(&evidence(&p, &nonce, &pcrs(0xbb)), "funder-proj", "ellmender-worker-1"), "not running a published");
+        fails(check(&evidence(&p, &nonce, &all_pcrs(0xaa)), "funder-proj", "ellmender-worker-1"), "untrusted code");
         fails(check(&good, "other-proj", "ellmender-worker-1"), "not the funder");
         fails(check(&good, "funder-proj", "ellmender-worker-2"), "another instance");
 

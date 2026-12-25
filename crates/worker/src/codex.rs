@@ -4,8 +4,7 @@
 //! that could read files or execute code turned off (no shell, no image viewer, no web search,
 //! read-only sandbox, no approvals). Its only tools are ellmender's toolbox, served over MCP by
 //! `ellmender-worker mcp-bridge`, which forwards each call over a private Unix socket to this
-//! process. So repository code still runs only inside the bubblewrap sandbox of the `bash` tool,
-//! which cannot see Codex's login (`auth.json`) or the socket.
+//! process. All of this is on the proxy VM; repository code runs only on the sandbox VM.
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -22,8 +21,7 @@ use crate::journal::Journal;
 use crate::tools::Toolbox;
 use crate::supervisor::Supervisor;
 
-/// Private directory for Codex's home and the tool socket. `/run` is a tmpfs, and the bash
-/// sandbox does not mount it.
+/// Private directory for Codex's home and the tool socket. `/run` is a tmpfs.
 const RUNTIME_DIR: &str = "/run/ellmender-codex";
 const CODEX: &str = "/usr/bin/codex";
 /// Features that would give the model a way around the toolbox, or that do not belong in an
@@ -161,22 +159,18 @@ fn parse_event(line: &str) -> Event {
     }
 }
 
-/// How the job ended, for the shared wrap-up in `main.rs`.
-pub struct Outcome {
-    pub stop_reason: String,
-    pub interrupted: bool,
-}
-
+/// Run Codex until it is done. Returns why it stopped, if not because the job is finished.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     worker_exe: &Path,
     sup: &Supervisor,
     spec: &JobSpec,
     system: &str,
     kickoff: &str,
+    workdir: &Path,
     tb: &mut Toolbox,
-    preempted: &mut tokio::sync::watch::Receiver<bool>,
     journal: &mut Journal,
-) -> Result<Outcome> {
+) -> Result<String> {
     let LlmCredentials::Chatgpt { codex_auth } = &spec.llm.creds else { bail!("not a ChatGPT job") };
     let model = ellmender_core::policy::model(&spec.llm.model)?;
     let dir = PathBuf::from(RUNTIME_DIR);
@@ -192,7 +186,7 @@ pub async fn run(
 
     let mut child = tokio::process::Command::new(CODEX)
         .args(["exec", "--json", "--strict-config", "--skip-git-repo-check", "--no-subagents", "-"])
-        .current_dir(&tb.work)
+        .current_dir(workdir)
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env("HOME", &dir)
@@ -230,22 +224,17 @@ pub async fn run(
         tail.into_iter().collect::<Vec<_>>().join("\n")
     });
 
-    let mut out = Outcome { stop_reason: String::new(), interrupted: false };
+    let mut stop_reason = String::new();
     journal.push(json!({"role": "user", "content": [{"type": "text", "text": kickoff}]}));
     let mut failure: Option<String> = None;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs((spec.deadline - now_unix() - 300).max(0) as u64);
     let mut finish_grace: Option<tokio::time::Instant> = None;
-    let mut during_call = preempted.clone();
     let status = loop {
         let grace = finish_grace.unwrap_or(deadline);
         tokio::select! {
             status = child.wait() => break Some(status?),
-            _ = preempted.wait_for(|p| *p) => {
-                out.interrupted = true;
-                break None;
-            }
             _ = tokio::time::sleep_until(deadline) => {
-                out.stop_reason = "deadline reached".into();
+                stop_reason = "deadline reached".into();
                 break None;
             }
             _ = tokio::time::sleep_until(grace), if finish_grace.is_some() => break None,
@@ -256,10 +245,7 @@ pub async fn run(
                 while let Ok(event) = events.try_recv() {
                     record(event, journal, &mut failure);
                 }
-                if !serve_call(stream, tb, sup, journal, &mut during_call).await? {
-                    out.interrupted = true;
-                    break None;
-                }
+                serve_call(stream, tb, sup, journal).await?;
                 if tb.finished.is_some() && finish_grace.is_none() {
                     // Let Codex write its last message, but do not wait for it indefinitely.
                     finish_grace = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(120));
@@ -276,8 +262,8 @@ pub async fn run(
     while let Ok(event) = events.try_recv() {
         record(event, journal, &mut failure);
     }
-    if out.stop_reason.is_empty() && tb.finished.is_none() && !out.interrupted {
-        out.stop_reason = match (failure, status) {
+    if stop_reason.is_empty() && tb.finished.is_none() {
+        stop_reason = match (failure, status) {
             (Some(msg), _) => format!("Codex stopped: {msg}"),
             (None, Some(s)) if !s.success() => {
                 let tail = stderr_tail.await.unwrap_or_default();
@@ -287,7 +273,7 @@ pub async fn run(
         };
     }
     let _ = tokio::fs::remove_dir_all(&dir).await;
-    Ok(out)
+    Ok(stop_reason)
 }
 
 fn record(event: Event, journal: &mut Journal, failure: &mut Option<String>) {
@@ -303,15 +289,13 @@ fn record(event: Event, journal: &mut Journal, failure: &mut Option<String>) {
 
 /// Run one tool call from the bridge, publishing the transcript first if the call has an effect
 /// outside the VM. Organization actions are decided by the supervisor right away, and its
-/// decision is part of the tool result. Returns `false` if the VM is being reclaimed; that
-/// cancels the tool, but never a report in flight, which would then be published twice.
+/// decision is part of the tool result.
 async fn serve_call(
     stream: tokio::net::UnixStream,
     tb: &mut Toolbox,
     sup: &Supervisor,
     journal: &mut Journal,
-    preempted: &mut tokio::sync::watch::Receiver<bool>,
-) -> Result<bool> {
+) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut line = String::new();
     BufReader::new(read).read_line(&mut line).await?;
@@ -323,8 +307,7 @@ async fn serve_call(
     if tb.has_external_effect(&name, &input) {
         progress(sup, journal, vec![]).await?;
     }
-    let Some(outcome) = crate::unless_preempted(preempted, tb.call(&name, &input)).await else { return Ok(false) };
-    let (mut text, is_error) = match outcome {
+    let (mut text, is_error) = match tb.call(&name, &input).await {
         Ok(t) => (t, false),
         Err(e) => (format!("error: {e:#}"), true),
     };
@@ -337,7 +320,7 @@ async fn serve_call(
     let mut reply = serde_json::to_vec(&json!({"text": text, "is_error": is_error}))?;
     reply.push(b'\n');
     write.write_all(&reply).await?;
-    Ok(true)
+    Ok(())
 }
 
 /// Send the transcript so far (and any organization actions).
@@ -458,11 +441,10 @@ mod flush_tests {
     use ellmender_core::protocol::{Report, ReportAck};
     use ellmender_core::seal::Direction;
 
-    async fn call(tb: &mut Toolbox, sup: &Supervisor, journal: &mut Journal, name: &str, input: Value) -> Result<bool> {
+    async fn call(tb: &mut Toolbox, sup: &Supervisor, journal: &mut Journal, name: &str, input: Value) -> Result<()> {
         let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
         client.write_all(format!("{}\n", json!({"name": name, "arguments": input})).as_bytes()).await.unwrap();
-        let (_tx, mut preempted) = tokio::sync::watch::channel(false);
-        serve_call(server, tb, sup, journal, &mut preempted).await
+        serve_call(server, tb, sup, journal).await
     }
 
     #[tokio::test]
@@ -486,10 +468,10 @@ mod flush_tests {
             seen.unwrap()
         });
         let mut tb = Toolbox {
-            work: work.clone(),
             org: "ellmender".into(),
             sup: sup.clone(),
-            sandbox: false,
+            sandbox: crate::sandbox::tests::local(sup.clone(), &work, String::new()).await,
+            clones: Default::default(),
             pending_org_actions: vec![],
             finished: None,
         };
@@ -497,11 +479,11 @@ mod flush_tests {
         journal.usage.output_tokens = 5;
 
         // Local work stays local ...
-        assert!(call(&mut tb, &sup, &mut journal, "write_file", json!({"path": "a", "content": "x"})).await.unwrap());
+        call(&mut tb, &sup, &mut journal, "write_file", json!({"path": "a", "content": "x"})).await.unwrap();
         assert!(!journal.is_sent(0));
         // ... until a call with an external effect, which waits for the report.
         let touch = json!({"command": "touch marker", "network": true});
-        assert!(call(&mut tb, &sup, &mut journal, "bash", touch.clone()).await.unwrap());
+        call(&mut tb, &sup, &mut journal, "bash", touch.clone()).await.unwrap();
         assert!(marker.exists());
         let (report, effect_happened) = stub.await.unwrap();
         assert!(!effect_happened);

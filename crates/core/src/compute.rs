@@ -1,4 +1,8 @@
 //! Launch and tear down attested worker VMs in the funder's cloud account.
+//!
+//! A job runs on two VMs, booted from the same image: the small **proxy** VM holds the job's
+//! credentials and runs the agent loop; the **sandbox** VM runs the tools, and with them code that
+//! anyone may have written, and holds no credentials.
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
@@ -15,16 +19,23 @@ pub struct WorkerRelease {
     /// `projects/ellmender-releases/global/images/ellmender-worker-1-0-0` (UEFI, Shielded VM
     /// compatible, no guest agent). Its reference PCRs are in the supervisor config.
     pub gcp_image: String,
-    /// Any machine type that supports Shielded VM works (nearly all of them, e2 included).
+    /// Machine type of the sandbox VM, which builds and tests. Any machine type that supports
+    /// Shielded VM works (nearly all of them, e2 included).
     #[serde(default = "default_gcp_machine")]
     pub gcp_machine_type: String,
+    /// Machine type of the proxy VM. It mostly waits for the model.
+    #[serde(default = "default_gcp_proxy_machine")]
+    pub gcp_proxy_machine_type: String,
     /// Public *attestable* AMI per AWS region (UEFI boot, NitroTPM v2.0, no interactive access)
     /// that boots straight into the worker. Its reference PCRs are in the supervisor config.
     #[serde(default)]
     pub aws_amis: std::collections::BTreeMap<String, String>,
     #[serde(default = "default_aws_instance")]
     pub aws_instance_type: String,
-    /// Size of the blank scratch disk attached to every worker. The image encrypts it with a key
+    #[serde(default = "default_aws_proxy_instance")]
+    pub aws_proxy_instance_type: String,
+    /// Size of the blank scratch disk attached to the sandbox VM (the proxy VM gets a small one).
+    /// The image encrypts it with a key
     /// generated at boot (`deploy/worker-image`), so snapshots of it are unreadable.
     #[serde(default = "default_scratch_disk_gb")]
     pub scratch_disk_gb: u32,
@@ -43,9 +54,47 @@ fn default_gcp_machine() -> String {
     "e2-standard-4".into()
 }
 
+fn default_gcp_proxy_machine() -> String {
+    "e2-small".into()
+}
+
+fn default_aws_proxy_instance() -> String {
+    "t3.small".into()
+}
+
 fn default_aws_instance() -> String {
     // Any Nitro instance type with NitroTPM support works; Graviton1/2, Xen, Mac and bare metal don't.
     "m7i.xlarge".into()
+}
+
+/// What a VM of a job is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Runs the agent loop and holds the credentials. Never runs untrusted code.
+    Proxy = 1,
+    /// Runs untrusted code. Holds no credentials.
+    Sandbox = 2,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Proxy => "proxy",
+            Role::Sandbox => "sandbox",
+        }
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "proxy" => Ok(Role::Proxy),
+            "sandbox" => Ok(Role::Sandbox),
+            other => bail!("unknown role {other:?}"),
+        }
+    }
 }
 
 /// Information the worker needs on boot. Non-secret: it is visible to the funder.
@@ -53,6 +102,29 @@ fn default_aws_instance() -> String {
 pub struct BootInfo {
     pub job_id: String,
     pub supervisor_url: String,
+    pub role: Role,
+}
+
+/// One VM to launch.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub boot: BootInfo,
+    /// 1 for the job's first VM of this role, then counting up.
+    pub number: u32,
+    pub spot: bool,
+    pub max_runtime_secs: u64,
+}
+
+/// The proxy needs little space, but the image requires a scratch disk.
+const PROXY_SCRATCH_DISK_GB: u32 = 10;
+
+impl WorkerRelease {
+    fn disk_gb(&self, role: Role) -> u32 {
+        match role {
+            Role::Proxy => PROXY_SCRATCH_DISK_GB,
+            Role::Sandbox => self.scratch_disk_gb,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,8 +134,9 @@ pub enum InstanceHandle {
     Aws { region: String, instance_id: String },
 }
 
-pub fn instance_name(job_id: &str) -> String {
-    format!("ellmender-worker-{}", &job_id[..job_id.len().min(40)]).to_ascii_lowercase()
+/// Unique per VM: a replacement never waits for, or is mistaken for, its predecessor.
+pub fn instance_name(job_id: &str, role: Role, number: u32) -> String {
+    format!("ellmender-{}-{}-{number}", role.name(), &job_id[..job_id.len().min(40)]).to_ascii_lowercase()
 }
 
 /// Create a Shielded VM from the published worker image. The VM proves what it booted with a
@@ -75,21 +148,24 @@ pub async fn launch_gcp(
     token: &GcpToken,
     zone: &str,
     release: &WorkerRelease,
-    boot: &BootInfo,
-    max_runtime_secs: u64,
-    spot: bool,
+    launch: &Launch,
 ) -> Result<InstanceHandle> {
     validate_gcp_zone(zone)?;
-    let name = instance_name(&boot.job_id);
+    let boot = &launch.boot;
+    let name = instance_name(&boot.job_id, boot.role, launch.number);
+    let machine_type = match boot.role {
+        Role::Proxy => &release.gcp_proxy_machine_type,
+        Role::Sandbox => &release.gcp_machine_type,
+    };
     let project = &token.project_id;
     let body = serde_json::json!({
         "name": name,
-        "machineType": format!("zones/{zone}/machineTypes/{}", release.gcp_machine_type),
+        "machineType": format!("zones/{zone}/machineTypes/{machine_type}"),
         "shieldedInstanceConfig": {"enableSecureBoot": true, "enableVtpm": true, "enableIntegrityMonitoring": true},
         "scheduling": {
-            "provisioningModel": if spot { "SPOT" } else { "STANDARD" },
+            "provisioningModel": if launch.spot { "SPOT" } else { "STANDARD" },
             "automaticRestart": false,
-            "maxRunDuration": {"seconds": max_runtime_secs.to_string()},
+            "maxRunDuration": {"seconds": launch.max_runtime_secs.to_string()},
             "instanceTerminationAction": "DELETE",
         },
         "disks": [
@@ -102,7 +178,7 @@ pub async fn launch_gcp(
                 "autoDelete": true,
                 "deviceName": GCP_SCRATCH_DEVICE_NAME,
                 "initializeParams": {
-                    "diskSizeGb": release.scratch_disk_gb.to_string(),
+                    "diskSizeGb": release.disk_gb(boot.role).to_string(),
                     "diskType": format!("zones/{zone}/diskTypes/pd-balanced"),
                 },
             },
@@ -113,6 +189,7 @@ pub async fn launch_gcp(
         "metadata": {"items": [
             {"key": "ellmender-job-id", "value": boot.job_id},
             {"key": "ellmender-supervisor-url", "value": boot.supervisor_url},
+            {"key": "ellmender-role", "value": boot.role.name()},
             // Defence in depth; the image has no guest agent or serial getty anyway.
             {"key": "serial-port-enable", "value": "false"},
             {"key": "block-project-ssh-keys", "value": "true"},
@@ -134,9 +211,13 @@ pub async fn launch_aws(
     http: &reqwest::Client,
     creds: &AwsCredentials,
     release: &WorkerRelease,
-    boot: &BootInfo,
-    spot: bool,
+    launch: &Launch,
 ) -> Result<InstanceHandle> {
+    let boot = &launch.boot;
+    let instance_type = match boot.role {
+        Role::Proxy => &release.aws_proxy_instance_type,
+        Role::Sandbox => &release.aws_instance_type,
+    };
     let region = &creds.region;
     let ami = release
         .aws_amis
@@ -147,7 +228,7 @@ pub async fn launch_aws(
         ("Action", "RunInstances".into()),
         ("Version", "2016-11-15".into()),
         ("ImageId", ami.clone()),
-        ("InstanceType", release.aws_instance_type.clone()),
+        ("InstanceType", instance_type.clone()),
         ("MinCount", "1".into()),
         ("MaxCount", "1".into()),
         ("InstanceInitiatedShutdownBehavior", "terminate".into()),
@@ -157,14 +238,14 @@ pub async fn launch_aws(
         ("TagSpecification.1.Tag.1.Key", "ellmender-job".into()),
         ("TagSpecification.1.Tag.1.Value", boot.job_id.clone()),
         ("TagSpecification.1.Tag.2.Key", "Name".into()),
-        ("TagSpecification.1.Tag.2.Value", instance_name(&boot.job_id)),
+        ("TagSpecification.1.Tag.2.Value", instance_name(&boot.job_id, boot.role, launch.number)),
         // Blank scratch disk, encrypted by the image with a key generated at boot.
         ("BlockDeviceMapping.1.DeviceName", AWS_SCRATCH_DEVICE_NAME.into()),
-        ("BlockDeviceMapping.1.Ebs.VolumeSize", release.scratch_disk_gb.to_string()),
+        ("BlockDeviceMapping.1.Ebs.VolumeSize", release.disk_gb(boot.role).to_string()),
         ("BlockDeviceMapping.1.Ebs.VolumeType", "gp3".into()),
         ("BlockDeviceMapping.1.Ebs.DeleteOnTermination", "true".into()),
     ];
-    if spot {
+    if launch.spot {
         params.push(("InstanceMarketOptions.MarketType", "spot".into()));
         params.push(("InstanceMarketOptions.SpotOptions.SpotInstanceType", "one-time".into()));
         params.push(("InstanceMarketOptions.SpotOptions.InstanceInterruptionBehavior", "terminate".into()));

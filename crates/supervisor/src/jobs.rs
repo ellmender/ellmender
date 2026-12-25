@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use ellmender_core::compute::{self, BootInfo};
+use ellmender_core::compute::{self, BootInfo, InstanceHandle, Launch, Role};
 use ellmender_core::envelope::ThreadKind;
 use ellmender_core::github::{render_thread, Gh, StartingPoint, Thread};
 use ellmender_core::policy::ComputeChoice;
@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::audit::{self, Ledger, Takedowns};
 use crate::grants::Grant;
-use crate::state::{AppState, Finishing, Job};
+use crate::state::{AppState, Finishing, Job, Sandbox};
 use crate::store::Expect;
 use crate::webhook::Post;
 
@@ -298,6 +298,7 @@ async fn start_inner(
         deadline,
         max_llm_usd: remaining_usd,
         instance: None,
+        sandbox: Sandbox { number: 1, ..Default::default() },
         session: None,
         attested: None,
         github_repos: Vec::new(),
@@ -312,52 +313,116 @@ async fn start_inner(
     };
     // Record first, so that the tick can clean up whatever happens next.
     anyhow::ensure!(save(state, &mut job, Expect::Absent).await?, "job id collision");
-    match launch_worker(state, &job).await {
-        Ok(handle) => {
-            update(state, &job_id, |j| {
-                j.instance = handle.clone();
-                true
-            })
-            .await?;
-            Ok(())
-        }
-        Err(e) => {
-            finish(state, &job_id, &format!("The worker could not be launched: {e:#}"), false).await?;
-            Err(e)
-        }
+    if let Err(e) = launch_both(state, &job).await {
+        finish(state, &job_id, &format!("The worker could not be launched: {e:#}"), false).await?;
+        return Err(e);
     }
+    Ok(())
 }
 
-/// Most workers that may be started for a job (first attempt plus resumes).
+/// Most proxy VMs that may be started for a job (first attempt plus resumes).
 const MAX_ATTEMPTS: u32 = 4;
+/// Most sandbox VMs that may be lost before a job gets no other.
+const MAX_SANDBOX_LOSSES: u32 = 6;
 /// A job is not resumed with less time than this left.
 const MIN_RESUME_SECS: i64 = 15 * 60;
 /// A job whose worker VM has not been recorded after this long failed to launch.
 const LAUNCH_GRACE_SECS: i64 = 10 * 60;
 
-/// Start a worker VM for the job's current attempt. `None` in insecure dev mode.
-async fn launch_worker(state: &AppState, job: &Job) -> Result<Option<compute::InstanceHandle>> {
+/// Start the job's current proxy or sandbox VM. `None` in insecure dev mode.
+async fn launch(state: &AppState, job: &Job, role: Role) -> Result<Option<InstanceHandle>> {
     let cfg = &state.cfg;
+    let (number, spot) = match role {
+        Role::Proxy => (job.attempts, false),
+        Role::Sandbox => (job.sandbox.number, job.use_spot()),
+    };
     if cfg.insecure_dev_mode {
-        tracing::warn!(job = %job.id, attempt = job.attempts, "insecure_dev_mode: not launching a VM; start the worker manually");
+        tracing::warn!(job = %job.id, role = role.name(), number, "insecure_dev_mode: not launching a VM; start the worker manually");
         return Ok(None);
     }
-    let boot = BootInfo { job_id: job.id.clone(), supervisor_url: cfg.public_url.clone() };
-    let spot = job.use_spot();
-    let remaining = (job.deadline - now_unix()).max(60) as u64;
+    let launch = Launch {
+        boot: BootInfo { job_id: job.id.clone(), supervisor_url: cfg.public_url.clone(), role },
+        number,
+        spot,
+        max_runtime_secs: (job.deadline - now_unix()).max(60) as u64,
+    };
     let handle = match job.secret.compute {
         ComputeChoice::Gcp => {
             let g = job.secret.gcp.as_ref().context("GCP credentials missing")?;
             let token = gcp_token(state, job).await?.context("GCP token")?;
-            compute::launch_gcp(&state.http, &token, &g.zone, &cfg.worker, &boot, remaining, spot).await?
+            compute::launch_gcp(&state.http, &token, &g.zone, &cfg.worker, &launch).await?
         }
-        ComputeChoice::Aws => compute::launch_aws(&state.http, job.secret.aws.as_ref().context("AWS credentials missing")?, &cfg.worker, &boot, spot).await?,
+        ComputeChoice::Aws => {
+            compute::launch_aws(&state.http, job.secret.aws.as_ref().context("AWS credentials missing")?, &cfg.worker, &launch).await?
+        }
     };
-    tracing::info!(job = %job.id, attempt = job.attempts, spot, "worker launched");
+    tracing::info!(job = %job.id, role = role.name(), number, spot, "VM launched");
     Ok(Some(handle))
 }
 
-async fn terminate(state: &AppState, job: &Job, handle: &compute::InstanceHandle) {
+/// Start both VMs of a job (as recorded in `job`) and record them, also if only one started, so
+/// that finishing the job terminates it.
+async fn launch_both(state: &AppState, job: &Job) -> Result<()> {
+    let (proxy, sandbox) = tokio::join!(launch(state, job, Role::Proxy), launch(state, job, Role::Sandbox));
+    update(state, &job.id, |j| {
+        j.instance = proxy.as_ref().ok().cloned().flatten();
+        j.sandbox.instance = sandbox.as_ref().ok().cloned().flatten();
+        true
+    })
+    .await?;
+    proxy.context("proxy VM")?;
+    sandbox.context("sandbox VM")?;
+    Ok(())
+}
+
+/// The proxy lost its sandbox VM `lost`: start another one, unless that has already happened.
+pub async fn replace_sandbox(state: &AppState, job_id: &str, lost: u32) -> Result<()> {
+    let mut old = None;
+    let mut replace = false;
+    let found = update(state, job_id, |j| {
+        (old, replace) = (None, false);
+        if j.finishing.is_some() || j.sandbox.number != lost || j.sandbox.unavailable.is_some() {
+            return false;
+        }
+        old = j.sandbox.instance.take();
+        j.interruptions += 1;
+        replace = j.interruptions <= MAX_SANDBOX_LOSSES;
+        j.sandbox = Sandbox {
+            number: lost + 1,
+            unavailable: (!replace).then(|| "too many sandbox VMs were lost".to_string()),
+            ..Default::default()
+        };
+        true
+    })
+    .await?;
+    let Some(job) = found else { return Ok(()) };
+    if let Some(h) = &old {
+        terminate(state, &job, h).await;
+    }
+    if !replace {
+        return Ok(());
+    }
+    tracing::info!(%job_id, number = job.sandbox.number, "replacing the sandbox VM");
+    let launched = launch(state, &job, Role::Sandbox).await;
+    let mut recorded = false;
+    update(state, job_id, |j| {
+        recorded = j.finishing.is_none() && j.sandbox.number == job.sandbox.number;
+        if recorded {
+            match &launched {
+                Ok(handle) => j.sandbox.instance = handle.clone(),
+                Err(e) => j.sandbox.unavailable = Some(format!("no other sandbox VM could be started: {e:#}")),
+            }
+        }
+        recorded
+    })
+    .await?;
+    if let (false, Ok(Some(h))) = (recorded, &launched) {
+        terminate(state, &job, h).await; // the job ended meanwhile
+    }
+    Ok(())
+}
+
+async fn terminate(state: &AppState, job: &Job, handle: &InstanceHandle) {
     let token = match gcp_token(state, job).await {
         Ok(t) => t,
         Err(e) => {
@@ -407,10 +472,10 @@ pub async fn tick(state: &Arc<AppState>) -> Result<()> {
     Ok(())
 }
 
-/// Continue an interrupted job on a fresh VM (on-demand after two interruptions), if it is
-/// still at `attempt` (so that a worker's report and the tick don't both resume it).
+/// Continue a job whose proxy VM was lost on two fresh VMs, if it is still at `attempt` (so that
+/// it is not resumed twice).
 pub async fn resume(state: &Arc<AppState>, job_id: &str, attempt: u32, reason: &str) -> Result<()> {
-    let mut old_handle = None;
+    let mut old_handles = Vec::new();
     let mut give_up = None;
     let mut changed = false;
     let claimed = update(state, job_id, |j| {
@@ -419,12 +484,12 @@ pub async fn resume(state: &Arc<AppState>, job_id: &str, attempt: u32, reason: &
             return false;
         }
         changed = true;
-        old_handle = j.instance.take();
+        old_handles = j.instance.take().into_iter().chain(j.sandbox.instance.take()).collect();
+        j.sandbox = Sandbox { number: j.sandbox.number + 1, ..Default::default() };
         j.session = None;
         j.attested = None;
         let attempt_usage = std::mem::take(&mut j.usage);
         j.usage_base.add(&attempt_usage);
-        j.interruptions += 1;
         let out_of_time = j.deadline - now_unix() < MIN_RESUME_SECS;
         give_up = if out_of_time {
             Some("too little time is left")
@@ -443,25 +508,18 @@ pub async fn resume(state: &Arc<AppState>, job_id: &str, attempt: u32, reason: &
     if !changed {
         return Ok(()); // finished meanwhile, or another caller already resumed this attempt
     }
-    // Make sure the old worker is gone before another one may attest for this job.
-    if let Some(h) = &old_handle {
+    // Make sure the old proxy is gone before another one may attest for this job.
+    for h in &old_handles {
         terminate(state, &job, h).await;
     }
     if let Some(why) = give_up {
         return finish(state, job_id, &format!("The worker was interrupted ({reason}) and the job was stopped because {why}."), false).await;
     }
     tracing::info!(%job_id, attempt = job.attempts, reason, "resuming job");
-    match launch_worker(state, &job).await {
-        Ok(handle) => {
-            update(state, job_id, |j| {
-                j.instance = handle.clone();
-                true
-            })
-            .await?;
-            Ok(())
-        }
-        Err(e) => finish(state, job_id, &format!("The worker was interrupted ({reason}) and no replacement could be started: {e:#}"), false).await,
+    if let Err(e) = launch_both(state, &job).await {
+        return finish(state, job_id, &format!("The worker was interrupted ({reason}) and no replacement could be started: {e:#}"), false).await;
     }
+    Ok(())
 }
 
 /// A condensed, text-only account of earlier attempts for a resumed worker. Thinking blocks are
@@ -529,7 +587,7 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
     let Some((job, _)) = load(state, job_id).await? else { return Ok(()) };
     let Some(fin) = job.finishing.clone() else { return Ok(()) };
     let cfg = &state.cfg;
-    if let Some(handle) = &job.instance {
+    for handle in job.instance.iter().chain(&job.sandbox.instance) {
         terminate(state, &job, handle).await;
     }
     let compute_secs = fin.at - job.started_at;
@@ -572,9 +630,12 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
     })
     .await?;
     if claimed {
+        let attested = |a: &Option<ellmender_core::attest::AttestedWorker>| {
+            a.as_ref().map(|a| format!("{} {}", a.platform, a.measurement)).unwrap_or_else(|| "none".into())
+        };
         let result = format!(
             "# Result of job `{job_id}`\n\n- finished by: {}\n- estimated LLM cost: ${usd:.2}\n- tokens: {} in / {} out / {} cache-read\n\
-             - compute: {} min\n- worker attempts: {} ({} interruptions)\n- attested worker: `{}`\n\n## Summary\n\n{}\n",
+             - compute: {} min\n- proxy VMs: {}, sandbox VMs lost: {}\n- attested proxy: `{}`\n- attested sandbox: `{}`\n\n## Summary\n\n{}\n",
             if fin.by_worker { "worker" } else { "supervisor" },
             total.input_tokens,
             total.output_tokens,
@@ -582,7 +643,8 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
             compute_secs / 60,
             job.attempts,
             job.interruptions,
-            job.attested.as_ref().map(|a| format!("{} {}", a.platform, a.measurement)).unwrap_or_else(|| "none".into()),
+            attested(&job.attested),
+            attested(&job.sandbox.attested),
             fin.summary,
         );
         let url = audit::write(&gh, cfg, &format!("{}/result.md", job.audit_dir), &result, &format!("job {job_id}: result")).await?;
@@ -715,6 +777,7 @@ pub(crate) mod store_tests {
             deadline: now_unix() + 3600,
             max_llm_usd: 5.0,
             instance: None,
+            sandbox: Sandbox { number: 1, ..Default::default() },
             session: None,
             attested: None,
             github_repos: vec![],
@@ -763,6 +826,37 @@ pub(crate) mod store_tests {
         assert!(!j.transcript_tail.is_empty() && j.transcript_tail.len() < 100);
         assert!(serde_json::to_vec(&j).unwrap().len() <= MAX_RECORD_JSON);
         assert_eq!(list(&state).await.unwrap().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn lost_sandboxes_are_replaced_once_and_not_forever() {
+        let path = std::env::temp_dir().join(format!("ellmender-sandbox-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut state = Arc::into_inner(test_state(path.clone())).unwrap();
+        state.cfg.insecure_dev_mode = true; // launches nothing
+        save(&state, &mut test_job("j1"), Expect::Absent).await.unwrap();
+        let state = &state;
+        let job = || async { load(state, "j1").await.unwrap().unwrap().0 };
+        update(state, "j1", |j| {
+            j.sandbox.endpoint = Some(crate::state::Endpoint { address: "10.0.0.1:1".into(), channel_key: [1; 32] });
+            true
+        })
+        .await
+        .unwrap();
+        replace_sandbox(state, "j1", 1).await.unwrap();
+        replace_sandbox(state, "j1", 1).await.unwrap(); // a repeated request changes nothing
+        let j = job().await;
+        assert_eq!((j.sandbox.number, j.interruptions), (2, 1));
+        assert!(j.sandbox.endpoint.is_none(), "the old key is void");
+        assert!(j.use_spot());
+        for n in 2..=MAX_SANDBOX_LOSSES {
+            replace_sandbox(state, "j1", n).await.unwrap();
+        }
+        let j = job().await;
+        assert!(!j.use_spot() && j.sandbox.unavailable.is_none());
+        replace_sandbox(state, "j1", j.sandbox.number).await.unwrap();
+        assert!(job().await.sandbox.unavailable.is_some());
         let _ = std::fs::remove_file(&path);
     }
 }

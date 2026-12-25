@@ -60,6 +60,31 @@ pub struct Finishing {
     pub published: bool,
 }
 
+/// The job's sandbox VM: runs the tools, holds no credentials, and may be replaced at any time.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Sandbox {
+    /// 1-based number of the current VM.
+    pub number: u32,
+    pub instance: Option<InstanceHandle>,
+    pub attested: Option<AttestedWorker>,
+    /// What the proxy needs to reach it, known once it has attested.
+    pub endpoint: Option<Endpoint>,
+    /// Why there will be no further VM.
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub address: String,
+    pub channel_key: [u8; 32],
+}
+
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Endpoint({})", self.address)
+    }
+}
+
 /// An in-flight job, kept (encrypted) in the state store between requests.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
@@ -74,18 +99,20 @@ pub struct Job {
     pub started_at: i64,
     pub deadline: i64,
     pub max_llm_usd: f64,
+    /// The proxy VM.
     pub instance: Option<InstanceHandle>,
-    /// Set once a worker has attested. A job accepts exactly one attested worker per attempt.
+    pub sandbox: Sandbox,
+    /// Set once the proxy has attested. A job accepts exactly one attested proxy per attempt.
     pub session: Option<Session>,
     pub attested: Option<AttestedWorker>,
     pub github_repos: Vec<String>,
-    /// Usage reported by the current worker (workers report cumulative usage for their attempt).
+    /// Usage reported by the current proxy (proxies report cumulative usage for their attempt).
     pub usage: Usage,
     /// Usage of earlier, interrupted attempts.
     pub usage_base: Usage,
-    /// 1-based number of the current worker attempt.
+    /// 1-based number of the current proxy VM.
     pub attempts: u32,
-    /// Spot interruptions so far.
+    /// Sandbox VMs lost so far (mostly spot reclamations).
     pub interruptions: u32,
     /// Recent transcript entries across attempts, used to brief a resumed worker.
     pub transcript_tail: Vec<serde_json::Value>,
@@ -107,7 +134,8 @@ impl Job {
         u
     }
 
-    /// Spot as requested by the grant, until it has been interrupted twice.
+    /// Whether the next sandbox VM is a spot VM: as the grant says, until two were lost. The proxy
+    /// never is: it is cheap, and losing it loses the agent's conversation.
     pub fn use_spot(&self) -> bool {
         self.header.spot && self.interruptions < 2
     }

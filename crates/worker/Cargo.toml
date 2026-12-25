@@ -16,5 +16,6 @@ tracing-subscriber.workspace = true
 clap.workspace = true
 base64.workspace = true
 hex.workspace = true
+libc = "0.2"
 toml.workspace = true
 time.workspace = true

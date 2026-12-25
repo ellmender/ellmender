@@ -7,9 +7,13 @@
   the GitHub App key of the organization and the envelope decryption key. It accepts grants,
   receives webhooks, publishes audit records, launches and attests workers, executes
   organization-level actions, and settles budgets. It never runs inference or repository code.
-* **Worker**: an attested VM in the funder's cloud account, booted from the published worker
-  image. It runs the agent loop with the grant's model, using the funder's LLM credentials and a
-  short-lived GitHub token that is scoped to the job.
+* **Worker**: two attested VMs per job in the funder's cloud account, booted from the same
+  published worker image:
+  * the **proxy VM** (small, never spot) runs the agent loop with the grant's model, using the
+    funder's LLM credentials and a short-lived GitHub token that is scoped to the job. It never
+    runs or parses repository content;
+  * the **sandbox VM** (large, spot by default) runs the tools: commands, files and local git
+    operations. It holds no credentials, and is assumed to be compromised by the code it runs.
 * **GitHub organization**: the ellmender's projects, the audit log and the ledgers.
 * **Funder**: anyone who gives a grant. **Beneficiary**: the GitHub user the grant pays for (may
   be the funder).
@@ -53,17 +57,17 @@
    repository. It contains the verbatim user prompt, the grant and its funding identities, the
    budget, the model, the constitution hash and the worker release. A comment in the thread links
    to it.
-6. **Launch** (`compute.rs`). On GCP: a Shielded VM (Secure Boot, vTPM, any machine type, hard
+6. **Launch** (`compute.rs`) of both VMs at the same time. On GCP: a Shielded VM (Secure Boot, vTPM, any machine type, hard
    `maxRunDuration`, deleted on termination, no service account) booted from the published worker
    image. On AWS: an EC2 instance from the published attestable worker AMI (UEFI, NitroTPM),
    terminated on power-off. Neither image offers interactive access (`deploy/worker-image`).
-   Each worker also gets a blank scratch disk, which the image encrypts with a key generated at
+   Each VM also gets a blank scratch disk, which the image encrypts with a key generated at
    boot. Before attesting, the worker checks that every mount is in memory, on the read-only
    dm-verity root or on that encrypted disk (`worker/src/storage.rs`). Tools and the agent may
    therefore write anything to the work directory.
-   Instance metadata / user data carries only the job id and supervisor URL.
+   Instance metadata / user data carries only the job id, the supervisor URL and the role.
 7. **Attestation** (`attest.rs`, `seal.rs`). The worker generates an X25519 key and obtains
-   evidence whose nonce is `SHA256(context ‖ job_id ‖ worker_pk)`:
+   evidence whose nonce is `SHA256(context ‖ job_id ‖ role ‖ worker_pk)`:
    * GCP (`vtpm.rs`): a TPM2 quote over PCRs 0–15 with the nonce as `extraData`, signed by the
      vTPM's attestation key. The supervisor fetches the signing key from Compute Engine for
      the expected project, zone, and instance name. It verifies the signature and nonce, checks
@@ -73,8 +77,12 @@
      in), freshness, the nonce, the worker key (in `user_data`), and the TPM PCRs against the
      published reference measurements of the worker AMI (PCR4 + PCR12, or PCR7).
 
-   Exactly one worker can attest per job.
-8. **Job hand-off.** The supervisor seals the job spec to the worker key. It contains the LLM
+   Exactly one VM can attest per role and attempt. The sandbox VM then extends PCR 8 before it
+   accepts any call. The supervisor requires PCR 8 to be zero, so code running there, even as
+   root and with access to the TPM, can never attest as a proxy or for another job.
+8. **Job hand-off.** The sandbox VM gets only a random channel key; the proxy gets the same key
+   and the sandbox's internal address when it asks for them (`/v1/worker/sandbox`). The
+   supervisor seals the job spec to the proxy's key. It contains the LLM
    credentials (for Vertex, a short-lived access token instead of the key), a GitHub installation
    token restricted *by GitHub* to the organization's repositories minus `audit`, `legal`,
    `.github` and repositories under legal hold, with repository-level permissions only (no
@@ -90,12 +98,18 @@
    instructions, and every built-in tool that reads files or runs code switched off (shell,
    unified exec, image viewer, web search, apps, plugins; read-only sandbox, no approvals). Its
    only tools are the ones below, served over MCP by `ellmender-worker mcp-bridge`, which
-   forwards each call over a Unix socket to the worker process. The bash sandbox mounts neither
-   the login nor the socket. Codex runs only on the attested worker, never in the supervisor.
-   * `bash`: bubblewrap sandbox (user/pid/ipc/uts namespaces, clean environment, no network by
-     default, only `/work` writable). The sandbox holds no credentials.
-   * `git_clone` / `git_push`: authenticated in the agent process, with hooks disabled. Pushing to
-     a default branch is refused, so every change goes through a pull request.
+   forwards each call over a Unix socket to the worker process. Codex runs only on the attested
+   proxy VM, never in the supervisor.
+   * `bash`, `read_file`, `write_file`, `git_clone`: executed on the sandbox VM
+     (`worker/src/sandbox`). Calls and replies are sealed with the channel key and numbered, so
+     the funder, who controls the network between the VMs, can neither forge nor replay them.
+     Commands run as root in their own process namespace, by default with only a loopback network.
+     The VM is the boundary, not these namespaces.
+   * `git_push`: the sandbox VM packs the commits that GitHub lacks, and the proxy sends the pack
+     to GitHub itself, speaking git's push protocol (`push.rs`). It never runs git on anything
+     from the sandbox, so configuration and hooks of a hostile clone have no effect next to the
+     token. The proxy decides repository, branch and old commit. Pushing to a default branch is
+     refused, so every change goes through a pull request.
    * `github`: REST calls. Writes are allowed only under `/repos/<org>/<repo-in-scope>/…`, and
      never to repository settings.
    * `org_action`: a request to the supervisor (see below).
@@ -105,7 +119,7 @@
     and with every org action, the worker sends the unpublished part and the usage so far as a
     sealed report, and waits. The supervisor commits it as one file, then executes any org
     actions and enforces the budget. If the transcript cannot be published, the action does not happen. The rest follows when the job
-    ends or is interrupted, or earlier if it nears the size limit of a report. A worker that
+    ends, or earlier if it nears the size limit of a report. A worker that
     crashes loses the transcript and usage since its last report, but nothing it did outside
     the VM. The worker enforces this order; the supervisor enforces it only for org actions.
     Short-lived credentials (the GitHub token, and the access token of Vertex-funded jobs) are
@@ -130,14 +144,14 @@
     the audit log (`pypi-<run>.md`) and the proposal thread. Binding the project name to the
     repository name stands in for the namespaces PyPI lacks: a job can publish only the
     projects of repositories it may write to.
-13. **Spot capacity and resume.** Workers run on spot / preemptible VMs by default (funders can
-    opt out in the grant). The worker watches for the reclamation notice (GCP metadata
-    `instance/preempted`, AWS `spot/instance-action`), reports its transcript as `Interrupted`, and
-    stops. A monitor in the supervisor also notices workers that vanished without a report. The
-    supervisor terminates the old instance, launches a new one (on-demand after two interruptions,
-    at most 4 attempts, only with 15+ minutes left), and the new worker attests afresh. It gets a
-    condensed record of the earlier attempts and continues from what is on GitHub.
-14. **Finish.** The VM is terminated, the ledger is updated with the LLM cost and compute time,
+13. **Lost VMs.** Sandbox VMs run on spot / preemptible capacity by default (funders can opt out in
+    the grant). When the proxy can no longer reach its sandbox VM, it asks the supervisor for
+    another one (on-demand after two losses, at most 6 replacements) and tells the model that the
+    workspace is empty again; the conversation continues. The proxy VM is never spot. Should it
+    vanish anyway, the tick notices, terminates both VMs and launches new ones (at most 4 times,
+    only with 15+ minutes left). The new proxy gets a condensed record of the earlier attempts
+    and continues from what is on GitHub.
+14. **Finish.** Both VMs are terminated, the ledger is updated with the LLM cost and compute time,
     and `result.md` is published. A watchdog enforces the deadline even if the worker
     disappears.
 
@@ -214,7 +228,8 @@ the grant store, the state store (file backend; job records encrypted, versioned
 the Lambda runtime contract (against a mock Runtime API, `scripts/lambda-contract-test.sh`), the
 Terraform module (`terraform test` with a mock provider), mention detection, webhook delivery dedupe and catch-up planning, policy, SigV4 (AWS test vector), webhook verification (GitHub test vector), GCP attestation claim
 checks, the worker channel, the Responses API translation, the model catalog and provider
-policy, sandbox path and scope checks.
+policy, path and scope checks, the channel between proxy and sandbox VM (including replays and lost
+VMs), command isolation (in a Debian container), and pushes (against `git receive-pack`).
 
 Not yet done or not yet verified:
 
@@ -222,6 +237,8 @@ Not yet done or not yet verified:
   scratch storage. Production release measurements and the AWS attestable AMI remain pending.
 * **Bedrock Mantle signing name** (`BEDROCK_MANTLE_SIGNING_NAME`): check it against current AWS
   documentation.
+* **The two-VM split** has not run on real VMs. In particular: PCR 8 must be zero after boot, the
+  worker image must contain `tpm2_pcrextend`, and the funder's network must let the two VMs talk.
 * **Live end-to-end runs** against GitHub, GCP and AWS have not been done. Expect API details to
   need adjustment, especially the discussion GraphQL.
 * **Reproducible worker builds** and publication of image ids and PCRs.

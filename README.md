@@ -80,7 +80,7 @@ sequenceDiagram
   published worker image, which offers the account owner no way in. The cloud's virtual TPM
   attests what booted, and the supervisor releases secrets only to a worker that proves it runs
   the published image. Repository
-  code runs in a bubblewrap sandbox without credentials.
+  code runs on a second VM without credentials, apart from the one that runs the agent.
 * **GitHub is the database**: the audit log, the grant records, the budget ledger, the takedown
   index and the projects' own memory (`MAINTAINING.md`, issues, wiki) all live in the organization.
   The supervisor itself keeps only the accepted grants' credentials, encrypted to its key, until

@@ -64,7 +64,7 @@ async fn nitro_tpm_attest(nonce: &[u8; 32], worker_pk: &[u8; 32]) -> Result<Vec<
     bail!("nitro-tpm-attest failed: {last}")
 }
 
-/// On AWS the job id and supervisor URL arrive as instance user data (IMDSv2). The funder can
+/// On AWS the job id, supervisor URL and role arrive as instance user data (IMDSv2). The funder can
 /// change it, so it is treated as untrusted: a wrong value can only make attestation fail.
 pub async fn boot_info_from_imds(http: &reqwest::Client) -> Result<BootInfo> {
     let token = http
@@ -98,7 +98,7 @@ async fn gce_quote(nonce: &[u8; 32]) -> Result<GceEvidence> {
     serde_json::from_slice(&output).context("invalid vTPM quote from ellmender-gcp-quote")
 }
 
-/// On GCP the job id and supervisor URL are instance metadata attributes. The funder can change
+/// On GCP the job id, supervisor URL and role are instance metadata attributes. The funder can change
 /// them, so they are untrusted: a wrong value can only make attestation fail.
 pub async fn boot_info_from_gce_metadata(http: &reqwest::Client) -> Result<BootInfo> {
     let get = |attr: &'static str| async move {
@@ -111,60 +111,22 @@ pub async fn boot_info_from_gce_metadata(http: &reqwest::Client) -> Result<BootI
             .await
             .map_err(anyhow::Error::from)
     };
-    Ok(BootInfo { job_id: get("ellmender-job-id").await?, supervisor_url: get("ellmender-supervisor-url").await? })
+    Ok(BootInfo {
+        job_id: get("ellmender-job-id").await?,
+        supervisor_url: get("ellmender-supervisor-url").await?,
+        role: get("ellmender-role").await?.parse()?,
+    })
 }
 
-/// Watch for the cloud's reclamation notice (GCP: ~30 s, AWS spot: ~2 min) and flip `tx` to true.
-pub fn watch_preemption(platform: Platform, http: reqwest::Client, tx: tokio::sync::watch::Sender<bool>) {
-    tokio::spawn(async move {
-        loop {
-            let notice = match platform {
-                Platform::GcpShieldedVm => http
-                    .get(format!("{GCE_METADATA}/instance/preempted?wait_for_change=true"))
-                    .header("Metadata-Flavor", "Google")
-                    .timeout(std::time::Duration::from_secs(3600))
-                    .send()
-                    .await
-                    .ok()
-                    .filter(|r| r.status().is_success()),
-                Platform::AwsNitroTpm => {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    match imds_get(&http, "/latest/meta-data/spot/instance-action").await {
-                        Ok(Some(_)) => {
-                            let _ = tx.send(true);
-                            return;
-                        }
-                        _ => continue,
-                    }
-                }
-                Platform::InsecureDev => return,
-            };
-            match notice {
-                Some(r) => {
-                    if r.text().await.unwrap_or_default().trim().eq_ignore_ascii_case("TRUE") {
-                        let _ = tx.send(true);
-                        return;
-                    }
-                }
-                None => tokio::time::sleep(std::time::Duration::from_secs(5)).await,
-            }
-        }
-    });
-}
-
-/// IMDSv2 GET; `Ok(None)` on 404.
-async fn imds_get(http: &reqwest::Client, path: &str) -> Result<Option<String>> {
-    let token = http
-        .put(format!("{IMDS}/latest/api/token"))
-        .header("x-aws-ec2-metadata-token-ttl-seconds", "60")
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let resp = http.get(format!("{IMDS}{path}")).header("x-aws-ec2-metadata-token", token).send().await?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    Ok(Some(resp.error_for_status()?.text().await?))
+/// Mark this VM, irrevocably until it reboots, as one that runs untrusted code: the supervisor
+/// accepts no further evidence from it (`ellmender_core::attest::TAINT_PCR`).
+pub async fn taint(platform: Platform) -> Result<()> {
+    // The bank that the platform's evidence reports.
+    let digest = match platform {
+        Platform::GcpShieldedVm => format!("sha256={}", "1".repeat(64)),
+        Platform::AwsNitroTpm => format!("sha384={}", "1".repeat(96)),
+        Platform::InsecureDev => return Ok(()),
+    };
+    run("/usr/bin/tpm2_pcrextend", &[&format!("{}:{digest}", ellmender_core::attest::TAINT_PCR)]).await?;
+    Ok(())
 }

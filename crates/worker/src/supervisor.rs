@@ -3,7 +3,7 @@
 use anyhow::{bail, Context, Result};
 use ellmender_core::github::Gh;
 use ellmender_core::now_unix;
-use ellmender_core::protocol::{Credentials, Report, ReportAck, SealedRequest};
+use ellmender_core::protocol::{Credentials, Report, ReportAck, SandboxRequest, SandboxStatus, SealedRequest};
 use ellmender_core::seal::{Direction, Session};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,11 @@ impl Supervisor {
 
     pub async fn report(&self, report: &Report) -> Result<ReportAck> {
         self.call("report", report).await
+    }
+
+    /// Where the job's sandbox VM is; `lost` asks to replace the VM with that number.
+    pub async fn sandbox(&self, lost: Option<u32>) -> Result<SandboxStatus> {
+        self.call("sandbox", &SandboxRequest { lost }).await
     }
 
     /// Credentials that are valid for a while. Ask for them at every use, never keep them.

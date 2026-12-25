@@ -19,15 +19,17 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::b64;
+use crate::compute::Role;
 
-const CONTEXT: &[u8] = b"ellmender-worker-channel-v1";
+const CONTEXT: &[u8] = b"ellmender-worker-channel-v2";
 
-/// Nonce placed into attestation evidence. 32 bytes.
-pub fn binding_nonce(job_id: &str, worker_pk: &[u8; 32]) -> [u8; 32] {
+/// Nonce placed into attestation evidence. 32 bytes. It binds what the VM claims to be.
+pub fn binding_nonce(job_id: &str, role: Role, worker_pk: &[u8; 32]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(CONTEXT);
     h.update((job_id.len() as u32).to_be_bytes());
     h.update(job_id.as_bytes());
+    h.update([role as u8]);
     h.update(worker_pk);
     h.finalize().into()
 }
@@ -79,7 +81,7 @@ impl std::fmt::Debug for Session {
     }
 }
 
-mod key_b64 {
+pub(crate) mod key_b64 {
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S: Serializer>(k: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&crate::b64::enc(k))
@@ -88,7 +90,7 @@ mod key_b64 {
         crate::b64::dec(&String::deserialize(d)?)
             .map_err(serde::de::Error::custom)?
             .try_into()
-            .map_err(|_| serde::de::Error::custom("session key must be 32 bytes"))
+            .map_err(|_| serde::de::Error::custom("key must be 32 bytes"))
     }
 }
 
@@ -120,6 +122,16 @@ impl Session {
         let mut w2s = [0u8; 32];
         hk.expand(&[CONTEXT, b"/s2w"].concat(), &mut s2w).expect("len");
         hk.expand(&[CONTEXT, b"/w2s"].concat(), &mut w2s).expect("len");
+        Session { s2w, w2s }
+    }
+
+    /// The channel between a job's proxy and sandbox VMs, from a secret that the supervisor gave
+    /// to both. The proxy takes the supervisor's side of it.
+    pub fn from_secret(secret: &[u8; 32]) -> Session {
+        let hk = Hkdf::<Sha256>::new(None, secret);
+        let (mut s2w, mut w2s) = ([0u8; 32], [0u8; 32]);
+        hk.expand(b"ellmender-sandbox-channel-v1/calls", &mut s2w).expect("len");
+        hk.expand(b"ellmender-sandbox-channel-v1/replies", &mut w2s).expect("len");
         Session { s2w, w2s }
     }
 

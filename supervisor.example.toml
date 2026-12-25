@@ -29,9 +29,13 @@ max_org_actions_per_job = 3
 # Published, reproducibly built worker releases (deploy/worker-image).
 [worker]
 gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
-gcp_machine_type = "e2-standard-4"   # any Shielded VM machine type
-scratch_disk_gb = 100               # blank disk per worker, encrypted with a key generated at boot
-aws_instance_type = "m7i.xlarge"     # any NitroTPM-capable Nitro instance type
+# Each job runs on two VMs: a sandbox VM that builds and tests, and a small proxy VM that runs the
+# agent loop and holds the credentials.
+gcp_machine_type = "e2-standard-4"   # sandbox; any Shielded VM machine type
+gcp_proxy_machine_type = "e2-small"
+scratch_disk_gb = 100               # blank disk of the sandbox VM, encrypted with a key generated at boot
+aws_instance_type = "m7i.xlarge"     # sandbox; any NitroTPM-capable Nitro instance type
+aws_proxy_instance_type = "t3.small"
 [worker.aws_amis]
 # Published attestable worker AMIs.
 # "us-east-1" = "ami-0123456789abcdef0"

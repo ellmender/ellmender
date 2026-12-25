@@ -7,19 +7,17 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use ellmender_core::attest;
-use ellmender_core::compute::instance_name;
+use ellmender_core::compute::{instance_name, Role};
 use ellmender_core::github::App;
 use ellmender_core::llm::{LlmAccess, LlmCredentials};
 use ellmender_core::policy::{ComputeChoice, LlmChoice};
-use ellmender_core::protocol::{Evidence, Hello, Credentials, HelloResponse, JobSpec, Report, ReportAck, ReportKind, SealedRequest};
+use ellmender_core::protocol::{Evidence, Hello, Credentials, HelloResponse, JobSpec, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt};
 
 use crate::audit::{self, Takedowns};
 use crate::jobs;
-use crate::state::{AppState, Job};
-use crate::store::Expect;
-use crate::tasks::{dispatch, Task};
+use crate::state::{AppState, Endpoint, Job};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
@@ -33,19 +31,23 @@ pub async fn hello(State(state): State<Arc<AppState>>, Json(req): Json<Hello>) -
 }
 
 async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse> {
-    let (mut job, version) = jobs::load(state, &req.job_id).await?.context("unknown job")?;
+    let (job, _) = jobs::load(state, &req.job_id).await?.context("unknown job")?;
     ensure!(job.finishing.is_none(), "job already finished");
-    ensure!(job.session.is_none(), "a worker has already attested for this job");
+    let (taken, number) = match req.role {
+        Role::Proxy => (job.session.is_some(), job.attempts),
+        Role::Sandbox => (job.sandbox.endpoint.is_some(), job.sandbox.number),
+    };
+    ensure!(!taken, "a {} VM has already attested for this job", req.role.name());
 
     let worker_pk: [u8; 32] = base64_url(&req.worker_pk)?.try_into().map_err(|_| anyhow!("bad worker key"))?;
-    let nonce = binding_nonce(&job.id, &worker_pk);
+    let nonce = binding_nonce(&job.id, req.role, &worker_pk);
     let attested = match &req.evidence {
         Evidence::GcpShieldedVm(ev) => {
             ensure!(job.secret.compute == ComputeChoice::Gcp, "job runs on AWS");
             let policy = state.cfg.gcp_attestation.as_ref().context("GCP attestation is not configured")?;
-            // The VM must be this job's instance in the funder's project.
+            // The VM must be this job's current instance of that role in the funder's project.
             let token = jobs::gcp_token(state, &job).await?.context("GCP credentials")?;
-            let name = instance_name(&job.id);
+            let name = instance_name(&job.id, req.role, number);
             if ev.cert_chain.is_empty() {
                 let zone = &job.secret.gcp.as_ref().context("GCP credentials")?.zone;
                 let signing_key = ellmender_core::compute::gcp_signing_key(&state.http, &token, zone, &name).await?;
@@ -69,7 +71,29 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
             }
         }
     };
-    tracing::info!(job = %job.id, platform = %attested.platform, measurement = %attested.measurement, "worker attested");
+    tracing::info!(job = %job.id, platform = %attested.platform, measurement = %attested.measurement, role = req.role.name(), number, "worker attested");
+
+    let (session, supervisor_epk) = Session::initiate(&worker_pk)?;
+
+    if req.role == Role::Sandbox {
+        let address: std::net::SocketAddr = req.address.as_deref().context("a sandbox must tell its address")?.parse()?;
+        let mut channel_key = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut channel_key);
+        let endpoint = Endpoint { address: address.to_string(), channel_key };
+        let mut claimed = false;
+        jobs::update(state, &job.id, |j| {
+            claimed = j.finishing.is_none() && j.sandbox.number == number && j.sandbox.endpoint.is_none();
+            if claimed {
+                j.sandbox.endpoint = Some(endpoint.clone());
+                j.sandbox.attested = Some(attested.clone());
+            }
+            claimed
+        })
+        .await?;
+        ensure!(claimed, "this sandbox VM is no longer needed");
+        let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &SandboxSpec { channel_key })?;
+        return Ok(HelloResponse { supervisor_epk, job: sealed });
+    }
 
     let gh = state.gh().await?;
     let credentials = credentials_for(state, &gh, &job).await?;
@@ -78,7 +102,6 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         None => llm_credentials(state, &job).await?.0,
     };
 
-    let (session, supervisor_epk) = Session::initiate(&worker_pk)?;
     let repos = credentials.github_repos.clone();
     let spec = JobSpec {
         job_id: job.id.clone(),
@@ -97,11 +120,19 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         resume_context: (job.attempts > 1).then(|| crate::jobs::resume_context(&job.transcript_tail, 60_000)),
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &spec)?;
-    job.session = Some(session);
-    job.attested = Some(attested);
-    job.github_repos = repos;
-    // Exactly one worker per attempt: the conditional write fails for a concurrent second one.
-    ensure!(jobs::save(state, &mut job, Expect::Version(version)).await?, "the job changed while attesting; try again");
+    // Exactly one proxy per attempt. The sandbox VM may attest at the same time.
+    let mut claimed = false;
+    jobs::update(state, &job.id, |j| {
+        claimed = j.finishing.is_none() && j.attempts == number && j.session.is_none();
+        if claimed {
+            j.session = Some(session.clone());
+            j.attested = Some(attested.clone());
+            j.github_repos = repos.clone();
+        }
+        claimed
+    })
+    .await?;
+    ensure!(claimed, "another proxy VM has attested for this job");
     Ok(HelloResponse { supervisor_epk, job: sealed })
 }
 
@@ -156,6 +187,27 @@ async fn credentials_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<
     })
     .await?;
     let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &credentials)?;
+    Ok(SealedRequest { job_id: job.id, body })
+}
+
+/// Where the job's sandbox VM is; replaces it if the proxy has lost it.
+pub async fn sandbox(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {
+    sandbox_inner(&state, req).await.map(Json).map_err(reject)
+}
+
+async fn sandbox_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
+    let (mut job, session) = attested_job(state, &req.job_id).await?;
+    let request: SandboxRequest = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body)?;
+    if let Some(lost) = request.lost {
+        jobs::replace_sandbox(state, &job.id, lost).await?;
+        (job, _) = attested_job(state, &req.job_id).await?;
+    }
+    let status = match (job.sandbox.unavailable, job.sandbox.endpoint) {
+        (Some(reason), _) => SandboxStatus::Unavailable { reason },
+        (None, Some(e)) => SandboxStatus::Ready { number: job.sandbox.number, address: e.address, channel_key: e.channel_key },
+        (None, None) => SandboxStatus::Starting,
+    };
+    let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &status)?;
     Ok(SealedRequest { job_id: job.id, body })
 }
 
@@ -246,10 +298,7 @@ async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seale
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &ack)?;
 
-    if report.kind == ReportKind::Interrupted && !over_budget {
-        // The reclaimed VM has seconds left; the replacement is started outside this request.
-        dispatch(state, Task::Resume { job_id: job.id.clone(), attempt: job.attempts, reason: "spot / preemption notice".into() }).await?;
-    } else if report.kind == ReportKind::Final || over_budget {
+    if report.kind == ReportKind::Final || over_budget {
         let summary = if over_budget {
             "The job exceeded its LLM budget and was stopped.".to_string()
         } else {
