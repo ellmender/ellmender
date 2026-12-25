@@ -32,7 +32,11 @@ pub struct Server {
     pub last: Mutex<u64>,
 }
 
+/// Commits are by the GitHub App's bot user, unless a repository or command says otherwise.
+const GIT_CONFIG: &str = "[user]\n\tname = ellmender[bot]\n\temail = 365784170+ellmender[bot]@users.noreply.github.com\n";
+
 pub async fn serve(server: Server, listener: TcpListener) -> Result<()> {
+    tokio::fs::write(server.work.join(".gitconfig"), GIT_CONFIG).await.context("writing the git configuration")?;
     let server = Arc::new(server);
     loop {
         let (stream, _) = listener.accept().await?;

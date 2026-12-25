@@ -163,6 +163,18 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn commits_are_by_the_bot() {
+        let work = dir("identity");
+        let mut c = local(Arc::new(offline(&[])), &work, String::new()).await;
+        let commit = "git init -q r && cd r && git commit -q --allow-empty -m x && git log -1 --format='%an <%ae> %cn'";
+        let out = c.call(&bash(commit)).await.unwrap().text;
+        assert!(out.contains("\nellmender[bot] <365784170+ellmender[bot]@users.noreply.github.com> ellmender[bot]\n"), "{out}");
+        let out = c.call(&bash("cd r && git config user.name other && git commit -q --allow-empty -m y && git log -1 --format=%an")).await.unwrap().text;
+        assert!(out.contains("\nother\n"), "{out}");
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
     async fn only_the_proxy_is_obeyed_and_only_once() {
         let work = dir("auth");
         let server = server::Server {
