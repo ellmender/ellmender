@@ -36,7 +36,6 @@ pub struct Grant {
     pub audit_url: String,
     /// GitHub id of the user who submitted it and may revoke it.
     pub funder_id: Option<u64>,
-    pub revocation_hash: Option<String>,
     pub live: Option<LiveView>,
 }
 
@@ -61,10 +60,6 @@ struct StoredGrant {
     envelope: String,
     #[serde(default)]
     funder_id: Option<u64>,
-    /// SHA-256 of the revocation token of grants from before funders signed in (until 2026-12). The
-    /// last of them expire by the end of March 2027.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    revocation_hash: Option<String>,
     identity: FundingIdentity,
     audit_url: String,
     /// Lower-case, for lookups without decrypting every envelope.
@@ -91,7 +86,6 @@ impl Grants<'_> {
             identity: stored.identity,
             audit_url: stored.audit_url,
             funder_id: stored.funder_id,
-            revocation_hash: stored.revocation_hash,
             live: stored.live,
         })
     }
@@ -101,7 +95,6 @@ impl Grants<'_> {
         let stored = StoredGrant {
             envelope: envelope.to_string(),
             funder_id: grant.funder_id,
-            revocation_hash: grant.revocation_hash.clone(),
             identity: grant.identity.clone(),
             audit_url: grant.audit_url.clone(),
             beneficiaries: grant.header.beneficiaries.iter().map(|b| b.to_ascii_lowercase()).collect(),
@@ -411,7 +404,6 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
                 identity: funding.clone(),
                 audit_url: audit_url.clone(),
                 funder_id: Some(funder_id),
-                revocation_hash: None,
                 live,
             },
         )
@@ -468,8 +460,7 @@ pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Api
 
 /// Whether the request comes from the grant's funder.
 fn may_revoke(state: &AppState, grant: &Grant, headers: &HeaderMap) -> bool {
-    let is_funder = grant.funder_id.is_some_and(|id| Session::of(state, headers).is_some_and(|s| s.id == id));
-    is_funder || grant.revocation_hash.as_ref().is_some_and(|hash| has_token(headers, hash))
+    grant.funder_id.is_some_and(|id| Session::of(state, headers).is_some_and(|s| s.id == id))
 }
 
 #[derive(Serialize)]
@@ -582,7 +573,7 @@ mod tests {
         envelope::seal(&key.public(), header, &secret).unwrap()
     }
 
-    fn grant(key: &SupervisorKey, env: &str, token: &str) -> Grant {
+    fn grant(key: &SupervisorKey, env: &str) -> Grant {
         let o = key.open(env).unwrap();
         let id = ProviderIdentity { provider: "aws".into(), account_id: "123456789012".into(), organization_id: None, principal: None };
         Grant {
@@ -591,7 +582,6 @@ mod tests {
             identity: FundingIdentity { llm: id.clone(), compute: id },
             audit_url: "https://example.invalid".into(),
             funder_id: None,
-            revocation_hash: Some(sha256_hex(token)),
             live: None,
         }
     }
@@ -605,7 +595,7 @@ mod tests {
         let (with, without) = ("a".repeat(32), "b".repeat(32));
         for id in [&with, &without] {
             let env = envelope_for(&state.key, "alice", id, now - 10, now + 3600);
-            let mut g = grant(&state.key, &env, "revoke");
+            let mut g = grant(&state.key, &env);
             g.live = (id == &with).then(|| LiveView { bucket: "b".into(), token_hash: sha256_hex("watch") });
             state.grants().insert(&env, g).await.unwrap();
         }
@@ -614,7 +604,7 @@ mod tests {
             headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
             live(State(state.clone()), UrlPath(id.to_string()), headers)
         };
-        assert_eq!(ask(&with, "revoke").await.err().unwrap().0, StatusCode::FORBIDDEN);
+        assert_eq!(ask(&with, "other").await.err().unwrap().0, StatusCode::FORBIDDEN);
         assert_eq!(ask(&without, "watch").await.err().unwrap().0, StatusCode::FORBIDDEN);
         assert_eq!(ask(&"c".repeat(32), "watch").await.err().unwrap().0, StatusCode::NOT_FOUND);
         // The right token gets as far as the credentials, which this grant (AWS) does not have.
@@ -632,7 +622,7 @@ mod tests {
         let (mine, theirs, old) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
         for (id, funder) in [(&mine, Some(1)), (&theirs, Some(2)), (&old, None)] {
             let env = envelope_for(&state.key, "alice", id, now - 10, now + 3600);
-            let g = Grant { funder_id: funder, revocation_hash: funder.is_none().then(|| sha256_hex("tok")), ..grant(&state.key, &env, "") };
+            let g = Grant { funder_id: funder, ..grant(&state.key, &env) };
             state.grants().insert(&env, g).await.unwrap();
         }
         let me = signed_in(&state, 1);
@@ -651,9 +641,8 @@ mod tests {
         assert!(may(mine.clone(), me.clone()).await);
         assert!(!may(theirs, me.clone()).await);
         assert!(!may(mine.clone(), HeaderMap::new()).await);
-        assert!(!may(mine, token.clone()).await);
-        // Grants from before sign-in: only their token.
-        assert!(may(old.clone(), token).await);
+        assert!(!may(mine, token).await);
+        // Nobody is known to have submitted it.
         assert!(!may(old, me).await);
         let _ = std::fs::remove_file(&path);
     }
@@ -662,7 +651,7 @@ mod tests {
     fn grants_stored_before_sign_in_can_be_read() {
         let stored = r#"{"envelope":"e","revocation_hash":"ab","identity":{"llm":{"provider":"aws","account_id":"1"},"compute":{"provider":"aws","account_id":"1"}},"audit_url":"u","beneficiary":"alice","created_at":1}"#;
         let g: StoredGrant = serde_json::from_str(stored).unwrap();
-        assert_eq!((g.funder_id, g.revocation_hash.as_deref()), (None, Some("ab")));
+        assert_eq!(g.funder_id, None);
         assert_eq!(g.beneficiaries, ["alice"]);
     }
 
@@ -678,9 +667,9 @@ mod tests {
         let newer = envelope_for(&key, "alice", &"b".repeat(32), now - 10, now + 3600);
         let short = envelope_for(&key, "bob", &"c".repeat(32), now - 10, now + 2);
         for env in [&older, &newer, &short] {
-            grants.insert(env, grant(&key, env, "tok")).await.unwrap();
+            grants.insert(env, grant(&key, env)).await.unwrap();
         }
-        assert!(grants.insert(&older, grant(&key, &older, "tok")).await.is_err(), "ids are unique");
+        assert!(grants.insert(&older, grant(&key, &older)).await.is_err(), "ids are unique");
         let a = grants.for_beneficiary("ALICE").await.unwrap();
         assert_eq!(a.iter().map(|g| g.header.grant_id.chars().next().unwrap()).collect::<String>(), "ba", "newest first");
         assert_eq!(grants.for_beneficiary("carol").await.unwrap().len(), 3, "every beneficiary is found");

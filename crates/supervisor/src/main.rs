@@ -312,6 +312,16 @@ fn build_state(
     }))
 }
 
+/// The funding page with the data that it would otherwise have to request before it can show anything.
+fn funding_html(public_key: &serde_json::Value, policy: &serde_json::Value) -> String {
+    const NO_DATA: &str = r#"<script type="application/json" id="boot">null</script>"#;
+    // "<" could end the script element.
+    let data = serde_json::json!({"key": public_key, "policy": policy}).to_string().replace('<', "\\u003c");
+    let html = include_str!("../../../site/index.html").replace(" __SUPERVISOR_ORIGIN__", "");
+    assert!(html.contains(NO_DATA), "site/index.html has no place for the data");
+    html.replace(NO_DATA, &NO_DATA.replace("null", &data))
+}
+
 fn router(state: Arc<state::AppState>) -> axum::Router {
     let origin = state.cfg.funding_origin();
     let public_key = key_document(&state.key, Some(&state.cfg.public_url));
@@ -324,7 +334,7 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
         },
         "sign_in": state.sign_in.as_ref().map(|s| s.describe(&state.cfg.funding_page))});
     let funding_key = public_key.clone();
-    let funding_html = include_str!("../../../site/index.html").replace(" __SUPERVISOR_ORIGIN__", "");
+    let funding_html = funding_html(&public_key, &policy);
     let funding_page = axum::Router::new()
         .route("/fund", get(|axum::extract::OriginalUri(uri): axum::extract::OriginalUri| async move {
             let target = uri.query().map_or_else(|| "/fund/".to_owned(), |query| format!("/fund/?{query}"));
@@ -525,4 +535,18 @@ async fn cors(origin: String, req: axum::extract::Request, next: axum::middlewar
         h.insert(header::VARY, HeaderValue::from_static("origin"));
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_funding_page_contains_its_data() {
+        let (key, policy) = (serde_json::json!({"kid": "k"}), serde_json::json!({"viewer_url": "</script><b>"}));
+        let html = funding_html(&key, &policy);
+        let data = html.split_once(r#"id="boot">"#).unwrap().1.split_once("</script>").unwrap().0;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(data).unwrap(), serde_json::json!({"key": key, "policy": policy}));
+        assert!(!html.contains("__SUPERVISOR_ORIGIN__"));
+    }
 }

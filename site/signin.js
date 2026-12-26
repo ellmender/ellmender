@@ -1,5 +1,5 @@
 // "Sign in with GitHub" (crates/supervisor/src/signin.rs). The page sends the user to GitHub, gets
-// back a code, and the supervisor exchanges it for a session, which stays in this tab.
+// back a code, and the supervisor exchanges it for a session, which stays in this browser.
 // No DOM here: tests/js/signin.test.mjs runs it in Node.
 
 const PENDING = "ellmender-sign-in";

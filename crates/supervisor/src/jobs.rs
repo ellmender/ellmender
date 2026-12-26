@@ -896,7 +896,7 @@ pub(crate) mod store_tests {
             "llm": {"provider": "anthropic", "account_id": "a"}, "compute": {"provider": "gcp", "account_id": "my-project"}
         }))
         .unwrap();
-        let grant = Grant { header: job.header, secret, identity, audit_url: "u".into(), funder_id: None, revocation_hash: None, live: None };
+        let grant = Grant { header: job.header, secret, identity, audit_url: "u".into(), funder_id: None, live: None };
         let problem = format!("{:#}", check_access(&state, &grant).await.unwrap_err());
         assert!(problem.starts_with("it is no longer supported and has to be submitted again: "), "{problem}");
 

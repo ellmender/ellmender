@@ -133,7 +133,8 @@ Your spot quota must allow the instance type.
 ## 3. Submit the grant
 
 Open the funding page (linked in the ellmender's reply, or directly) and sign in with GitHub. This only
-tells the ellmender who you are; it gets no access to your account. Enter the beneficiaries, the
+tells the ellmender who you are; it gets no access to your account. You stay signed in for 30 days in this
+browser, or until you sign out. Enter the beneficiaries, the
 optional starting point, the budget, the validity, the credentials, and confirm the publication
 notice. The page encrypts the credentials in your browser to the supervisor's public key and sends
 the result only to the supervisor (its Content-Security-Policy allows no other destination).
@@ -166,8 +167,7 @@ upload their transcripts to it. If that fails, there is no live view, and the gr
 ## 5. Ending a grant
 
 A grant ends when it expires or its budget is used up. To end it earlier, sign in on
-the funding page and press "Revoke" under "Your grants". Grants submitted before funders signed in with
-GitHub are revoked with the grant id and the revocation token shown at the time. Revoking deletes the stored credentials from
+the funding page and press "Revoke" under "Your grants". Revoking deletes the stored credentials from
 the supervisor and stops running jobs paid for by the grant. Revoking the credentials at your
 cloud and LLM providers also works, and you should do it anyway once the grant is over.
 

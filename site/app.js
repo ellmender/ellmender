@@ -18,6 +18,9 @@ const $ = (id) => document.getElementById(id);
 const regionSelect = $("aws_region");
 for (const r of AWS_REGIONS) regionSelect.add(new Option(r, r, r === "us-east-1", r === "us-east-1"));
 
+// "2026-12-26 15:19", in UTC: sorts by time.
+const utc = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ");
+
 const showError = (e) => ($("page-error").textContent = e.message || String(e));
 
 // Coming back from GitHub: take the code out of the address, and restore what was there before.
@@ -71,7 +74,7 @@ function showPrice() {
 
 // The commands for the choices made, for the signed-in funder.
 function showSetup(cloud) {
-  const session = currentSession(sessionStorage);
+  const session = currentSession(localStorage);
   const trust = policy?.federation?.[cloud];
   if (!session || !trust) return;
   const llm = form.elements.llm.value;
@@ -112,18 +115,21 @@ form.addEventListener("change", (ev) => (ev.target.name === "model" ? offerProvi
 form.elements.max_compute_usd.addEventListener("input", showPrice);
 refresh();
 
-const pubDoc = fetch("supervisor-key.json").then((r) => {
+// { key, policy }, or null if the page is not served by the supervisor.
+const boot = JSON.parse($("boot").textContent);
+
+const pubDoc = (async () => {
+  if (boot) return boot.key;
+  const r = await fetch("supervisor-key.json");
   if (!r.ok) throw new Error("could not load the supervisor public key");
   return r.json();
-}).then((d) => {
+})().then((d) => {
   if (d.kid === "UNCONFIGURED") throw new Error("This funding page has not been configured with a supervisor key yet.");
   const u = new URL(d.endpoint);
   if (u.protocol !== "https:" && u.hostname !== "localhost") throw new Error("the supervisor endpoint must use https");
   d.endpoint = u.origin;
   return d;
 });
-pubDoc.then((d) => { $("kid").textContent = d.kid; $("endpoint").textContent = d.endpoint; })
-  .catch(showError);
 
 // Offer only the billing paths this supervisor accepts for its pinned model. (The supervisor
 // enforces this anyway; this only saves funders a rejected submission.)
@@ -145,7 +151,7 @@ function offerProviders() {
   }
   refresh();
 }
-pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
+function offer(p) {
   policy = p;
   const box = $("models");
   p.models.forEach((m, i) => {
@@ -165,8 +171,7 @@ pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
     form.elements[`${cloud}_access`].value = value;
   }
   offerProviders();
-  return startSession();
-}).catch(showError);
+}
 
 // ---- who is signed in, and their grants
 
@@ -174,21 +179,25 @@ async function startSession() {
   if (!policy.sign_in) throw new Error("This supervisor does not accept grants yet: its operator has not set up signing in with GitHub.");
   if (returned?.body) {
     try {
-      saveSession(await call("POST", "/v1/session", { body: returned.body }), sessionStorage);
+      saveSession(await call("POST", "/v1/session", { body: returned.body }), localStorage);
     } catch (e) {
       showError(e);
     }
   } else if (returned) {
     showError(new Error(returned.error));
   }
-  const session = currentSession(sessionStorage);
-  $("signed-out").hidden = Boolean(session);
-  $("signed-in").hidden = form.hidden = !session;
-  if (!session) return;
+  const session = currentSession(localStorage);
+  if (!session) return ($("signed-out").hidden = false);
   $("who").textContent = "@" + session.login;
   form.elements.beneficiaries.value ||= session.login;
   refresh();
-  await showGrants();
+  try {
+    await showGrants();
+  } catch (e) {
+    if (e.status === 401) return ($("signed-out").hidden = false);
+    showError(e);
+  }
+  $("signed-in").hidden = false;
 }
 
 $("sign-in").addEventListener("click", async () => {
@@ -199,15 +208,21 @@ $("sign-in").addEventListener("click", async () => {
   }
 });
 $("sign-out").addEventListener("click", () => {
-  endSession(sessionStorage);
+  endSession(localStorage);
   location.reload();
 });
 
 // A request on behalf of whoever is signed in.
 async function callSignedIn(method, path, options) {
-  const session = currentSession(sessionStorage);
-  if (!session) throw new Error("Your sign-in has expired. Reload the page to sign in again (this clears the form).");
-  return call(method, path, { ...options, token: session.token });
+  const session = currentSession(localStorage);
+  try {
+    if (!session) throw Object.assign(new Error(), { status: 401 });
+    return await call(method, path, { ...options, token: session.token });
+  } catch (e) {
+    if (e.status !== 401) throw e;
+    endSession(localStorage);
+    throw Object.assign(new Error("Your sign-in has expired. Reload the page to sign in again (this clears the form)."), { status: 401 });
+  }
 }
 
 const people = (logins) => logins.map((l) => "@" + l).join(", ");
@@ -215,10 +230,10 @@ const people = (logins) => logins.map((l) => "@" + l).join(", ");
 async function showGrants() {
   const grants = await callSignedIn("GET", "/v1/grants");
   $("no-grants").hidden = grants.length > 0;
-  $("grants").replaceChildren(...grants.map((g) => {
-    const about = document.createElement("span");
-    const record = Object.assign(document.createElement("a"), { href: g.audit_url, target: "_blank", rel: "noopener", textContent: g.grant_id.slice(0, 12) });
-    about.append(`For ${people(g.beneficiaries)}, up to $${g.budget.max_llm_usd} for the model and ${g.budget.max_compute_usd ? `$${g.budget.max_compute_usd} for compute` : `${g.budget.max_compute_hours} compute hours`}, until ${new Date(g.expires_at * 1000).toUTCString()} (`, record, ")");
+  $("grants").hidden = grants.length === 0;
+  $("grants").tBodies[0].replaceChildren(...grants.map((g) => {
+    const record = Object.assign(document.createElement("a"), { href: g.audit_url, target: "_blank", rel: "noopener", title: g.grant_id });
+    record.append(Object.assign(document.createElement("code"), { textContent: g.grant_id.slice(0, 12) }));
     const revoke = Object.assign(document.createElement("button"), { type: "button", className: "secondary", textContent: "Revoke" });
     revoke.addEventListener("click", async () => {
       if (!confirm(`Revoke the grant for ${people(g.beneficiaries)}? Running jobs it pays for are stopped.`)) return;
@@ -232,9 +247,13 @@ async function showGrants() {
         revoke.disabled = false;
       }
     });
-    const item = document.createElement("li");
-    item.append(about, revoke);
-    return item;
+    const compute = g.budget.max_compute_usd ? `$${g.budget.max_compute_usd}` : `${g.budget.max_compute_hours} h`;
+    const row = document.createElement("tr");
+    for (const content of [record, people(g.beneficiaries), `$${g.budget.max_llm_usd}`, compute, utc(g.created_at), utc(g.expires_at), revoke]) {
+      row.insertCell().append(content);
+    }
+    row.cells[1].className = "people";
+    return row;
   }));
 }
 
@@ -242,19 +261,15 @@ async function showGrants() {
 // credentials are entered. When it asks for the token of a grant (?watch=…&job=…), hand it over in the
 // fragment, which no server sees, and only to the viewer that the supervisor names.
 const liveKey = (grant) => `ellmender-live-${grant}`;
-if (params.get("watch")) {
-  const token = localStorage.getItem(liveKey(params.get("watch")));
-  if (!token) {
-    showError(new Error("This browser has no live access to that grant: it was submitted in another browser, or without a Google Cloud account in which a bucket could be created."));
-  } else {
-    pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
-      if (!p.viewer_url) throw new Error("this supervisor has no viewer");
-      const to = new URL(p.viewer_url);
-      to.searchParams.set("job", params.get("job") ?? "");
-      to.hash = `live=${params.get("watch")}.${token}`;
-      location.replace(to);
-    }).catch(showError);
-  }
+async function handOver(grant) {
+  const token = localStorage.getItem(liveKey(grant));
+  if (!token) throw new Error("This browser has no live access to that grant: it was submitted in another browser, or without a Google Cloud account in which a bucket could be created.");
+  if (!policy.viewer_url) throw new Error("this supervisor has no viewer");
+  const to = new URL(policy.viewer_url);
+  to.searchParams.set("job", params.get("job") ?? "");
+  to.hash = `live=${grant}.${token}`;
+  location.replace(to);
+  await new Promise(() => {}); // Keep the page as it is until the viewer has loaded.
 }
 
 async function call(method, path, { body, token } = {}) {
@@ -269,7 +284,7 @@ async function call(method, path, { body, token } = {}) {
     throw new Error(`could not reach the supervisor at ${endpoint}`);
   }
   const text = await r.text();
-  if (!r.ok) throw new Error(text || `${r.status} ${r.statusText}`);
+  if (!r.ok) throw Object.assign(new Error(text || `${r.status} ${r.statusText}`), { status: r.status });
   return JSON.parse(text);
 }
 
@@ -356,7 +371,7 @@ form.addEventListener("submit", async (ev) => {
     for (const el of f.querySelectorAll('input[type="password"], input[type="file"], textarea')) el.value = "";
     $("r-grant").textContent = res.grant_id;
     $("r-beneficiaries").textContent = $("r-who").textContent = people(res.beneficiaries);
-    $("r-expiry").textContent = new Date(res.expires_at * 1000).toUTCString();
+    $("r-expiry").textContent = `${utc(res.expires_at)} UTC`;
     const id = res.funding_identity;
     $("r-identity").textContent = `${id.compute.provider} ${id.compute.account_id}; model via ${id.llm.provider} ${id.llm.account_id}`;
     $("r-audit").href = res.audit_url;
@@ -366,9 +381,9 @@ form.addEventListener("submit", async (ev) => {
     $("r-live").textContent = res.live_token
       ? "Yes, in this browser: open a job in the viewer (linked in the ellmender's reply) and choose “Watch it live”."
       : "Not available: no bucket could be created in a Google Cloud project of yours. The grant works all the same.";
+    await showGrants().catch(showError);
     $("result").hidden = false;
     $("result").scrollIntoView({ behavior: "smooth" });
-    await showGrants().catch(showError);
   } catch (e) {
     $("error").textContent = e.message || String(e);
   } finally {
@@ -376,16 +391,15 @@ form.addEventListener("submit", async (ev) => {
   }
 });
 
-$("revoke").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const f = ev.target;
-  $("revoke-token-status").textContent = "";
-  try {
-    const id = f.elements.grant_id.value.trim();
-    await call("DELETE", `/v1/grants/${encodeURIComponent(id)}`, { token: f.elements.token.value.trim() });
-    f.elements.token.value = "";
-    $("revoke-token-status").textContent = `Grant ${id} revoked. Running jobs it paid for are being stopped.`;
-  } catch (e) {
-    $("revoke-token-status").textContent = e.message || String(e);
-  }
+async function start() {
+  const key = await pubDoc;
+  $("kid").textContent = key.kid;
+  $("endpoint").textContent = key.endpoint;
+  offer(boot ? boot.policy : await call("GET", "/v1/policy"));
+  if (params.get("watch")) await handOver(params.get("watch")).catch(showError);
+  await startSession();
+}
+start().catch(showError).finally(() => {
+  $("loading").hidden = true;
+  $("page").hidden = false;
 });

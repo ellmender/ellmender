@@ -278,8 +278,8 @@ future worker token. The requester gets an acknowledgement and the operator is m
   without having kept anything. The supervisor stores no users and no sessions, only the funder's numeric
   id (a login can pass to somebody else) in each grant. Funders' clouds can also trust that id
   (`federation.rs`), so a trust relationship needs no secret. The session is
-  a token encrypted with a key derived from the envelope key; the browser tab keeps it, and it
-  ends after 8 hours. GitHub has no public OAuth clients: its token endpoint requires the client
+  a token encrypted with a key derived from the envelope key; the browser keeps it, and it
+  ends after 30 days. GitHub has no public OAuth clients: its token endpoint requires the client
   secret and sends no CORS headers. So the page takes the code (with PKCE) and the supervisor exchanges
   it, which works from any origin and needs no cookies. The OAuth app is separate from the GitHub App and
   requests no scopes.

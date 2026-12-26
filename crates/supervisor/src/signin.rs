@@ -3,12 +3,13 @@
 //! A grant belongs to the GitHub user who submitted it, so that they can end it without having kept
 //! anything. There are no accounts: a grant holds its funder's numeric id, and nothing else about
 //! people who sign in is stored. The session is a token that only the supervisor can make, kept by
-//! the browser tab.
+//! the browser.
 //!
 //! The funding page sends the user to GitHub and gets back a code. GitHub exchanges it only for
 //! the OAuth app's secret, and not for browsers (no CORS), so the supervisor does that, learns who
-//! the user is and has GitHub delete the token. The OAuth app is not the organization's GitHub App and asks
-//! for no permissions.
+//! the user is and forgets the token. It does not have GitHub delete it: without any token left, GitHub
+//! seems to ask the user to authorize the app again at every sign-in (2026-12). The OAuth app is not the organization's GitHub App and asks
+//! for no permissions, so the token could only read what is public.
 
 use std::sync::Arc;
 
@@ -24,8 +25,9 @@ use crate::grants::{bearer, rate_limited_by_ip, ApiResult, ClientIp};
 use crate::state::AppState;
 use crate::store::StateCipher;
 
-/// Long enough to set up a cloud account while the form is open.
-const SESSION_SECS: i64 = 8 * 3600;
+/// Funders come back to look at their grants, so not at every visit. The supervisor keeps no list of
+/// sessions, so none can be ended early (except all, with a new envelope key).
+const SESSION_SECS: i64 = 30 * 86400;
 
 /// The OAuth app.
 pub struct SignIn {
@@ -106,11 +108,7 @@ impl SignIn {
         let Some(token) = answer["access_token"].as_str() else {
             bail!("GitHub refused the code: {}", answer["error"].as_str().unwrap_or("no access token"));
         };
-        let user = self.identify(http, token).await;
-        if let Err(e) = self.forget(http, token).await {
-            tracing::warn!("deleting a sign-in token: {e:#}");
-        }
-        user
+        self.identify(http, token).await
     }
 
     async fn identify(&self, http: &reqwest::Client, token: &str) -> Result<(u64, String)> {
@@ -118,14 +116,6 @@ impl SignIn {
         Ok((user["id"].as_u64().context("GitHub user has no id")?, user["login"].as_str().context("GitHub user has no login")?.into()))
     }
 
-    /// Delete the token. The user's authorization of the OAuth app stays, so that GitHub does not
-    /// ask again at the next sign-in.
-    async fn forget(&self, http: &reqwest::Client, token: &str) -> Result<()> {
-        let url = format!("{}/applications/{}/token", self.api, self.client_id);
-        let body = json!({"access_token": token});
-        http.delete(url).basic_auth(&self.client_id, Some(&self.client_secret)).json(&body).send().await?.error_for_status()?;
-        Ok(())
-    }
 }
 
 #[derive(Deserialize)]
@@ -175,7 +165,6 @@ pub async fn create(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     /// Request headers of somebody who is signed in.
     pub(crate) fn signed_in(state: &AppState, id: u64) -> HeaderMap {
@@ -209,10 +198,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_code_becomes_a_session_and_the_token_is_deleted() {
-        use axum::routing::{delete, get, post};
-        let deleted = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let seen = deleted.clone();
+    async fn a_code_becomes_a_session() {
+        use axum::routing::{get, post};
         let github = axum::Router::new()
             .route("/login/oauth/access_token", post(|body: String| async move {
                 let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
@@ -223,11 +210,6 @@ pub(crate) mod tests {
             .route("/user", get(|headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer gho_x");
                 Json(json!({"id": 583231, "login": "octocat"}))
-            }))
-            .route("/applications/id/token", delete(move |headers: HeaderMap, Json(body): Json<Value>| async move {
-                assert!(headers["authorization"].to_str().unwrap().starts_with("Basic "));
-                seen.lock().unwrap().push(body);
-                StatusCode::NO_CONTENT
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -242,11 +224,9 @@ pub(crate) mod tests {
         };
         assert_eq!(ask("bad", "v", "a").await.unwrap_err().0, StatusCode::BAD_GATEWAY);
         assert_eq!(ask("good", "other", "a").await.unwrap_err().0, StatusCode::BAD_GATEWAY);
-        assert!(deleted.lock().unwrap().is_empty());
         let Json(r) = ask("good", "v", "a").await.unwrap();
         assert_eq!(r.login, "octocat");
         assert_eq!(Session::open(&state.cipher, &r.token).unwrap().id, 583231);
-        assert_eq!(*deleted.lock().unwrap(), [json!({"access_token": "gho_x"})]);
         // One client cannot use up the sign-ins of another.
         for _ in 0..10 {
             let _ = ask("bad", "v", "a").await;

@@ -9,6 +9,15 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' __SUPERVISOR_ORIGIN__; img-src 'self'; form-action 'none'; base-uri 'none'">
 <title>ellmender: fund work</title>
 <link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="envelope.js">
+<link rel="modulepreload" href="beneficiaries.js">
+<link rel="modulepreload" href="federation.js">
+<link rel="modulepreload" href="regions.js">
+<link rel="modulepreload" href="signin.js">
+<!-- The supervisor puts the key document and /v1/policy here (funding_html in main.rs). Without them, app.js requests them. -->
+<script type="application/json" id="boot">null</script>
+<!-- blocking: where browsers support it, nothing is shown until the page knows what to show. -->
+<script type="module" src="app.js" blocking="render"></script>
 </head>
 <body>
 <main>
@@ -20,6 +29,11 @@
       organization, it works on the request at your expense.</p>
   </header>
 
+  <noscript><p class="error">This page needs JavaScript: it encrypts your credentials in the browser.</p></noscript>
+  <p id="loading" role="status"><span class="spinner"></span> Loading…</p>
+
+  <!-- Shown as a whole once everything in it is known, so that nothing moves. -->
+  <div id="page" hidden>
   <p id="page-error" class="error" role="alert"></p>
 
   <section id="signed-out" hidden>
@@ -29,14 +43,19 @@
   </section>
 
   <section id="signed-in" hidden>
-    <p>Signed in as <strong id="who"></strong>. <button type="button" id="sign-out" class="secondary">Sign out</button></p>
+    <p class="account"><span>Signed in as <strong id="who"></strong></span> <button type="button" id="sign-out" class="secondary">Sign out</button></p>
     <h2>Your grants</h2>
     <p id="no-grants" class="hint" hidden>You have no active grants.</p>
-    <ul id="grants"></ul>
+    <div class="scroll">
+      <table id="grants">
+        <thead><tr><th>ID</th><th>Beneficiaries</th><th>Model</th><th>Compute</th><th>Created (UTC)</th><th>Expires (UTC)</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
     <p id="revoke-status" role="status"></p>
-  </section>
 
-  <form id="form" autocomplete="off" hidden>
+  <h2>Create grant</h2>
+  <form id="form" autocomplete="off">
     <fieldset>
       <legend>Who you fund</legend>
       <label>GitHub logins of the beneficiaries (up to 5, separated by commas or spaces)
@@ -164,6 +183,7 @@
     <button type="submit" id="submit">Submit grant</button>
     <p id="error" class="error" role="alert"></p>
   </form>
+  </section>
 
   <section id="result" hidden>
     <h2>Grant accepted</h2>
@@ -181,21 +201,8 @@
       organization to request work.</p>
   </section>
 
-  <details>
-    <summary>Revoke an older grant with its revocation token</summary>
-    <p class="hint">Only for grants submitted before funders signed in with GitHub.</p>
-    <form id="revoke" autocomplete="off">
-      <div class="row">
-        <label>Grant id <input name="grant_id" required pattern="[0-9a-f]{16,64}"></label>
-        <label>Revocation token <input name="token" type="password" required></label>
-      </div>
-      <button type="submit" class="secondary">Revoke</button>
-      <p id="revoke-token-status" role="status"></p>
-    </form>
-  </details>
-
   <footer>Supervisor <code id="endpoint">…</code>, key <code id="kid">…</code>. Source: <a href="https://github.com/ellmender/ellmender">ellmender</a>.</footer>
+  </div>
 </main>
-<script type="module" src="app.js"></script>
 </body>
 </html>
