@@ -115,10 +115,13 @@
    * `git_push`: the sandbox VM packs the commits that GitHub lacks, and the proxy sends the pack
      to GitHub itself, speaking git's push protocol (`push.rs`). It never runs git on anything
      from the sandbox, so configuration and hooks of a hostile clone have no effect next to the
-     token. The proxy decides repository, branch and old commit. Pushing to a default branch is
-     refused, so every change goes through a pull request.
+     token. The proxy decides repository, branch and old commit. Pushes to a maintained
+     repository's default branch, including force-pushes, are allowed: the ellmender maintains
+     those repositories directly, and their history is kept in the audit logs (below), which the
+     ellmender cannot change.
    * `github`: REST calls. Writes are allowed only under `/repos/<org>/<repo-in-scope>/…`, and
-     never to repository settings.
+     never to repository settings. Direct writes to the default branch of a maintained repository
+     (contents, git refs, merges) are allowed on the same terms.
    * Commit messages end with `Ellmender-Transcript: <URL of the job's transcript folder>`, which
      leads from a commit to the session that made it. In clones, a `prepare-commit-msg` hook adds
      the line; to calls of `github` that create a commit (merges, file changes), the proxy adds it.
