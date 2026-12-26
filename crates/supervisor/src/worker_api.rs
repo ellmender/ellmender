@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use ellmender_core::attest;
 use ellmender_core::compute::{instance_name, Role};
+use ellmender_core::gcp::SCOPE_CLOUD_PLATFORM;
 use ellmender_core::github::App;
 use ellmender_core::llm::{LlmAccess, LlmCredentials};
 use ellmender_core::policy::{ComputeChoice, LlmChoice};
@@ -16,6 +17,7 @@ use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt, transcript};
 
 use crate::audit::Takedowns;
+use crate::federation;
 use crate::jobs;
 use crate::state::{AppState, Endpoint, Job};
 
@@ -181,7 +183,7 @@ async fn credentials_for(state: &AppState, gh: &ellmender_core::github::Gh, job:
     };
     let mut live = None;
     if let Some(bucket) = &job.live_bucket {
-        match crate::grants::live_access(state, &job.secret, bucket, ellmender_core::live::Access::Write).await {
+        match crate::grants::live_access(state, &job.header.beneficiary, &job.secret, bucket, ellmender_core::live::Access::Write).await {
             Ok((access, expiry)) => {
                 live = Some(access);
                 expires_at = expires_at.min(expiry);
@@ -248,9 +250,15 @@ async fn llm_credentials(state: &AppState, job: &Job) -> Result<(LlmAccess, Opti
     let creds = match s.llm {
         LlmChoice::Anthropic => LlmCredentials::Anthropic { api_key: s.anthropic_api_key.clone().context("key")? },
         LlmChoice::Openai => LlmCredentials::Openai { api_key: s.openai_api_key.clone().context("key")? },
-        LlmChoice::Bedrock => LlmCredentials::Bedrock { aws: s.aws.clone().context("aws")? },
+        LlmChoice::Bedrock => {
+            // A session can be limited to what the worker needs; a key is handed over as it is.
+            let limit = ellmender_core::federation::bedrock_only();
+            let (aws, expiry) = federation::aws_credentials(state, &job.header.beneficiary, s, Some(&limit)).await?.context("aws")?;
+            expires_at = expiry;
+            LlmCredentials::Bedrock { aws }
+        }
         LlmChoice::Vertex => {
-            let token = jobs::gcp_token(state, job).await?.context("gcp token")?;
+            let token = federation::gcp_token(state, &job.header.beneficiary, s, SCOPE_CLOUD_PLATFORM).await?.context("gcp token")?;
             expires_at = Some(token.expires_at);
             LlmCredentials::vertex_from(&token)
         }

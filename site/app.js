@@ -1,4 +1,5 @@
 import { sealEnvelope } from "./envelope.js";
+import { awsSetup, binding, gcpSetup, newFunderSecret } from "./federation.js";
 
 // Must match AWS_STANDARD_REGIONS in crates/core/src/policy.rs.
 const AWS_REGIONS = [
@@ -20,23 +21,27 @@ for (const k of ["beneficiary", "starting_point"]) {
   if (params.get(k)) form.elements[k].value = params.get(k);
 }
 
-function usesDelegatedGcp() {
-  return form.elements.compute.value === "gcp" && form.elements.llm.value !== "vertex" && form.elements.gcp_delegated.checked;
-}
+const needsAws = () => form.elements.compute.value === "aws" || form.elements.llm.value === "bedrock";
+const needsGcp = () => form.elements.compute.value === "gcp" || form.elements.llm.value === "vertex";
+// Access through a trust relationship instead of a key.
+const usesAwsRole = () => needsAws() && form.elements.aws_access.value === "role";
+const usesGcpFederation = () => needsGcp() && form.elements.gcp_access.value === "federation";
+
+const FUNDER_SECRET = "ellmender-funder-secret";
+form.elements.funder_secret.value = localStorage.getItem(FUNDER_SECRET) ?? newFunderSecret();
 
 function refresh() {
   const llm = form.elements.llm.value;
-  const compute = form.elements.compute.value;
   for (const el of document.querySelectorAll("[data-llm]")) el.hidden = el.dataset.llm !== llm;
-  const needAws = compute === "aws" || llm === "bedrock";
-  const needGcp = compute === "gcp" || llm === "vertex";
-  document.querySelector('[data-cloud="aws"]').hidden = !needAws;
-  document.querySelector('[data-cloud="gcp"]').hidden = !needGcp;
-  const delegated = usesDelegatedGcp();
-  $("delegated-option").hidden = compute !== "gcp" || llm === "vertex" || !policy?.delegated_gcp;
-  $("delegated-project").hidden = !delegated;
-  $("gcp-key").hidden = delegated;
-  form.elements.starting_point.disabled = delegated;
+  document.querySelector('[data-cloud="aws"]').hidden = !needsAws();
+  document.querySelector('[data-cloud="gcp"]').hidden = !needsGcp();
+  $("aws-role").hidden = !usesAwsRole();
+  $("aws-key").hidden = usesAwsRole();
+  $("gcp-federation").hidden = !usesGcpFederation();
+  $("gcp-key").hidden = usesGcpFederation();
+  $("trust").hidden = !usesAwsRole() && !usesGcpFederation();
+  form.elements.funder_secret.disabled = $("trust").hidden;
+  $("setup-box").hidden = true; // shown for the choices made before
 }
 form.addEventListener("change", (ev) => (ev.target.name === "model" ? offerProviders() : refresh()));
 let policy = null;
@@ -84,8 +89,38 @@ pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
     label.append(input, " " + m.id);
     box.append(label);
   });
+  // Offer (and prefer) access without keys where the supervisor has an identity for it.
+  for (const [cloud, value] of [["aws", "role"], ["gcp", "federation"]]) {
+    if (!p.federation?.[cloud]) continue;
+    document.querySelector(`[data-trust="${cloud}"]`).hidden = false;
+    form.elements[`${cloud}_access`].value = value;
+  }
   offerProviders();
 }).catch((e) => ($("error").textContent = e.message));
+
+const beneficiary = () => form.elements.beneficiary.value.trim().replace(/^@/, "");
+form.elements.beneficiary.addEventListener("input", () => ($("setup-box").hidden = true));
+form.elements.funder_secret.addEventListener("input", () => ($("setup-box").hidden = true));
+$("show-setup").addEventListener("click", async () => {
+  $("setup-error").textContent = "";
+  $("setup-box").hidden = true;
+  try {
+    if (!beneficiary()) throw new Error("enter the beneficiary first: the setup is for work on their behalf");
+    const secret = form.elements.funder_secret.value.trim();
+    if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("the funder secret must be 64 lower-case hex characters");
+    const { id } = await call("GET", `/v1/users/${encodeURIComponent(beneficiary())}`);
+    const bound = await binding(id, secret);
+    localStorage.setItem(FUNDER_SECRET, secret);
+    const [llm, compute] = [form.elements.llm.value, form.elements.compute.value];
+    const parts = [];
+    if (usesAwsRole()) parts.push(awsSetup(policy.federation.aws, bound, { compute: compute === "aws", bedrock: llm === "bedrock" }));
+    if (usesGcpFederation()) parts.push(gcpSetup(policy.federation.gcp, bound, { compute: compute === "gcp", vertex: llm === "vertex" }));
+    $("setup").value = parts.join("\n");
+    $("setup-box").hidden = false;
+  } catch (e) {
+    $("setup-error").textContent = e.message || String(e);
+  }
+});
 
 // The viewer is on another origin, so that the transcripts it shows are not on the origin where
 // credentials are entered. When it asks for the token of a grant (?watch=…&job=…), hand it over in the
@@ -147,21 +182,25 @@ function buildSecret(f, codexAuth) {
   const llm = f.elements.llm.value;
   const compute = f.elements.compute.value;
   const secret = { llm, model: f.elements.model.value, compute, consent_publish_identity: f.elements.consent.checked };
-  if (compute === "aws" || llm === "bedrock") {
+  if (usesAwsRole()) {
+    if (!v("aws_role_arn")) throw new Error("the ARN of the AWS role is required");
+    secret.aws_role = { role_arn: v("aws_role_arn"), region: v("aws_region") };
+  } else if (needsAws()) {
     if (!v("aws_access_key_id") || !v("aws_secret_access_key")) throw new Error("AWS credentials are required");
     secret.aws = { access_key_id: v("aws_access_key_id"), secret_access_key: v("aws_secret_access_key"), region: v("aws_region") };
     if (v("aws_session_token")) secret.aws.session_token = v("aws_session_token");
   }
-  if (usesDelegatedGcp()) {
-    if (!v("gcp_project")) throw new Error("a sponsor project ID is required");
-    secret.gcp = { delegated_project: v("gcp_project"), zone: v("gcp_zone") };
-  } else if (compute === "gcp" || llm === "vertex") {
+  if (usesGcpFederation()) {
+    if (!v("gcp_provider") || !v("gcp_service_account")) throw new Error("the workload identity pool provider and the service account are required");
+    secret.gcp = { federation: { provider: v("gcp_provider"), service_account: v("gcp_service_account") }, zone: v("gcp_zone") };
+  } else if (needsGcp()) {
     let sa;
     try { sa = JSON.parse(v("gcp_sa")); } catch { throw new Error("the service account key is not valid JSON"); }
     if (sa.type !== "service_account") throw new Error("the GCP key must be a service account key");
     if (sa.token_uri && sa.token_uri !== "https://oauth2.googleapis.com/token") throw new Error("unexpected token_uri in the key file");
     secret.gcp = { service_account: sa, zone: v("gcp_zone") };
   }
+  if (secret.aws_role || secret.gcp?.federation) secret.funder_secret = v("funder_secret");
   if (llm === "anthropic") {
     if (!v("anthropic_api_key")) throw new Error("an Anthropic API key is required");
     secret.anthropic_api_key = v("anthropic_api_key");
@@ -190,8 +229,8 @@ form.addEventListener("submit", async (ev) => {
       expiresAt = Math.min(expiresAt, usableUntil);
     }
     const grant = {
-      beneficiary: f.elements.beneficiary.value.trim().replace(/^@/, ""),
-      starting_point: usesDelegatedGcp() ? undefined : f.elements.starting_point.value.trim() || undefined,
+      beneficiary: beneficiary(),
+      starting_point: f.elements.starting_point.value.trim() || undefined,
       expires_at: expiresAt,
       budget: { max_llm_usd: Number(f.elements.max_llm_usd.value), max_compute_hours: Number(f.elements.max_compute_hours.value) },
       spot: f.elements.spot.checked,
@@ -199,6 +238,7 @@ form.addEventListener("submit", async (ev) => {
     const secret = buildSecret(f, codexAuth);
     const { envelope } = await sealEnvelope(await pubDoc, grant, secret);
     const res = await call("POST", "/v1/grants", { body: { envelope } });
+    if (secret.funder_secret) localStorage.setItem(FUNDER_SECRET, secret.funder_secret);
     // Forget the plaintext credentials as far as a page can.
     for (const el of f.querySelectorAll('input[type="password"], input[type="file"], textarea')) el.value = "";
     $("r-grant").textContent = res.grant_id;

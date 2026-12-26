@@ -24,6 +24,7 @@ pub mod chatgpt;
 pub mod vtpm;
 pub mod compute;
 pub mod envelope;
+pub mod federation;
 pub mod gcp;
 pub mod github;
 pub mod identity;

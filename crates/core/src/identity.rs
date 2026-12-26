@@ -34,10 +34,11 @@ pub struct FundingIdentity {
 pub async fn introspect(
     http: &reqwest::Client,
     secret: &SecretPayload,
+    aws: Option<&AwsCredentials>,
     gcp_token: Option<&GcpToken>,
     model: &str,
 ) -> Result<FundingIdentity> {
-    let aws = match &secret.aws {
+    let aws = match aws {
         Some(c) => Some(aws_identity(http, c).await.context("AWS identity introspection")?),
         None => None,
     };

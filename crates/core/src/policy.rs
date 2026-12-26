@@ -126,9 +126,9 @@ pub struct GcpCredentials {
     /// The service account key JSON exactly as downloaded from the console.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub service_account: serde_json::Value,
-    /// A sponsor project with an IAM delegation approved by the supervisor operator.
+    /// Instead of a key: a workload identity pool that trusts the ellmender.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delegated_project: Option<String>,
+    pub federation: Option<GcpFederation>,
     /// Zone for the worker VM, e.g. `europe-west4-a`.
     pub zone: String,
 }
@@ -136,6 +136,32 @@ pub struct GcpCredentials {
 impl std::fmt::Debug for GcpCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GcpCredentials").field("zone", &self.zone).finish_non_exhaustive()
+    }
+}
+
+/// An IAM role in the funder's account that trusts the ellmender (`federation`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsRole {
+    pub role_arn: String,
+    pub region: String,
+}
+
+/// A service account of the funder that the ellmender may impersonate through a workload identity
+/// pool (`federation`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcpFederation {
+    /// `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`
+    pub provider: String,
+    /// `<name>@<project>.iam.gserviceaccount.com`
+    pub service_account: String,
+}
+
+impl GcpFederation {
+    /// The service account's project, which is where the VMs run.
+    pub fn project(&self) -> Result<&str> {
+        let re = regex::Regex::new(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$").expect("static regex");
+        let m = re.captures(&self.service_account).with_context(|| format!("{:?} is not a user-managed service account", self.service_account))?;
+        Ok(m.get(1).expect("group 1").as_str())
     }
 }
 
@@ -150,8 +176,15 @@ pub struct SecretPayload {
     pub compute: ComputeChoice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aws: Option<AwsCredentials>,
+    /// Instead of `aws`: a role to assume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_role: Option<AwsRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gcp: Option<GcpCredentials>,
+    /// For `aws_role` and `gcp.federation`: proves that whoever submits the grant set up the trust
+    /// (`federation::binding`). 32 random bytes in hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funder_secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anthropic_api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +204,7 @@ impl std::fmt::Debug for SecretPayload {
             .field("model", &self.model)
             .field("compute", &self.compute)
             .field("aws", &self.aws)
+            .field("aws_role", &self.aws_role)
             .field("gcp", &self.gcp)
             .finish_non_exhaustive()
     }
@@ -241,11 +275,20 @@ impl SecretPayload {
         if let Some(aws) = &self.aws {
             validate_aws(aws)?;
         }
+        if let Some(role) = &self.aws_role {
+            if self.aws.is_some() {
+                bail!("choose either an AWS role or an access key");
+            }
+            validate_aws_role(role)?;
+        }
+        if self.is_federated() {
+            let secret = self.funder_secret.as_deref().context("access through a role or a workload identity pool needs the funder secret")?;
+            if secret.len() != 64 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                bail!("the funder secret must be 64 lower-case hex characters");
+            }
+        }
         if let Some(gcp) = &self.gcp {
             validate_gcp(gcp)?;
-            if gcp.delegated_project.is_some() && (self.compute != ComputeChoice::Gcp || self.llm == LlmChoice::Vertex) {
-                bail!("delegated GCP access is available only for Compute Engine");
-            }
         }
         let model = llm.resolve(self.model.as_deref())?;
         if !llm.allowed(model.id).contains(&self.llm) {
@@ -261,7 +304,7 @@ impl SecretPayload {
                 validate_token(key, "openai_api_key")?;
             }
             LlmChoice::Bedrock => {
-                self.aws.as_ref().context("llm=bedrock needs aws credentials")?;
+                self.aws_region().context("llm=bedrock needs aws credentials")?;
             }
             LlmChoice::Vertex => {
                 self.gcp.as_ref().context("llm=vertex needs gcp credentials")?;
@@ -272,7 +315,7 @@ impl SecretPayload {
         }
         match self.compute {
             ComputeChoice::Aws => {
-                self.aws.as_ref().context("compute=aws needs aws credentials")?;
+                self.aws_region().context("compute=aws needs aws credentials")?;
             }
             ComputeChoice::Gcp => {
                 self.gcp.as_ref().context("compute=gcp needs gcp credentials")?;
@@ -281,6 +324,15 @@ impl SecretPayload {
         Ok(())
     }
 
+    /// The AWS region of the grant, if it gives access to an AWS account.
+    pub fn aws_region(&self) -> Option<&str> {
+        self.aws.as_ref().map(|c| c.region.as_str()).or(self.aws_role.as_ref().map(|r| r.region.as_str()))
+    }
+
+    /// Whether any access is through a trust relationship instead of a key.
+    pub fn is_federated(&self) -> bool {
+        self.aws_role.is_some() || self.gcp.as_ref().is_some_and(|g| g.federation.is_some())
+    }
 }
 
 fn validate_token(token: &str, what: &str) -> Result<()> {
@@ -329,6 +381,16 @@ fn validate_aws(aws: &AwsCredentials) -> Result<()> {
     Ok(())
 }
 
+fn validate_aws_role(role: &AwsRole) -> Result<()> {
+    validate_aws_region(&role.region)?;
+    // Only the standard partition, like the regions.
+    let re = regex::Regex::new(r"^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}$").expect("static regex");
+    if !re.is_match(&role.role_arn) {
+        bail!("{:?} is not the ARN of an IAM role in the standard aws partition", role.role_arn);
+    }
+    Ok(())
+}
+
 pub const GCP_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
 pub fn validate_gcp_zone(zone: &str) -> Result<()> {
@@ -349,11 +411,16 @@ pub fn validate_gcp_project(project: &str) -> Result<()> {
 
 fn validate_gcp(gcp: &GcpCredentials) -> Result<()> {
     validate_gcp_zone(&gcp.zone)?;
-    if let Some(project) = &gcp.delegated_project {
+    if let Some(federation) = &gcp.federation {
         if !gcp.service_account.is_null() {
-            bail!("choose either delegated access or a service account key");
+            bail!("choose either a workload identity pool or a service account key");
         }
-        return validate_gcp_project(project);
+        let re = regex::Regex::new(r"^projects/[0-9]{1,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}$").expect("static regex");
+        if !re.is_match(&federation.provider) {
+            bail!("{:?} is not the name of a workload identity pool provider (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>)", federation.provider);
+        }
+        federation.project()?;
+        return Ok(());
     }
     let sa = &gcp.service_account;
     if sa.get("type").and_then(|v| v.as_str()) != Some("service_account") {
@@ -455,7 +522,9 @@ mod tests {
             model: None,
             compute: ComputeChoice::Aws,
             aws: Some(aws()),
+            aws_role: None,
             gcp: None,
+            funder_secret: None,
             anthropic_api_key: None,
             openai_api_key: None,
             codex_auth: None,
@@ -516,7 +585,7 @@ mod tests {
         let mut p = payload();
         p.compute = ComputeChoice::Gcp;
         p.gcp = Some(GcpCredentials {
-            delegated_project: None,
+            federation: None,
             service_account: serde_json::json!({
                 "type": "service_account",
                 "project_id": "my-project-123",
@@ -529,6 +598,44 @@ mod tests {
         assert!(p.validate(&LlmConfig::default()).is_err());
         p.gcp.as_mut().unwrap().service_account["token_uri"] = GCP_TOKEN_URI.into();
         p.validate(&LlmConfig::default()).unwrap();
+    }
+
+    #[test]
+    fn trust_relationships_need_the_funder_secret() {
+        let ok = |p: &SecretPayload| p.validate(&LlmConfig::default());
+        let mut p = payload();
+        p.aws_role = Some(AwsRole { role_arn: "arn:aws:iam::123456789012:role/path/ellmender".into(), region: "eu-west-1".into() });
+        p.funder_secret = Some("0a".repeat(32));
+        assert!(ok(&p).is_err(), "both a key and a role");
+        p.aws = None;
+        ok(&p).unwrap();
+        for secret in [None, Some("guess".to_string()), Some("0A".repeat(32))] {
+            assert!(ok(&SecretPayload { funder_secret: secret, ..p.clone() }).is_err());
+        }
+        for arn in ["arn:aws-cn:iam::123456789012:role/x", "arn:aws:iam::123456789012:user/x", "arn:aws:iam::123456789012:role/x y", ""] {
+            let role = AwsRole { role_arn: arn.into(), region: "eu-west-1".into() };
+            assert!(ok(&SecretPayload { aws_role: Some(role), ..p.clone() }).is_err(), "{arn}");
+        }
+
+        let provider = "projects/123456/locations/global/workloadIdentityPools/ellmender/providers/ellmender";
+        let gcp = |provider: &str, email: &str| {
+            let mut p = payload();
+            (p.aws, p.llm, p.compute) = (None, LlmChoice::Vertex, ComputeChoice::Gcp);
+            p.funder_secret = Some("0a".repeat(32));
+            p.gcp = Some(GcpCredentials {
+                service_account: serde_json::Value::Null,
+                federation: Some(GcpFederation { provider: provider.into(), service_account: email.into() }),
+                zone: "europe-west4-a".into(),
+            });
+            p
+        };
+        let good = gcp(provider, "ellmender-worker@my-project-123.iam.gserviceaccount.com");
+        ok(&good).unwrap();
+        assert_eq!(good.gcp.as_ref().unwrap().federation.as_ref().unwrap().project().unwrap(), "my-project-123");
+        assert!(ok(&SecretPayload { funder_secret: None, ..good }).is_err());
+        assert!(ok(&gcp("projects/123456/locations/global/workloadIdentityPools/../x", "ellmender-worker@my-project-123.iam.gserviceaccount.com")).is_err());
+        assert!(ok(&gcp(provider, "123-compute@developer.gserviceaccount.com")).is_err());
+        assert!(ok(&gcp(provider, "x/../y@my-project-123.iam.gserviceaccount.com")).is_err());
     }
 
     #[test]

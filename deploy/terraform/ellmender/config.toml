@@ -51,6 +51,3 @@ dists_repo = "dists"
 [npm]
 scope = "ellmender"
 dists_repo = "dists"
-
-[gcp_sponsors]
-ellmender-workspace = "felixhuttmann"

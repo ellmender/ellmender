@@ -64,7 +64,7 @@ assert r[0]["statusCode"] == 200 and r[0]["body"] == "ok", r[0]
 assert r[1]["statusCode"] == 200 and '"x25519_public"' in r[1]["body"] and '"endpoint"' in r[1]["body"], r[1]
 assert r[2]["statusCode"] == 401, r[2]
 assert r[3]["statusCode"] == 204 and r[3]["headers"].get("access-control-allow-origin") == origin, r[3]
-assert r[4]["statusCode"] == 200 and json.loads(r[4]["body"]) == {"delegated_gcp": False, "max_job_minutes": 180, "viewer_url": None, "models": [{"id": "claude-opus-5-5", "providers": ["anthropic", "bedrock", "vertex"]}]}, r[4]
+assert r[4]["statusCode"] == 200 and json.loads(r[4]["body"]) == {"federation": {"aws": None, "gcp": None}, "max_job_minutes": 180, "viewer_url": None, "models": [{"id": "claude-opus-5-5", "providers": ["anthropic", "bedrock", "vertex"]}]}, r[4]
 assert r[4]["headers"].get("access-control-allow-origin") == origin, r[4]
 assert tasks["req-0"]["kind"] == "error", tasks
 print("lambda contract ok: function URL events routed (healthz, public key, webhook auth, CORS, policy); bad task rejected")

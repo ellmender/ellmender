@@ -25,8 +25,9 @@ funding page that has the beneficiary and starting point filled in.
 
 ## 2. Prepare dedicated credentials
 
-Create credentials **only for this purpose**, with a spending limit, and revoke them when the grant
-ends. Temporary credentials that expire together with the grant are best.
+Use an account or project **only for this purpose**, with a spending limit, and withdraw the access when
+the grant ends. Best is access without a key (see below), then temporary credentials that expire
+together with the grant.
 
 **Pick the model and its provider.** The funding page lists the models this supervisor runs
 (every job of your grant uses the one you pick) and offers only the billing paths the operator
@@ -69,26 +70,35 @@ accepts for it.
   `sts:GetCallerIdentity` (always allowed) and optionally `organizations:DescribeOrganization`.
   Standard partition regions only (no GovCloud, no China, no sovereign clouds).
 
-### Sponsor Compute Engine through IAM
+### Give access without a key
 
-Use a dedicated, billing-enabled GCP project with a default VPC and Compute Engine enabled.
-Create the service account `ellmender-worker-launcher` in that project. Grant it
-`roles/compute.instanceAdmin.v1` in the sponsor project (and `roles/storage.admin`, if you want to
-watch jobs live) and access to use the operator's worker
-image in the image project. The VM itself runs without a service account.
+Prefer this to an access key or a service account key: there is no secret that could leak, and you
+end the access by deleting the role or the pool. Your cloud account trusts the ellmender's identity,
+and gives it credentials that last an hour.
 
-Give the supervisor's HTTP and tasks service accounts `roles/iam.serviceAccountTokenCreator`
-on **that launcher service account**. Ask the operator for their service account addresses and
-to approve your project ID and GitHub login in `[gcp_sponsors]`. The main instance uses
-`ellmender-http@ellmender.iam.gserviceaccount.com` and
-`ellmender-tasks@ellmender.iam.gserviceaccount.com`. It also needs the IAM Service Account
-Credentials API enabled in its own project.
+1. On the funding page, enter the beneficiary, then choose **IAM role that trusts the ellmender**
+   (AWS) or **Workload identity federation** (Google Cloud).
+2. Choose **Show the setup commands**, run them, and enter the names they print. Allow about two
+   minutes for new permissions to apply.
 
-On the funding page, select Google Cloud and **Use IAM access from an approved sponsor project**.
-Enter the project ID and zone and select a separate LLM billing method. Submit the grant and
-save the revocation token. From the approved GitHub account, comment `@ellmender` with a task
-on a public issue or discussion in the organization. Revoke the grant after the test to stop
-active jobs, then remove the IAM bindings when access is no longer needed.
+The commands create a role (AWS), or a workload identity pool and a service account (Google Cloud),
+with the permissions listed above. You may narrow or replace them, but **keep both conditions of the
+trust**:
+
+* *who asks*: the ellmender's identity. Without it, anybody could get a token with the right audience;
+* *on whose behalf*: `ellmender:v1:<number>:<hash>`, checked as the token's audience
+  (`accounts.google.com:oaud` on AWS, the allowed audience on Google Cloud) or as the external ID.
+  The number is the beneficiary's GitHub id, the hash that of your **funder secret**. Without it,
+  anybody could name your account in a grant of their own, and the ellmender would spend your money
+  on it.
+
+The names and the trust policy need not be secret, but the funder secret does: with it, others can
+submit grants for the same beneficiary at your expense. The browser remembers it, so later grants for the
+same beneficiary need no new setup. For another beneficiary, show the setup again and add the new
+value to the existing condition (on Google Cloud: `--allowed-audiences`, at most 10).
+
+Revoking a grant stops its jobs. To withdraw the access itself, delete the role or the pool;
+credentials already issued remain valid for up to an hour.
 
 With **only AWS** credentials you can fund both the model (Bedrock) and the compute. Each
 job uses an `m7i.xlarge` and a `t3.small` by default, in the default VPC; make sure your account has

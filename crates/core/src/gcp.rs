@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::policy::{GcpCredentials, GCP_TOKEN_URI};
 
 pub const SCOPE_CLOUD_PLATFORM: &str = "https://www.googleapis.com/auth/cloud-platform";
+pub const SCOPE_COMPUTE: &str = "https://www.googleapis.com/auth/compute";
 
 #[derive(Clone)]
 pub struct GcpToken {

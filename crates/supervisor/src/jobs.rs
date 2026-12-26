@@ -6,14 +6,15 @@ use anyhow::{bail, Context, Result};
 use ellmender_core::compute::{self, BootInfo, InstanceHandle, Launch, Role};
 use ellmender_core::envelope::ThreadKind;
 use ellmender_core::github::{render_thread, Gh, StartingPoint, Thread};
-use ellmender_core::policy::ComputeChoice;
-use ellmender_core::gcp::GcpToken;
+use ellmender_core::policy::{AwsCredentials, ComputeChoice};
+use ellmender_core::gcp::{GcpToken, SCOPE_COMPUTE};
 use ellmender_core::llm::Usage;
 use ellmender_core::{now_unix, prompt, transcript};
 use rand::RngCore;
 use serde_json::json;
 
 use crate::audit::{self, Ledger, Takedowns};
+use crate::federation;
 use crate::grants::Grant;
 use crate::state::{AppState, Finishing, Job, Sandbox};
 use crate::store::Expect;
@@ -56,13 +57,7 @@ pub async fn on_post(state: &Arc<AppState>, post: &Post) -> Result<()> {
     }
     let gh = state.gh().await?;
     let thread = gh.thread(&post.repo, &post.thread).await?;
-    let mut grants = state.grants().for_beneficiary(&post.author).await?;
-    grants.retain(|grant| {
-        let project = grant.secret.gcp.as_ref().and_then(|g| g.delegated_project.as_ref());
-        project.is_none_or(|project| {
-            state.cfg.gcp_sponsors.get(project).is_some_and(|login| login.eq_ignore_ascii_case(&post.author))
-        })
-    });
+    let grants = state.grants().for_beneficiary(&post.author).await?;
     if grants.is_empty() {
         let marker = funding_marker(&post.author);
         if !thread.comments.iter().any(|c| c.body.contains(&marker)) {
@@ -166,18 +161,49 @@ pub async fn list(state: &AppState) -> Result<Vec<Job>> {
     Ok(out)
 }
 
-/// A fresh access token for the job's GCP credentials (cached per process for 40 minutes).
+/// Cached credentials are used for this long; they are valid for an hour.
+const REUSE_SECS: i64 = 40 * 60;
+
+/// An access token for managing the job's VMs on Google Cloud (cached per process).
 pub async fn gcp_token(state: &AppState, job: &Job) -> Result<Option<GcpToken>> {
-    let Some(g) = &job.secret.gcp else { return Ok(None) };
     let mut cache = state.gcp_tokens.lock().await;
     if let Some((t, at)) = cache.get(&job.id) {
-        if now_unix() - at < 40 * 60 {
+        if now_unix() - at < REUSE_SECS {
             return Ok(Some(t.clone()));
         }
     }
-    let t = crate::grants::compute_token(state, g).await?;
-    cache.insert(job.id.clone(), (t.clone(), now_unix()));
-    Ok(Some(t))
+    let token = federation::gcp_token(state, &job.header.beneficiary, &job.secret, SCOPE_COMPUTE).await?;
+    if let Some(t) = &token {
+        cache.insert(job.id.clone(), (t.clone(), now_unix()));
+    }
+    Ok(token)
+}
+
+/// Credentials for managing the job's VMs on AWS (sessions are cached per process).
+async fn aws_credentials(state: &AppState, job: &Job) -> Result<Option<AwsCredentials>> {
+    let mut cache = state.aws_sessions.lock().await;
+    if let Some((c, at)) = cache.get(&job.id) {
+        if now_unix() - at < REUSE_SECS {
+            return Ok(Some(c.clone()));
+        }
+    }
+    let Some((creds, expires_at)) = federation::aws_credentials(state, &job.header.beneficiary, &job.secret, None).await? else { return Ok(None) };
+    if expires_at.is_some() {
+        cache.insert(job.id.clone(), (creds.clone(), now_unix()));
+    }
+    Ok(Some(creds))
+}
+
+/// The credentials for the cloud that the job's VMs are in. Without them the call that needs them says so.
+async fn cloud_access(state: &AppState, job: &Job) -> (Option<GcpToken>, Option<AwsCredentials>) {
+    let result = match job.secret.compute {
+        ComputeChoice::Gcp => gcp_token(state, job).await.map(|t| (t, None)),
+        ComputeChoice::Aws => aws_credentials(state, job).await.map(|c| (None, c)),
+    };
+    result.unwrap_or_else(|e| {
+        tracing::warn!(job = %job.id, "access to the funder's cloud: {e:#}");
+        (None, None)
+    })
 }
 
 // --- Starting --------------------------------------------------------------------------------
@@ -353,7 +379,8 @@ async fn launch(state: &AppState, job: &Job, role: Role) -> Result<Option<Instan
             compute::launch_gcp(&state.http, &token, &g.zone, &cfg.worker, &launch).await?
         }
         ComputeChoice::Aws => {
-            compute::launch_aws(&state.http, job.secret.aws.as_ref().context("AWS credentials missing")?, &cfg.worker, &launch).await?
+            let creds = aws_credentials(state, job).await?.context("AWS credentials missing")?;
+            compute::launch_aws(&state.http, &creds, &cfg.worker, &launch).await?
         }
     };
     tracing::info!(job = %job.id, role = role.name(), number, spot, "VM launched");
@@ -423,14 +450,8 @@ pub async fn replace_sandbox(state: &AppState, job_id: &str, lost: u32) -> Resul
 }
 
 async fn terminate(state: &AppState, job: &Job, handle: &InstanceHandle) {
-    let token = match gcp_token(state, job).await {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::warn!(job = %job.id, "GCP token for termination: {e:#}");
-            None
-        }
-    };
-    if let Err(e) = compute::terminate(&state.http, handle, token.as_ref(), job.secret.aws.as_ref()).await {
+    let (gcp, aws) = cloud_access(state, job).await;
+    if let Err(e) = compute::terminate(&state.http, handle, gcp.as_ref(), aws.as_ref()).await {
         tracing::warn!(job = %job.id, "terminating worker failed: {e:#}");
     }
 }
@@ -453,8 +474,8 @@ pub async fn tick(state: &Arc<AppState>) -> Result<()> {
                 }
                 None => Ok(()),
                 Some(handle) => {
-                    let token = gcp_token(state, &job).await.unwrap_or(None);
-                    match compute::is_alive(&state.http, handle, token.as_ref(), job.secret.aws.as_ref()).await {
+                    let (gcp, aws) = cloud_access(state, &job).await;
+                    match compute::is_alive(&state.http, handle, gcp.as_ref(), aws.as_ref()).await {
                         Ok(true) => Ok(()),
                         Ok(false) => resume(state, &job.id, job.attempts, "the worker VM disappeared").await,
                         Err(e) => {
@@ -631,6 +652,7 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
     state.store.delete(JOB_PK, job_id).await?;
     state.store.delete(THREAD_PK, &job.thread_key).await?;
     state.gcp_tokens.lock().await.remove(job_id);
+    state.aws_sessions.lock().await.remove(job_id);
     Ok(())
 }
 
@@ -691,7 +713,9 @@ pub(crate) mod store_tests {
             store: crate::store::Store::File(crate::store::FileStore::open(path).unwrap()),
             dispatcher: crate::tasks::Dispatcher::Local,
             aws: None,
+            federation: crate::federation::Federation::None,
             gcp_tokens: Default::default(),
+            aws_sessions: Default::default(),
         })
     }
 
@@ -715,7 +739,9 @@ pub(crate) mod store_tests {
                 model: None,
                 compute: ComputeChoice::Aws,
                 aws: None,
+                aws_role: None,
                 gcp: None,
+                funder_secret: None,
                 anthropic_api_key: Some("sk-ant-SECRET".into()),
                 openai_api_key: None,
                 codex_auth: None,

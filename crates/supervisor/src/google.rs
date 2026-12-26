@@ -46,22 +46,6 @@ impl Google {
         Ok(t)
     }
 
-    /// Obtain a short-lived access token for the sponsor's dedicated launch identity.
-    pub async fn sponsor_token(&self, project: &str, scope: &str) -> Result<ellmender_core::gcp::GcpToken> {
-        ellmender_core::policy::validate_gcp_project(project)?;
-        let client_email = format!("ellmender-worker-launcher@{project}.iam.gserviceaccount.com");
-        let url = format!("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{client_email}:generateAccessToken");
-        let expires_at = ellmender_core::now_unix() + 3600;
-        let v: Value = self.http.post(url)
-            .bearer_auth(self.token().await?)
-            .json(&json!({"scope": [scope], "lifetime": "3600s"}))
-            .send().await?
-            .error_for_status().context("sponsor service account impersonation")?
-            .json().await?;
-        let access_token = v["accessToken"].as_str().context("missing sponsor access token")?.to_owned();
-        Ok(ellmender_core::gcp::GcpToken { access_token, client_email, project_id: project.to_owned(), expires_at })
-    }
-
     /// Create a Cloud Tasks HTTP task that POSTs `body` to `url`, authenticated with an OIDC
     /// token of `service_account` for `audience` (the private Cloud Run service checks it).
     pub async fn create_task(&self, queue: &str, url: &str, audience: &str, service_account: &str, body: &Value) -> Result<()> {

@@ -7,7 +7,7 @@ use ellmender_core::envelope::{Header, SupervisorKey};
 use ellmender_core::gcp::GcpToken;
 use ellmender_core::github::{App, Gh, Thread};
 use ellmender_core::llm::Usage;
-use ellmender_core::policy::SecretPayload;
+use ellmender_core::policy::{AwsCredentials, SecretPayload};
 use ellmender_core::protocol::PypiIndex;
 use ellmender_core::seal::Session;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 
 use crate::aws::Aws;
 use crate::config::Config;
+use crate::federation::Federation;
 use crate::grants::Grants;
 use crate::store::{StateCipher, Store};
 use crate::tasks::Dispatcher;
@@ -38,8 +39,12 @@ pub struct AppState {
     pub dispatcher: Dispatcher,
     /// The supervisor's own AWS access (Lambda mode only).
     pub aws: Option<Aws>,
+    /// How the supervisor identifies itself to funders' clouds.
+    pub federation: Federation,
     /// Per-process cache of funders' GCP access tokens, by job id.
     pub gcp_tokens: Mutex<HashMap<String, (GcpToken, i64)>>,
+    /// The same for sessions of funders' AWS roles.
+    pub aws_sessions: Mutex<HashMap<String, (AwsCredentials, i64)>>,
 }
 
 impl AppState {

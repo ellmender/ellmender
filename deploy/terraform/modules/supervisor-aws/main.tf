@@ -135,6 +135,57 @@ resource "aws_iam_role_policy" "http_dispatch" {
   })
 }
 
+# --- Identity towards funders' clouds (crates/supervisor/src/federation.rs) -------------------
+#
+# Both functions assume one role that has no access to anything here. AWS funders trust it
+# directly, with an external ID; Google Cloud funders trust the tokens AWS signs for it (outbound
+# identity federation, an account-wide setting). Do not rename it: funders' policies name it.
+
+data "aws_iam_policy_document" "federation_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.http.arn, aws_iam_role.tasks.arn]
+    }
+  }
+}
+
+resource "aws_iam_role" "federation" {
+  name               = "${var.name}-federation"
+  assume_role_policy = data.aws_iam_policy_document.federation_assume.json
+}
+
+resource "aws_iam_role_policy" "federation" {
+  role = aws_iam_role.federation.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = "sts:AssumeRole", Resource = "arn:${data.aws_partition.current.partition}:iam::*:role/*" },
+      # Only tokens for funders' trust policies: every audience starts like this.
+      {
+        Effect    = "Allow"
+        Action    = "sts:GetWebIdentityToken"
+        Resource  = "*"
+        Condition = { "ForAllValues:StringLike" = { "sts:IdentityTokenAudience" = "ellmender:v1:*" } }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_outbound_web_identity_federation" "this" {
+  count = var.outbound_web_identity_federation ? 1 : 0
+}
+
+resource "aws_iam_role_policy" "assume_federation" {
+  for_each = { http = aws_iam_role.http.id, tasks = aws_iam_role.tasks.id }
+  role     = each.value
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Resource = aws_iam_role.federation.arn }]
+  })
+}
+
 resource "aws_iam_role_policy_attachment" "http_logs" {
   role       = aws_iam_role.http.name
   policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
@@ -146,17 +197,19 @@ resource "aws_iam_role_policy_attachment" "tasks_logs" {
 }
 
 locals {
-  common_env = {
+  common_env = merge(local.issuer_env, {
     ELLMENDER_CONFIG_PARAMETER = local.config_parameter
     ELLMENDER_SECRETS_ARN      = aws_secretsmanager_secret.supervisor.arn
     ELLMENDER_TABLE            = aws_dynamodb_table.state.name
     ELLMENDER_TASKS_FUNCTION   = local.tasks_name
     RUST_LOG                   = "info"
+    ELLMENDER_FEDERATION_ROLE  = aws_iam_role.federation.arn
     # Execution environments read configuration and secrets once, at cold start. Changing these
     # makes Lambda replace them, so a new config or rotated secrets take effect on apply.
     ELLMENDER_CONFIG_SHA256 = sha256(var.config)
     ELLMENDER_SECRETS_REV   = var.secrets_revision
-  }
+  })
+  issuer_env = { for f in aws_iam_outbound_web_identity_federation.this : "ELLMENDER_FEDERATION_ISSUER" => f.issuer_identifier }
 }
 
 resource "aws_lambda_function" "tasks" {

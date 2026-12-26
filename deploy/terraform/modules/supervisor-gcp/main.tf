@@ -72,7 +72,7 @@ locals {
 }
 
 resource "google_project_service" "apis" {
-  for_each           = toset(["run.googleapis.com", "cloudtasks.googleapis.com", "cloudscheduler.googleapis.com", "secretmanager.googleapis.com", "storage.googleapis.com", "iam.googleapis.com", "cloudkms.googleapis.com"])
+  for_each           = toset(["run.googleapis.com", "cloudtasks.googleapis.com", "cloudscheduler.googleapis.com", "secretmanager.googleapis.com", "storage.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com", "cloudkms.googleapis.com"])
   project            = var.project_id
   service            = each.value
   disable_on_destroy = false
@@ -100,6 +100,26 @@ resource "google_service_account" "invoker" {
   account_id   = "${var.name}-invoker"
   display_name = "ellmender tasks invoker"
   depends_on   = [google_project_service.apis]
+}
+
+# The identity that funders' clouds trust (crates/supervisor/src/federation.rs). It has no access
+# to anything here; the services only mint ID tokens for it. Funders' trust policies name its
+# unique id, so replacing it cuts off every funder that uses a role or workload identity pool.
+resource "google_service_account" "federation" {
+  project      = var.project_id
+  account_id   = "${var.name}-federation"
+  display_name = "ellmender, as seen by funders' clouds"
+  depends_on   = [google_project_service.apis]
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_service_account_iam_member" "federation_tokens" {
+  for_each           = local.runtime_members
+  service_account_id = google_service_account.federation.name
+  role               = "roles/iam.serviceAccountOpenIdTokenCreator"
+  member             = each.value
 }
 
 locals {
@@ -265,6 +285,9 @@ locals {
     ELLMENDER_TASKS_SERVICE_ACCOUNT = google_service_account.invoker.email
     ELLMENDER_TRUSTED_PROXY_HOPS    = "1"
     RUST_LOG                        = "info"
+    # The identity towards funders' clouds.
+    ELLMENDER_FEDERATION_SERVICE_ACCOUNT = google_service_account.federation.email
+    ELLMENDER_FEDERATION_SUBJECT         = google_service_account.federation.unique_id
     # Configuration and secrets are read at startup: a change rolls out a new revision.
     ELLMENDER_CONFIG_SHA256 = sha256(local.config)
     ELLMENDER_SECRETS_REV   = var.secrets_revision

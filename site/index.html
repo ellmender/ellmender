@@ -71,25 +71,47 @@
         <label><input type="radio" name="compute" value="gcp"> Google Cloud (vTPM-attested Shielded VM)</label>
       </div>
       <div data-cloud="aws">
-        <h3>AWS credentials (standard partition only)</h3>
+        <h3>AWS access (standard partition only)</h3>
+        <div class="choices" data-trust="aws" hidden>
+          <label><input type="radio" name="aws_access" value="role"> IAM role that trusts the ellmender (no key to hand over)</label>
+          <label><input type="radio" name="aws_access" value="key" checked> Access key</label>
+        </div>
+        <div id="aws-role" hidden>
+          <label>Role ARN <input name="aws_role_arn" placeholder="arn:aws:iam::123456789012:role/ellmender-worker"></label>
+        </div>
+        <div id="aws-key">
         <label>Access key id <input name="aws_access_key_id" placeholder="AKIA… / ASIA…"></label>
         <label>Secret access key <input name="aws_secret_access_key" type="password"></label>
         <label>Session token (temporary credentials only) <input name="aws_session_token" type="password"></label>
+        </div>
         <label>Region <select name="aws_region" id="aws_region"></select></label>
       </div>
       <div data-cloud="gcp">
-        <h3>Google Cloud service account</h3>
-        <label id="delegated-option" class="check" hidden><input type="checkbox" name="gcp_delegated"> Use IAM access from an approved sponsor project</label>
-        <div id="delegated-project" hidden>
-          <label>Sponsor project ID <input name="gcp_project" placeholder="ellmender-workspace"></label>
-          <p class="hint">After you submit the grant, mention the bot in a public GitHub issue or discussion to start work.</p>
+        <h3>Google Cloud access</h3>
+        <div class="choices" data-trust="gcp" hidden>
+          <label><input type="radio" name="gcp_access" value="federation"> Workload identity federation (no key to hand over)</label>
+          <label><input type="radio" name="gcp_access" value="key" checked> Service account key</label>
+        </div>
+        <div id="gcp-federation" hidden>
+          <label>Workload identity pool provider <input name="gcp_provider" placeholder="projects/123456789012/locations/global/workloadIdentityPools/ellmender/providers/supervisor"></label>
+          <label>Service account <input name="gcp_service_account" placeholder="ellmender-worker@your-project-id.iam.gserviceaccount.com"></label>
         </div>
         <label id="gcp-key">Service account key (JSON) <textarea name="gcp_sa" rows="5" placeholder='{"type": "service_account", …}'></textarea></label>
         <label>Zone for the worker VM <input name="gcp_zone" value="europe-west4-a"></label>
       </div>
+      <div id="trust" hidden>
+        <h3>Set up the trust</h3>
+        <label>Funder secret <input name="funder_secret" spellcheck="false" pattern="[0-9a-f]{64}"></label>
+        <p class="hint">Your cloud account will do work only for the beneficiary above, and only for grants submitted with this
+          secret, so nobody else can spend your money by naming your account. This browser remembers the secret; keep a copy
+          to submit grants from another one without changing the setup.</p>
+        <button type="button" id="show-setup">Show the setup commands</button>
+        <p id="setup-error" class="error" role="alert"></p>
+        <label id="setup-box" hidden>Run these once, then fill in the fields above <textarea id="setup" rows="18" readonly spellcheck="false"></textarea></label>
+      </div>
       <p class="hint">Use a dedicated account or project with a spending limit and only the permissions listed in the
         <a href="https://github.com/ellmender/ellmender/blob/master/docs/FUNDER_GUIDE.md">funder guide</a>.
-        Temporary credentials that expire with the grant are best. Revoke them when the work is done.</p>
+        Prefer a trust relationship to a key. Remove either when the work is done.</p>
     </fieldset>
 
     <fieldset>

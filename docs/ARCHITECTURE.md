@@ -26,6 +26,11 @@
    (rate-limited per IP and globally; CORS only for the funding page's origin). The supervisor:
    * decrypts the envelope and checks the header: valid login, not expired, at most 90 days of
      validity, a positive budget, a grant id never seen before (its public record must not exist);
+   * for access through a trust relationship (`federation.rs`), gets credentials for an hour at a time:
+     with a Google-signed ID token of a dedicated service account (supervisor on Google Cloud), or as
+     a dedicated IAM role (supervisor on AWS), which AWS funders let be assumed with an external ID and Google
+     Cloud funders trust through tokens that AWS signs (`GetWebIdentityToken`; AWS does not
+     exchange those for roles in its own partition). A Bedrock worker gets a session that is limited to Bedrock;
    * validates the payload (`policy.rs`): only standard-partition AWS regions, only the official
      GCP token endpoint, one of the operator's models (`model`), and a billing path (`llm`) the
      operator accepts for it;

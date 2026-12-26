@@ -47,6 +47,25 @@ run "plan" {
   }
 }
 
+run "federation_identity" {
+  command = apply
+  assert {
+    condition     = aws_lambda_function.http.environment[0].variables["ELLMENDER_FEDERATION_ISSUER"] == aws_iam_outbound_web_identity_federation.this[0].issuer_identifier
+    error_message = "the supervisor knows its token issuer"
+  }
+}
+
+run "without_outbound_federation" {
+  command = apply
+  variables {
+    outbound_web_identity_federation = false
+  }
+  assert {
+    condition     = length(aws_iam_outbound_web_identity_federation.this) == 0 && lookup(aws_lambda_function.http.environment[0].variables, "ELLMENDER_FEDERATION_ISSUER", null) == null
+    error_message = "no issuer, no account-wide setting"
+  }
+}
+
 run "config_with_public_url_is_rejected" {
   command = plan
   variables {

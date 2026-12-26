@@ -100,9 +100,6 @@ pub struct Config {
     pub max_org_actions_per_job: usize,
 
     pub worker: WorkerRelease,
-    /// Sponsor projects mapped to their approved GitHub beneficiaries.
-    #[serde(default)]
-    pub gcp_sponsors: std::collections::BTreeMap<String, String>,
     /// Trust anchors of Google's vTPM PKI and reference measurements of published GCE worker
     /// images (Shielded VM vTPM attestation).
     #[serde(default)]
@@ -274,7 +271,6 @@ mod tests {
         assert!(cfg.envelope_key_file.is_some());
         assert_eq!(cfg.viewer_origin().unwrap(), "https://ellmender.github.io");
         assert_eq!(cfg.viewer_job_url("jobs/d").unwrap(), "https://ellmender.github.io/ellmender/?job=jobs/d");
-        // Delegated GCP grants need the attestation policy.
         // Jobs must never be able to publish the worker that later jobs download.
         assert!(cfg.reserved_repos().contains(&"ellmender".to_string()));
         // Nor rewrite transcripts with the agent's tools.

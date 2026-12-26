@@ -62,6 +62,17 @@ deliveries every 15 minutes (on the tick), and asks GitHub to redeliver those th
 example while the supervisor was restarting). No configuration is needed; the App's own
 credentials are used.
 
+### Identity towards funders' clouds
+
+Funders can give access without a key by trusting the supervisor's identity
+([funder guide](FUNDER_GUIDE.md#give-access-without-a-key)). Both Terraform modules create that
+identity, `<name>-federation`: a service account on Google Cloud, an IAM role on AWS. It has no
+access to your own resources. Do not delete or recreate it: funders' trust policies name it, and all of
+them would stop working.
+
+The AWS module also enables *outbound identity federation*, which Google Cloud funders need. That is a
+setting of the whole AWS account; `outbound_web_identity_federation = false` leaves it alone.
+
 ## 3. Worker releases
 
 Build the worker image reproducibly as described in `deploy/worker-image/README.md`. One recipe

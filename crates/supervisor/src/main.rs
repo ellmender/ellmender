@@ -14,6 +14,7 @@ mod aws;
 mod catchup;
 mod config;
 mod dists;
+mod federation;
 mod google;
 mod grants;
 mod jobs;
@@ -275,6 +276,7 @@ fn build_state(
     store: store::Store,
     dispatcher: tasks::Dispatcher,
     aws: Option<aws::Aws>,
+    federation: federation::Federation,
 ) -> Result<Arc<state::AppState>> {
     if cfg.insecure_dev_mode {
         tracing::warn!("INSECURE DEV MODE: unattested workers are accepted and no VMs are launched");
@@ -296,7 +298,9 @@ fn build_state(
         cipher,
         dispatcher,
         aws,
+        federation,
         gcp_tokens: Default::default(),
+        aws_sessions: Default::default(),
     }))
 }
 
@@ -305,7 +309,7 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
     let public_key = key_document(&state.key, Some(&state.cfg.public_url));
     // What the funding page offers: the pinned model and the accepted billing paths.
     let models: Vec<_> = state.cfg.llm.models.iter().map(|m| serde_json::json!({"id": m, "providers": state.cfg.llm.allowed(m)})).collect();
-    let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "delegated_gcp": !state.cfg.gcp_sponsors.is_empty() && state.cfg.gcp_attestation.is_some() && matches!(state.dispatcher, tasks::Dispatcher::CloudTasks { .. })});
+    let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "federation": state.federation.describe()});
     let funding_key = public_key.clone();
     let funding_html = include_str!("../../../site/index.html").replace(" __SUPERVISOR_ORIGIN__", "");
     let funding_page = axum::Router::new()
@@ -317,9 +321,11 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
         .route("/fund/supervisor-key.json", get(move || async move { axum::Json(funding_key) }))
         .route("/fund/style.css", get(|| async { ([("content-type", "text/css; charset=utf-8")], include_str!("../../../site/style.css")) }))
         .route("/fund/app.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/app.js")) }))
-        .route("/fund/envelope.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/envelope.js")) }));
+        .route("/fund/envelope.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/envelope.js")) }))
+        .route("/fund/federation.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/federation.js")) }));
     let grant_api = axum::Router::new()
         .route("/v1/policy", get(move || async move { axum::Json(policy) }))
+        .route("/v1/users/:login", get(federation::user))
         .route("/v1/grants", post(grants::create))
         .route("/v1/grants/:id", axum::routing::delete(grants::revoke))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
@@ -354,6 +360,8 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
 /// * `ELLMENDER_STATE_BUCKET`: Cloud Storage bucket for the state store;
 /// * `ELLMENDER_TASKS_QUEUE`, `ELLMENDER_TASKS_URL`, `ELLMENDER_TASKS_SERVICE_ACCOUNT`: Cloud
 ///   Tasks queue, the private tasks service's URL, and the identity tasks are sent with;
+/// * `ELLMENDER_FEDERATION_SERVICE_ACCOUNT`, `ELLMENDER_FEDERATION_SUBJECT`: email and unique id of
+///   the identity that funders' clouds trust (`federation.rs`); unset: funders can only use keys;
 /// * `ELLMENDER_ROLE`: `http` (public endpoints) or `tasks` (`POST /task`, reachable only
 ///   through Cloud Run IAM); unset: both, plus an in-process tick;
 /// * `PORT`: set by Cloud Run.
@@ -386,7 +394,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     };
     let role = std::env::var("ELLMENDER_ROLE").unwrap_or_default();
     let local = matches!(dispatcher, tasks::Dispatcher::Local);
-    let state = build_state(cfg, secrets, http, store, dispatcher, None)?;
+    let state = build_state(cfg, secrets, http, store, dispatcher, None, federation::Federation::google_from_env(google)?)?;
     let app = match role.as_str() {
         "http" => router(state),
         "tasks" => tasks_router(state),
@@ -437,7 +445,8 @@ fn tasks_router(state: Arc<state::AppState>) -> axum::Router {
 ///
 /// Configuration: `ELLMENDER_CONFIG_PARAMETER` (SSM parameter with the TOML configuration),
 /// `ELLMENDER_SECRETS_ARN` (Secrets Manager JSON with the three secrets), `ELLMENDER_TABLE`
-/// (DynamoDB table) and `ELLMENDER_TASKS_FUNCTION` (name of the tasks function).
+/// (DynamoDB table) and `ELLMENDER_TASKS_FUNCTION` (name of the tasks function). Optional:
+/// `ELLMENDER_FEDERATION_ROLE` and `ELLMENDER_FEDERATION_ISSUER` (`federation.rs`).
 async fn lambda_main() -> Result<()> {
     let env = |k: &str| std::env::var(k).with_context(|| format!("{k} is not set"));
     let http = http_client()?;
@@ -463,7 +472,7 @@ async fn lambda_main() -> Result<()> {
         Ok(function) => tasks::Dispatcher::Lambda { function },
         Err(_) => tasks::Dispatcher::Local,
     };
-    let state = build_state(cfg, secrets, http, store, dispatcher, Some(aws))?;
+    let state = build_state(cfg, secrets, http, store, dispatcher, Some(aws), federation::Federation::aws_from_env())?;
     match env("ELLMENDER_ROLE")?.as_str() {
         "http" => lambda_http::run(router(state)).await.map_err(|e| anyhow::anyhow!("{e}")),
         "tasks" => lambda_runtime::run(lambda_runtime::service_fn(move |ev: lambda_runtime::LambdaEvent<serde_json::Value>| {

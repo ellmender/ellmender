@@ -4,7 +4,7 @@ mock_provider "google" {
     defaults = { number = "123456789012" }
   }
   mock_resource "google_service_account" {
-    defaults = { email = "sa@p.iam.gserviceaccount.com", name = "projects/p/serviceAccounts/sa@p.iam.gserviceaccount.com" }
+    defaults = { email = "sa@p.iam.gserviceaccount.com", name = "projects/p/serviceAccounts/sa@p.iam.gserviceaccount.com", unique_id = "100000000000000000001" }
   }
   mock_resource "google_cloud_tasks_queue" {
     defaults = { id = "projects/p/locations/us-east4/queues/ellmender-tasks" }
@@ -31,6 +31,10 @@ run "plan" {
   assert {
     condition     = google_cloud_scheduler_job.tick.http_target[0].uri == "https://ellmender-tasks-123456789012.us-east4.run.app/task"
     error_message = "the tick goes to the tasks service"
+  }
+  assert {
+    condition     = alltrue([for s in [google_cloud_run_v2_service.http, google_cloud_run_v2_service.tasks] : one([for e in s.template[0].containers[0].env : e.value if e.name == "ELLMENDER_FEDERATION_SUBJECT"]) == "100000000000000000001"])
+    error_message = "both services know the identity that funders trust"
   }
 }
 

@@ -246,6 +246,11 @@ impl Gh {
         Ok(v["data"].clone())
     }
 
+    /// The numeric id of a user. Unlike the login, it never passes to somebody else.
+    pub async fn user_id(&self, login: &str) -> Result<u64> {
+        self.get(&format!("/users/{login}")).await?["id"].as_u64().context("GitHub user has no id")
+    }
+
     pub async fn repo(&self, full_name: &str) -> Result<Value> {
         self.get(&format!("/repos/{full_name}")).await
     }

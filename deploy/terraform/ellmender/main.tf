@@ -45,7 +45,7 @@ provider "google" {
 }
 
 resource "google_project_service" "apis" {
-  for_each           = toset(["cloudresourcemanager.googleapis.com", "artifactregistry.googleapis.com", "cloudbuild.googleapis.com", "iamcredentials.googleapis.com"])
+  for_each           = toset(["cloudresourcemanager.googleapis.com", "artifactregistry.googleapis.com", "cloudbuild.googleapis.com"])
   service            = each.value
   disable_on_destroy = false
 }

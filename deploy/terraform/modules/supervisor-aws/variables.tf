@@ -43,6 +43,16 @@ variable "table_deletion_protection" {
   default     = true
 }
 
+variable "outbound_web_identity_federation" {
+  description = <<-EOT
+    Enable outbound identity federation in this AWS account, so that Google Cloud funders can
+    trust the supervisor without a key. A setting of the whole account: if it is already enabled
+    there, import it into this resource. False: Google Cloud funders can only use keys.
+  EOT
+  type        = bool
+  default     = true
+}
+
 variable "secrets_revision" {
   description = "Bump after rotating the secret's value so running functions pick it up."
   type        = string

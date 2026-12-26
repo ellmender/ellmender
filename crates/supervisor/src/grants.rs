@@ -15,13 +15,14 @@ use axum::Json;
 use ellmender_core::envelope::{Header, SupervisorKey};
 use ellmender_core::github::{parse_starting_point, Gh, StartingPoint};
 use ellmender_core::identity::FundingIdentity;
-use ellmender_core::policy::{GcpCredentials, SecretPayload};
+use ellmender_core::policy::SecretPayload;
 use ellmender_core::live::{self, LiveAccess};
 use ellmender_core::{gcp, identity, now_unix};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::federation;
 use crate::state::AppState;
 use crate::store::{Expect, Store};
 
@@ -225,14 +226,14 @@ fn client_ip(ext: &axum::http::Extensions) -> String {
     "unknown".into()
 }
 
-/// At most `PER_IP` submissions per client and `GLOBAL` in total per hour.
-async fn rate_limited(state: &AppState, ip: &str) -> Result<bool> {
+/// At most `PER_IP` requests of this `kind` per client and `GLOBAL` in total per hour.
+pub(crate) async fn rate_limited(state: &AppState, kind: &str, ip: &str) -> Result<bool> {
     const PER_IP: u64 = 10;
     const GLOBAL: u64 = 200;
     let hour = now_unix() / 3600;
     let expires = (hour + 2) * 3600;
-    let mine = state.store.incr("rate", &format!("grant#{hour}#{ip}"), expires).await?;
-    let total = state.store.incr("rate", &format!("grant#{hour}#all"), expires).await?;
+    let mine = state.store.incr("rate", &format!("{kind}#{hour}#{ip}"), expires).await?;
+    let total = state.store.incr("rate", &format!("{kind}#{hour}#all"), expires).await?;
     Ok(mine > PER_IP || total > GLOBAL)
 }
 
@@ -241,7 +242,7 @@ pub async fn create(
     axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
     Json(req): Json<GrantRequest>,
 ) -> ApiResult<GrantResponse> {
-    let limited = rate_limited(&state, &ip).await.map_err(|e| {
+    let limited = rate_limited(&state, "grant", &ip).await.map_err(|e| {
         tracing::warn!("rate limiter: {e:#}");
         (StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable".to_string())
     })?;
@@ -264,32 +265,15 @@ async fn validate_starting_point(state: &AppState, gh: &Gh, url: &str) -> Result
     Ok(sp)
 }
 
-pub(crate) async fn compute_token(state: &AppState, credentials: &GcpCredentials) -> Result<gcp::GcpToken> {
-    scoped_token(state, credentials, "https://www.googleapis.com/auth/compute").await
-}
-
-/// `scope` limits tokens for sponsor projects. Those for uploaded keys always have `cloud-platform`.
-async fn scoped_token(state: &AppState, credentials: &GcpCredentials, scope: &str) -> Result<gcp::GcpToken> {
-    match &credentials.delegated_project {
-        Some(project) => {
-            let crate::tasks::Dispatcher::CloudTasks { google, .. } = &state.dispatcher else {
-                bail!("delegated GCP access requires Cloud Run");
-            };
-            google.sponsor_token(project, scope).await
-        }
-        None => gcp::access_token(&state.http, credentials).await,
-    }
-}
-
 /// Waiting longer than this for a convenience is not worth it.
 const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The bucket for live transcripts in the funder's project. Without one (no Google Cloud
 /// credentials, or not the permission) the grant works all the same.
-async fn live_bucket(state: &AppState, secret: &SecretPayload) -> Option<String> {
+async fn live_bucket(state: &AppState, beneficiary: &str, secret: &SecretPayload) -> Option<String> {
     let credentials = secret.gcp.as_ref()?;
     let bucket = async {
-        let token = scoped_token(state, credentials, gcp::SCOPE_CLOUD_PLATFORM).await?;
+        let token = federation::gcp_token(state, beneficiary, secret, gcp::SCOPE_CLOUD_PLATFORM).await?.context("no token")?;
         live::ensure_bucket(&state.http, &token.access_token, &token.project_id, &credentials.zone).await
     };
     match tokio::time::timeout(LIVE_TIMEOUT, bucket).await.context("timeout").and_then(|r| r) {
@@ -302,10 +286,9 @@ async fn live_bucket(state: &AppState, secret: &SecretPayload) -> Option<String>
 }
 
 /// Access to the live transcripts in `bucket` and nothing else, and when it expires.
-pub(crate) async fn live_access(state: &AppState, secret: &SecretPayload, bucket: &str, access: live::Access) -> Result<(LiveAccess, i64)> {
-    let credentials = secret.gcp.as_ref().context("no Google Cloud credentials")?;
+pub(crate) async fn live_access(state: &AppState, beneficiary: &str, secret: &SecretPayload, bucket: &str, access: live::Access) -> Result<(LiveAccess, i64)> {
     let restricted = async {
-        let token = scoped_token(state, credentials, gcp::SCOPE_CLOUD_PLATFORM).await?;
+        let token = federation::gcp_token(state, beneficiary, secret, gcp::SCOPE_CLOUD_PLATFORM).await?.context("no Google Cloud credentials")?;
         Ok((live::restrict(&state.http, &token.access_token, bucket, access).await?, token.expires_at))
     };
     tokio::time::timeout(LIVE_TIMEOUT, restricted).await.context("timeout")?
@@ -330,14 +313,6 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
     if state.grants().get(&header.grant_id).await?.is_some() {
         bail!("this grant was already submitted");
     }
-    if let Some(project) = secret.gcp.as_ref().and_then(|g| g.delegated_project.as_ref()) {
-        ensure!(
-            cfg.gcp_sponsors.get(project).is_some_and(|login| login.eq_ignore_ascii_case(&header.beneficiary)),
-            "this sponsor project is not approved for that GitHub beneficiary"
-        );
-        ensure!(header.starting_point.is_none(), "delegated grants start with a GitHub mention after submission");
-        ensure!(cfg.gcp_attestation.is_some(), "GCP worker attestation is not configured");
-    }
     let gh = state.gh().await?;
     // The public record is permanent, so a revoked or expired grant cannot be submitted again.
     if gh.read_file(&cfg.audit_full(), &format!("grants/{}.md", header.grant_id)).await?.is_some() {
@@ -349,12 +324,10 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
     };
 
     // Who pays: determined before the credentials are used for anything else, then published.
-    let gcp_token = match &secret.gcp {
-        Some(g) => Some(compute_token(state, g).await.context("GCP credentials")?),
-        None => None,
-    };
+    let aws = federation::aws_credentials(state, &header.beneficiary, &secret, None).await.context("AWS credentials")?.map(|(c, _)| c);
+    let gcp_token = federation::gcp_token(state, &header.beneficiary, &secret, gcp::SCOPE_COMPUTE).await.context("GCP credentials")?;
     let model = cfg.llm.resolve(secret.model.as_deref())?;
-    let funding = identity::introspect(&state.http, &secret, gcp_token.as_ref(), model.id).await?;
+    let funding = identity::introspect(&state.http, &secret, aws.as_ref(), gcp_token.as_ref(), model.id).await?;
 
     let record = serde_json::json!({
         "grant_id": header.grant_id,
@@ -387,7 +360,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
 
     let revocation_token = random_token();
     let live_token = random_token();
-    let live = live_bucket(state, &secret).await.map(|bucket| LiveView { bucket, token_hash: sha256_hex(&live_token) });
+    let live = live_bucket(state, &header.beneficiary, &secret).await.map(|bucket| LiveView { bucket, token_hash: sha256_hex(&live_token) });
     let live_token = live.is_some().then_some(live_token);
     state
         .grants()
@@ -465,7 +438,7 @@ pub async fn live(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
     let Some(view) = grant.live.as_ref().filter(|l| has_token(&headers, &l.token_hash)) else {
         return Err((StatusCode::FORBIDDEN, "no access to this grant's live transcripts".into()));
     };
-    let (access, expires_at) = live_access(&state, &grant.secret, &view.bucket, live::Access::Read).await.map_err(unavailable)?;
+    let (access, expires_at) = live_access(&state, &grant.header.beneficiary, &grant.secret, &view.bucket, live::Access::Read).await.map_err(unavailable)?;
     Ok(Json(LiveResponse { access, expires_at }))
 }
 
@@ -521,7 +494,9 @@ mod tests {
                 session_token: None,
                 region: "us-east-1".into(),
             }),
+            aws_role: None,
             gcp: None,
+            funder_secret: None,
             anthropic_api_key: None,
             openai_api_key: None,
             codex_auth: None,
