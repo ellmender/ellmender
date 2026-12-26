@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use ellmender_core::compute::{self, BootInfo, InstanceHandle, Launch, Role};
 use ellmender_core::envelope::{Budget, ThreadKind};
-use ellmender_core::github::{render_thread, Gh, StartingPoint, Thread};
+use ellmender_core::github::{render_thread, Comment, Gh, StartingPoint, Thread};
 use ellmender_core::policy::{AwsCredentials, ComputeChoice};
 use ellmender_core::gcp::{GcpToken, SCOPE_COMPUTE};
 use ellmender_core::llm::Usage;
@@ -59,8 +59,7 @@ pub async fn on_post(state: &Arc<AppState>, post: &Post) -> Result<()> {
     let thread = gh.thread(&post.repo, &post.thread).await?;
     let grants = state.grants().for_beneficiary(&post.author).await?;
     if grants.is_empty() {
-        let marker = funding_marker(&post.author);
-        if !thread.comments.iter().any(|c| c.body.contains(&marker)) {
+        if !explained_recently(&thread, &post.author, now_unix()) {
             let here = post.comment_id.as_deref().map(|c| comment_url(&thread, c)).unwrap_or_else(|| thread.url.clone());
             gh.comment(&thread, &funding_instructions(state, &post.author, &here)).await?;
         }
@@ -83,18 +82,32 @@ pub async fn start_at(state: &Arc<AppState>, sp: &StartingPoint, grant: Arc<Gran
     Ok(())
 }
 
-fn funding_instructions(state: &AppState, login: &str, here: &str) -> String {
+/// Whether the funding instructions for this user were posted in the thread during the last day.
+/// Not longer, because their grant may have ended since.
+fn explained_recently(thread: &Thread, login: &str, now: i64) -> bool {
+    let marker = funding_marker(login);
+    let posted_at = |c: &Comment| {
+        time::OffsetDateTime::parse(&c.created_at, &time::format_description::well_known::Rfc3339).map_or(now, |t| t.unix_timestamp())
+    };
+    thread.comments.iter().any(|c| c.body.contains(&marker) && now - posted_at(c) < 86400)
+}
+
+/// The funding page, filled in for this beneficiary and starting point.
+fn new_grant_url(state: &AppState, login: &str, here: &str) -> String {
     let q = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    format!("{}?beneficiary={}&starting_point={}", state.cfg.funding_page, q(login), q(here))
+}
+
+fn funding_instructions(state: &AppState, login: &str, here: &str) -> String {
     format!(
         "{marker}\n@{login} Hi! I am the ellmender, an autonomous AI maintainer. I only act for people whose work \
-         is funded.\n\nTo have me work on your mentions, you (or anyone on your behalf) can create a funding grant \
-         at {page}?beneficiary={b}&starting_point={sp} . While the grant lasts, every mention of me by you \
+         is funded, and there is no active funding grant for you: none was made yet, or it has expired or was \
+         revoked.\n\nTo have me work on your mentions, you (or anyone on your behalf) can create a funding grant \
+         at {url} . While the grant lasts, every mention of me by you \
          starts work. Every prompt I receive, and the account ids behind the credentials, are published in the \
          [audit log](https://github.com/{audit}).",
         marker = funding_marker(login),
-        page = state.cfg.funding_page,
-        b = q(login),
-        sp = q(here),
+        url = new_grant_url(state, login, here),
         audit = state.cfg.audit_full(),
     )
 }
@@ -107,25 +120,58 @@ fn remaining_seconds(budget: &Budget, ledger: &Ledger, usd_per_hour: f64) -> i64
     }
 }
 
-/// The first grant (newest first) that still has enough budget, with its remaining LLM dollars
-/// and compute seconds.
-async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>]) -> Result<(Arc<Grant>, f64, i64)> {
+/// Whether the grant still gives access to the cloud that a job's VMs would run in. It did when it was
+/// submitted, but the funder may have withdrawn the access since, or this version may not support it.
+async fn check_access(state: &AppState, grant: &Grant) -> Result<()> {
+    let mut secret = grant.secret.clone();
+    secret.funder_secret = None; // refused in new grants, but still good in older ones
+    secret.validate(&state.cfg.llm).context("it is no longer supported and has to be submitted again")?;
+    match secret.compute {
+        ComputeChoice::Gcp => federation::gcp_token(state, grant.on_behalf(), &grant.secret, SCOPE_COMPUTE).await.map(drop),
+        ComputeChoice::Aws => federation::aws_credentials(state, grant.on_behalf(), &grant.secret, None).await.map(drop),
+    }
+    .with_context(|| format!("I cannot access its {} account", cloud_name(secret.compute)))
+}
+
+fn cloud_name(compute: ComputeChoice) -> &'static str {
+    match compute {
+        ComputeChoice::Aws => "AWS",
+        ComputeChoice::Gcp => "GCP",
+    }
+}
+
+/// The first grant (newest first) that still has enough budget and gives access, with its
+/// remaining LLM dollars and compute seconds. The error says what is wrong with each grant.
+async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_url: &str) -> Result<(Arc<Grant>, f64, i64)> {
+    let mut problems = Vec::new();
     for g in grants {
-        let usd_per_hour = match g.secret.compute_usd_per_hour(&state.cfg.worker) {
-            Ok(price) => price,
-            Err(e) => {
-                tracing::warn!(grant = %g.header.grant_id, "skipping grant: {e:#}");
-                continue;
+        let problem = match g.secret.compute_usd_per_hour(&state.cfg.worker) {
+            Err(e) => format!("{e:#}"),
+            Ok(usd_per_hour) => {
+                let (ledger, _) = Ledger::load(gh, &state.cfg, &g.header.grant_id).await?;
+                let usd = g.header.budget.max_llm_usd - ledger.spent_llm_usd;
+                let secs = remaining_seconds(&g.header.budget, &ledger, usd_per_hour);
+                if usd < MIN_LLM_USD || secs < MIN_COMPUTE_SECONDS {
+                    "its budget is used up".to_string()
+                } else if state.grants().get(&g.header.grant_id).await?.is_none() {
+                    "it was revoked".to_string()
+                } else if let Err(e) = check_access(state, g).await {
+                    format!("{e:#}")
+                } else {
+                    return Ok((g.clone(), usd, secs));
+                }
             }
         };
-        let (ledger, _) = Ledger::load(gh, &state.cfg, &g.header.grant_id).await?;
-        let usd = g.header.budget.max_llm_usd - ledger.spent_llm_usd;
-        let secs = remaining_seconds(&g.header.budget, &ledger, usd_per_hour);
-        if usd >= MIN_LLM_USD && secs >= MIN_COMPUTE_SECONDS && state.grants().get(&g.header.grant_id).await?.is_some() {
-            return Ok((g.clone(), usd, secs));
-        }
+        tracing::warn!(grant = %g.header.grant_id, "skipping grant: {problem}");
+        problems.push((g.header.grant_id.as_str(), g.audit_url.as_str(), problem));
     }
-    bail!("the budget of your funding grant is used up; a new grant is needed")
+    bail!(no_usable_grant(&problems, new_grant_url))
+}
+
+/// `problems`: id, audit record and problem of each grant.
+fn no_usable_grant(problems: &[(&str, &str, String)], new_grant_url: &str) -> String {
+    let list: String = problems.iter().map(|(id, url, problem)| format!("- [grant `{}`]({url}): {problem}\n", &id[..12.min(id.len())])).collect();
+    format!("no funding grant for you can be used at the moment.\n\n{list}\nYou (or anyone on your behalf) can create a new grant at {new_grant_url} .")
 }
 
 // --- Job records in the state store ----------------------------------------------------------
@@ -228,7 +274,8 @@ async fn start(state: &Arc<AppState>, gh: &Gh, thread: Thread, grants: &[Arc<Gra
     if takedowns.contains(&thread.repo) {
         bail!("this repository is under a legal hold");
     }
-    let (grant, usd, secs) = pick_grant(state, gh, grants).await?;
+    let here = focus.as_deref().map_or_else(|| thread.url.clone(), |c| comment_url(&thread, c));
+    let (grant, usd, secs) = pick_grant(state, gh, grants, &new_grant_url(state, requester, &here)).await?;
     let tkey = thread_key(&thread.repo, thread.thread.kind, thread.thread.number);
     // One job per thread: a lock item that expires by itself should a finish never happen.
     let lock_until = now_unix() + (state.cfg.max_job_minutes as i64 * 60).min(secs) + 3600;
@@ -320,7 +367,7 @@ async fn start_inner(
             requester,
             &header.grant_id[..12.min(header.grant_id.len())],
             grant.audit_url,
-            match secret.compute { ComputeChoice::Aws => "AWS", ComputeChoice::Gcp => "GCP" },
+            cloud_name(secret.compute),
             grant.identity.compute.account_id,
         ),
     )
@@ -360,8 +407,8 @@ async fn start_inner(
     // Record first, so that the tick can clean up whatever happens next.
     anyhow::ensure!(save(state, &job, Expect::Absent).await?, "job id collision");
     if let Err(e) = launch_both(state, &job).await {
-        finish(state, &job_id, &format!("The worker could not be launched: {e:#}"), false).await?;
-        return Err(e);
+        // This also tells the requester.
+        finish(state, &job_id, &format!("I could not start work on this: {e:#}"), false).await?;
     }
     Ok(())
 }
@@ -417,8 +464,9 @@ async fn launch_both(state: &AppState, job: &Job) -> Result<()> {
         true
     })
     .await?;
-    proxy.context("proxy VM")?;
-    sandbox.context("sandbox VM")?;
+    let failed = |vm| format!("the {vm} VM could not be started in the funder's {} account", cloud_name(job.secret.compute));
+    proxy.with_context(|| failed("proxy"))?;
+    sandbox.with_context(|| failed("sandbox"))?;
     Ok(())
 }
 
@@ -816,6 +864,47 @@ pub(crate) mod store_tests {
             compute_usd_per_hour: 0.0,
             live_bucket: None,
         }
+    }
+
+    #[test]
+    fn funding_instructions_are_repeated_after_a_day() {
+        let mut thread = test_job("j").thread;
+        assert!(!explained_recently(&thread, "alice", 0));
+        thread.comments.push(Comment {
+            id: "1".into(),
+            author: "ellmender[bot]".into(),
+            body: format!("{}\nHi!", funding_marker("Alice")),
+            created_at: "1970-01-02T00:00:00Z".into(),
+        });
+        assert!(explained_recently(&thread, "alice", 86400 + 60));
+        assert!(!explained_recently(&thread, "bob", 86400 + 60));
+        assert!(!explained_recently(&thread, "alice", 2 * 86400));
+    }
+
+    /// A grant can outlive its access: what was once accepted may be neither a key nor a pool now.
+    #[tokio::test]
+    async fn unusable_grants_are_explained() {
+        let path = std::env::temp_dir().join(format!("ellmender-unusable-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let state = test_state(path.clone());
+        let job = test_job("j");
+        let mut secret = job.secret;
+        secret.compute = ComputeChoice::Gcp;
+        secret.anthropic_api_key = Some("sk-ant-0123456789abcdef".into());
+        secret.gcp = Some(serde_json::from_value(json!({"delegated_project": "my-project", "zone": "us-central1-a"})).unwrap());
+        let identity = serde_json::from_value(json!({
+            "llm": {"provider": "anthropic", "account_id": "a"}, "compute": {"provider": "gcp", "account_id": "my-project"}
+        }))
+        .unwrap();
+        let grant = Grant { header: job.header, secret, identity, audit_url: "u".into(), funder_id: None, revocation_hash: None, live: None };
+        let problem = format!("{:#}", check_access(&state, &grant).await.unwrap_err());
+        assert!(problem.starts_with("it is no longer supported and has to be submitted again: "), "{problem}");
+
+        let url = new_grant_url(&state, "alice", "https://github.com/ellmender/x/issues/1");
+        let text = no_usable_grant(&[("00112233445566778899", "https://audit", problem)], &url);
+        assert!(text.contains("- [grant `001122334455`](https://audit): it is no longer supported"), "{text}");
+        assert!(text.contains("?beneficiary=alice&starting_point=https%3A%2F%2Fgithub.com"), "{text}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

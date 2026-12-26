@@ -36,7 +36,7 @@ pub struct Grant {
     pub audit_url: String,
     /// GitHub id of the user who submitted it and may revoke it.
     pub funder_id: Option<u64>,
-    revocation_hash: Option<String>,
+    pub revocation_hash: Option<String>,
     pub live: Option<LiveView>,
 }
 
