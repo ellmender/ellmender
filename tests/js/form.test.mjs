@@ -1,6 +1,8 @@
 // The funding form. Run: node --test tests/js/form.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DEFAULT_GCP_REGION, gcpRegions, gcpZone } from "../../site/regions.js";
 import { parseBeneficiaries } from "../../site/beneficiaries.js";
 
 test("beneficiaries are separated by commas, semicolons or white space", () => {
@@ -12,4 +14,13 @@ test("mistakes are reported", () => {
   assert.throws(() => parseBeneficiaries(" , "), /at least one/);
   assert.throws(() => parseBeneficiaries("a b c d e f"), /at most 5/);
   assert.throws(() => parseBeneficiaries("alice not/a/login"), /"not\/a\/login"/);
+});
+
+test("Google Cloud regions become zones that exist", () => {
+  const prices = JSON.parse(readFileSync(new URL("../../crates/core/src/prices.json", import.meta.url), "utf8")).gcp;
+  const regions = gcpRegions(prices);
+  assert.ok(regions.includes(DEFAULT_GCP_REGION) && !regions.includes("us-west8"));
+  assert.equal(gcpZone(DEFAULT_GCP_REGION), "us-central1-a");
+  assert.equal(gcpZone("us-east1"), "us-east1-b");
+  assert.equal(gcpZone("europe-west1"), "europe-west1-b");
 });

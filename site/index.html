@@ -128,7 +128,7 @@
       <legend>Google Cloud project</legend>
       <p class="hint">Used for <span class="used-for"></span>. Use a dedicated project with a budget and only the permissions listed in the
         <a href="https://github.com/ellmender/ellmender/blob/master/docs/FUNDER_GUIDE.md">funder guide</a>.</p>
-      <label>Zone for the worker VMs <input name="gcp_zone" value="europe-west4-a"></label>
+      <label>Region for the worker VMs <select name="gcp_region"></select></label>
       <div class="choices" data-trust="gcp" hidden>
         <label><input type="radio" name="gcp_access" value="federation"> Workload identity federation (recommended: no key to hand over)</label>
         <label><input type="radio" name="gcp_access" value="key" checked> Service account key</label>

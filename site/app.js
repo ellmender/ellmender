@@ -1,6 +1,7 @@
 import { sealEnvelope } from "./envelope.js";
 import { parseBeneficiaries } from "./beneficiaries.js";
 import { awsSetup, awsTerraform, binding, gcpSetup, gcpTerraform } from "./federation.js";
+import { DEFAULT_GCP_REGION, gcpRegions, gcpZone } from "./regions.js";
 import { authorizeUrl, currentSession, endSession, saveSession, signInReturn } from "./signin.js";
 
 // Must match AWS_STANDARD_REGIONS in crates/core/src/policy.rs.
@@ -58,7 +59,7 @@ function refresh() {
 function showPrice() {
   if (!policy) return;
   const cloud = form.elements.compute.value;
-  const place = cloud === "aws" ? form.elements.aws_region.value : form.elements.gcp_zone.value.trim().replace(/-[a-z]$/, "");
+  const place = cloud === "aws" ? form.elements.aws_region.value : form.elements.gcp_region.value;
   const price = policy.compute_usd_per_hour[cloud][place];
   const hours = Number(form.elements.max_compute_usd.value) / price;
   $("compute-price").textContent = price
@@ -106,7 +107,7 @@ for (const box of document.querySelectorAll("[data-setup]")) {
   });
 }
 form.addEventListener("change", (ev) => (ev.target.name === "model" ? offerProviders() : refresh()));
-for (const name of ["max_compute_usd", "gcp_zone"]) form.elements[name].addEventListener("input", showPrice);
+form.elements.max_compute_usd.addEventListener("input", showPrice);
 refresh();
 
 const pubDoc = fetch("supervisor-key.json").then((r) => {
@@ -151,6 +152,10 @@ pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
     label.append(input, ` ${m.id.startsWith("claude") ? "Claude" : "OpenAI"} (${m.id})`);
     box.append(label);
   });
+  for (const r of gcpRegions(p.compute_usd_per_hour.gcp)) {
+    const preset = r === DEFAULT_GCP_REGION;
+    form.elements.gcp_region.add(new Option(r, r, preset, preset));
+  }
   // Offer (and prefer) access without keys where the supervisor has an identity for it.
   for (const [cloud, value] of [["aws", "role"], ["gcp", "federation"]]) {
     if (!p.federation?.[cloud]) continue;
@@ -300,13 +305,13 @@ function buildSecret(f, codexAuth) {
   }
   if (usesGcpFederation()) {
     if (!v("gcp_provider") || !v("gcp_service_account")) throw new Error("the workload identity pool provider and the service account are required");
-    secret.gcp = { federation: { provider: v("gcp_provider"), service_account: v("gcp_service_account") }, zone: v("gcp_zone") };
+    secret.gcp = { federation: { provider: v("gcp_provider"), service_account: v("gcp_service_account") }, zone: gcpZone(v("gcp_region")) };
   } else if (needsGcp()) {
     let sa;
     try { sa = JSON.parse(v("gcp_sa")); } catch { throw new Error("the service account key is not valid JSON"); }
     if (sa.type !== "service_account") throw new Error("the GCP key must be a service account key");
     if (sa.token_uri && sa.token_uri !== "https://oauth2.googleapis.com/token") throw new Error("unexpected token_uri in the key file");
-    secret.gcp = { service_account: sa, zone: v("gcp_zone") };
+    secret.gcp = { service_account: sa, zone: gcpZone(v("gcp_region")) };
   }
   if (llm === "anthropic") {
     if (!v("anthropic_api_key")) throw new Error("an Anthropic API key is required");
