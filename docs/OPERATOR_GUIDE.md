@@ -12,11 +12,14 @@ and builds run in funders' clouds. There is no server, domain or certificate to 
    * Webhook URL `<supervisor public URL>/webhook` with a random secret (on Lambda, set it after
      `terraform apply`).
    * Repository permissions: Administration (read & write, used only by the supervisor for
-     forks, renames, archiving and takedowns), Contents, Issues, Pull requests, Discussions (read &
-     write), Metadata, Checks and Actions (read).
+     forks, renames, archiving and takedowns), Contents, Issues, Pull requests, Discussions,
+     Repository security advisories, Workflows (read & write), Metadata, Checks and Actions (read).
+     Job tokens request all of these except Administration, so no job can start if one is missing.
    * Organization permissions: Administration (read & write, to create repositories).
    * Events: Issues, Issue comment, Discussion, Discussion comment.
    * Install it on the organization for **all repositories**.
+   * Do not give the organization Actions secrets or self-hosted runners that forks can use: jobs
+     can change the workflows of the repositories they maintain.
    [`deploy/terraform/github`](../deploy/terraform/github) records these App settings as a
    manifest (`github-app.json`) and creates the repositories with Terraform.
 3. Create an **OAuth app** owned by the organization (Settings → Developer settings → OAuth Apps), with
