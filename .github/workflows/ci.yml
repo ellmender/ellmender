@@ -17,9 +17,12 @@ jobs:
       - run: ./scripts/lambda-contract-test.sh
   funder-setup:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false # it never closes the input of `terraform console`
       - run: ./scripts/terraform-setup-test.sh
   terraform:
     runs-on: ubuntu-latest
