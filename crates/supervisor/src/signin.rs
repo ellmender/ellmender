@@ -138,6 +138,8 @@ pub struct SessionRequest {
 #[derive(Debug, Serialize)]
 pub struct SessionResponse {
     token: String,
+    /// For the setup that the page shows: funders' clouds trust this id (`federation::binding`).
+    id: u64,
     login: String,
     expires_at: i64,
 }
@@ -162,7 +164,7 @@ pub async fn create(
         ensure!(!req.code.is_empty() && !req.code_verifier.is_empty(), "code and code_verifier are required");
         let (id, login) = sign_in.user(&state.http, &req.code, &req.code_verifier, &state.cfg.funding_page).await?;
         let session = Session { id, login, expires_at: now_unix() + SESSION_SECS };
-        Ok(SessionResponse { token: session.seal(&state.cipher)?, login: session.login, expires_at: session.expires_at })
+        Ok(SessionResponse { token: session.seal(&state.cipher)?, id, login: session.login, expires_at: session.expires_at })
     };
     signed_in.await.map(Json).map_err(|e: anyhow::Error| {
         tracing::info!("sign-in failed: {e:#}");

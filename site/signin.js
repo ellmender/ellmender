@@ -41,5 +41,5 @@ export const endSession = (storage) => storage.removeItem(SESSION);
 
 export function currentSession(storage, now = Date.now() / 1000) {
   const session = JSON.parse(storage.getItem(SESSION) ?? "null");
-  return session && session.expires_at > now ? session : null;
+  return session?.id && session.expires_at > now ? session : null;
 }

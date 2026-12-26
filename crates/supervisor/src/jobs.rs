@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use ellmender_core::compute::{self, BootInfo, InstanceHandle, Launch, Role};
-use ellmender_core::envelope::ThreadKind;
+use ellmender_core::envelope::{Budget, ThreadKind};
 use ellmender_core::github::{render_thread, Gh, StartingPoint, Thread};
 use ellmender_core::policy::{AwsCredentials, ComputeChoice};
 use ellmender_core::gcp::{GcpToken, SCOPE_COMPUTE};
@@ -66,7 +66,7 @@ pub async fn on_post(state: &Arc<AppState>, post: &Post) -> Result<()> {
         }
         return Ok(());
     }
-    if let Err(e) = start(state, &gh, thread.clone(), &grants, post.comment_id.clone()).await {
+    if let Err(e) = start(state, &gh, thread.clone(), &grants, &post.author, post.comment_id.clone()).await {
         gh.comment(&thread, &format!("@{} I could not start work on this: {e:#}", post.author)).await?;
     }
     Ok(())
@@ -76,8 +76,9 @@ pub async fn on_post(state: &Arc<AppState>, post: &Post) -> Result<()> {
 pub async fn start_at(state: &Arc<AppState>, sp: &StartingPoint, grant: Arc<Grant>) -> Result<()> {
     let gh = state.gh().await?;
     let thread = gh.thread(&sp.repo, &sp.thread).await?;
-    if let Err(e) = start(state, &gh, thread.clone(), std::slice::from_ref(&grant), sp.comment.clone()).await {
-        gh.comment(&thread, &format!("@{} I could not start work here: {e:#}", grant.header.beneficiary)).await?;
+    let requester = &grant.header.beneficiaries[0];
+    if let Err(e) = start(state, &gh, thread.clone(), std::slice::from_ref(&grant), requester, sp.comment.clone()).await {
+        gh.comment(&thread, &format!("@{requester} I could not start work here: {e:#}")).await?;
     }
     Ok(())
 }
@@ -87,8 +88,7 @@ fn funding_instructions(state: &AppState, login: &str, here: &str) -> String {
     format!(
         "{marker}\n@{login} Hi! I am the ellmender, an autonomous AI maintainer. I only act for people whose work \
          is funded.\n\nTo have me work on your mentions, you (or anyone on your behalf) can create a funding grant \
-         at {page}?beneficiary={b}&starting_point={sp} . The page encrypts the LLM and cloud credentials in the \
-         browser so that only this supervisor can read them. While the grant lasts, every mention of me by you \
+         at {page}?beneficiary={b}&starting_point={sp} . While the grant lasts, every mention of me by you \
          starts work. Every prompt I receive, and the account ids behind the credentials, are published in the \
          [audit log](https://github.com/{audit}).",
         marker = funding_marker(login),
@@ -99,13 +99,28 @@ fn funding_instructions(state: &AppState, login: &str, here: &str) -> String {
     )
 }
 
+/// How long the rest of a grant's compute budget lasts.
+fn remaining_seconds(budget: &Budget, ledger: &Ledger, usd_per_hour: f64) -> i64 {
+    match (budget.max_compute_usd, budget.max_compute_hours) {
+        (Some(usd), _) => ((usd - ledger.spent_compute_usd) / usd_per_hour * 3600.0) as i64,
+        (None, hours) => (hours.unwrap_or(0.0) * 3600.0) as i64 - ledger.compute_seconds,
+    }
+}
+
 /// The first grant (newest first) that still has enough budget, with its remaining LLM dollars
 /// and compute seconds.
 async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>]) -> Result<(Arc<Grant>, f64, i64)> {
     for g in grants {
+        let usd_per_hour = match g.secret.compute_usd_per_hour(&state.cfg.worker) {
+            Ok(price) => price,
+            Err(e) => {
+                tracing::warn!(grant = %g.header.grant_id, "skipping grant: {e:#}");
+                continue;
+            }
+        };
         let (ledger, _) = Ledger::load(gh, &state.cfg, &g.header.grant_id).await?;
         let usd = g.header.budget.max_llm_usd - ledger.spent_llm_usd;
-        let secs = (g.header.budget.max_compute_hours * 3600.0) as i64 - ledger.compute_seconds;
+        let secs = remaining_seconds(&g.header.budget, &ledger, usd_per_hour);
         if usd >= MIN_LLM_USD && secs >= MIN_COMPUTE_SECONDS && state.grants().get(&g.header.grant_id).await?.is_some() {
             return Ok((g.clone(), usd, secs));
         }
@@ -172,7 +187,7 @@ pub async fn gcp_token(state: &AppState, job: &Job) -> Result<Option<GcpToken>> 
             return Ok(Some(t.clone()));
         }
     }
-    let token = federation::gcp_token(state, &job.header.beneficiary, &job.secret, SCOPE_COMPUTE).await?;
+    let token = federation::gcp_token(state, job.on_behalf(), &job.secret, SCOPE_COMPUTE).await?;
     if let Some(t) = &token {
         cache.insert(job.id.clone(), (t.clone(), now_unix()));
     }
@@ -187,7 +202,7 @@ async fn aws_credentials(state: &AppState, job: &Job) -> Result<Option<AwsCreden
             return Ok(Some(c.clone()));
         }
     }
-    let Some((creds, expires_at)) = federation::aws_credentials(state, &job.header.beneficiary, &job.secret, None).await? else { return Ok(None) };
+    let Some((creds, expires_at)) = federation::aws_credentials(state, job.on_behalf(), &job.secret, None).await? else { return Ok(None) };
     if expires_at.is_some() {
         cache.insert(job.id.clone(), (creds.clone(), now_unix()));
     }
@@ -208,7 +223,7 @@ async fn cloud_access(state: &AppState, job: &Job) -> (Option<GcpToken>, Option<
 
 // --- Starting --------------------------------------------------------------------------------
 
-async fn start(state: &Arc<AppState>, gh: &Gh, thread: Thread, grants: &[Arc<Grant>], focus: Option<String>) -> Result<()> {
+async fn start(state: &Arc<AppState>, gh: &Gh, thread: Thread, grants: &[Arc<Grant>], requester: &str, focus: Option<String>) -> Result<()> {
     let (takedowns, _) = Takedowns::load(gh, &state.cfg).await?;
     if takedowns.contains(&thread.repo) {
         bail!("this repository is under a legal hold");
@@ -220,7 +235,7 @@ async fn start(state: &Arc<AppState>, gh: &Gh, thread: Thread, grants: &[Arc<Gra
     if !state.store.put(THREAD_PK, &tkey, "busy", Expect::Absent, Some(lock_until)).await? {
         bail!("I am already working on this thread; mention me again when the current job has finished");
     }
-    let result = start_inner(state, gh, thread, grant, usd, secs, focus, tkey.clone()).await;
+    let result = start_inner(state, gh, thread, grant, usd, secs, requester, focus, tkey.clone()).await;
     if result.is_err() {
         let _ = state.store.delete(THREAD_PK, &tkey).await;
     }
@@ -235,6 +250,7 @@ async fn start_inner(
     grant: Arc<Grant>,
     remaining_usd: f64,
     remaining_secs: i64,
+    requester: &str,
     focus: Option<String>,
     tkey: String,
 ) -> Result<()> {
@@ -252,18 +268,19 @@ async fn start_inner(
     rand::thread_rng().fill_bytes(&mut rnd);
     let job_id = format!("{}-{}", started_at, hex::encode(rnd));
     let focus_url = focus.as_deref().map(|c| comment_url(&thread, c));
-    let user_prompt = render_thread(&thread, &header.beneficiary, focus_url.as_deref());
-    let audit_dir = audit::job_dir(started_at, &header.beneficiary, &thread.repo, &thread.thread, focus.as_deref());
+    let user_prompt = render_thread(&thread, requester, focus_url.as_deref());
+    let audit_dir = audit::job_dir(started_at, requester, &thread.repo, &thread.thread, focus.as_deref());
+    let compute_usd_per_hour = secret.compute_usd_per_hour(&cfg.worker)?;
     let deadline = started_at + (cfg.max_job_minutes as i64 * 60).min(remaining_secs);
     let record = json!({
         "job_id": job_id,
         "thread": thread.url,
         "request": focus_url,
         "repo": thread.repo,
-        "beneficiary": header.beneficiary,
+        "beneficiary": requester,
         "grant_id": header.grant_id,
         "grant_record": grant.audit_url,
-        "budget": {"max_llm_usd_for_job": remaining_usd, "deadline": deadline},
+        "budget": {"max_llm_usd_for_job": remaining_usd, "deadline": deadline, "compute_usd_per_hour": compute_usd_per_hour},
         "funding_identity": grant.identity,
         "model": model.id,
         "provider_model_id": model.id_for(secret.llm),
@@ -289,7 +306,7 @@ async fn start_inner(
     );
     let audit_url = audit::write_record(gh, cfg, &audit_dir, &record_md, &format!("job {job_id}: record")).await?;
     Ledger::update(gh, cfg, &header.grant_id, |l| {
-        l.beneficiary = header.beneficiary.clone();
+        l.beneficiaries = header.beneficiaries.clone();
         l.jobs.push(job_id.clone());
     })
     .await?;
@@ -300,7 +317,7 @@ async fn start_inner(
         &format!(
             "Working on this for @{} (funded by [grant `{}`]({}), compute in {} account `{}`). \
              The prompt is in the [audit record]({audit_url}).{follow}",
-            header.beneficiary,
+            requester,
             &header.grant_id[..12.min(header.grant_id.len())],
             grant.audit_url,
             match secret.compute { ComputeChoice::Aws => "AWS", ComputeChoice::Gcp => "GCP" },
@@ -335,6 +352,9 @@ async fn start_inner(
         interruptions: 0,
         org_actions_done: 0,
         finishing: None,
+        requester: requester.to_string(),
+        funder_id: grant.funder_id,
+        compute_usd_per_hour,
         live_bucket: grant.live.as_ref().map(|l| l.bucket.clone()),
     };
     // Record first, so that the tick can clean up whatever happens next.
@@ -585,6 +605,7 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
         terminate(state, &job, handle).await;
     }
     let compute_secs = fin.at - job.started_at;
+    let compute_usd = compute_secs as f64 / 3600.0 * job.compute_usd_per_hour;
     let gh = state.gh().await?;
     if !fin.by_worker {
         job.usage = current_usage(state, &gh, &job).await;
@@ -609,6 +630,7 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
         Ledger::update(&gh, cfg, &job.header.grant_id, |l| {
             l.spent_llm_usd += usd;
             l.compute_seconds += compute_secs;
+            l.spent_compute_usd += compute_usd;
         })
         .await?;
     }
@@ -632,7 +654,7 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
         };
         let result = format!(
             "# Result of job `{job_id}`\n\n- finished by: {}\n- estimated LLM cost: ${usd:.2}\n- tokens: {} in / {} out / {} cache-read\n\
-             - compute: {} min\n- proxy VMs: {}, sandbox VMs lost: {}\n- attested proxy: `{}`\n- attested sandbox: `{}`\n\n## Summary\n\n{}\n",
+             - compute: {} min, ${compute_usd:.2} at on-demand list prices\n- proxy VMs: {}, sandbox VMs lost: {}\n- attested proxy: `{}`\n- attested sandbox: `{}`\n\n## Summary\n\n{}\n",
             if fin.by_worker { "worker" } else { "supervisor" },
             total.input_tokens,
             total.output_tokens,
@@ -675,6 +697,19 @@ pub async fn stop_grant_jobs(state: &Arc<AppState>, grant_id: &str, reason: &str
 #[cfg(test)]
 mod tests {
     #[test]
+    fn compute_budgets_last_as_long_as_the_list_price_allows() {
+        use super::{remaining_seconds, Budget, Ledger};
+        let budget = |usd, hours| Budget { max_llm_usd: 1.0, max_compute_usd: usd, max_compute_hours: hours };
+        let ledger = Ledger { spent_compute_usd: 0.5, compute_seconds: 1800, ..Default::default() };
+        assert_eq!(remaining_seconds(&budget(Some(1.0), None), &ledger, 0.25), 7200);
+        assert!(remaining_seconds(&budget(Some(0.25), None), &ledger, 0.25) < 0);
+        // Older grants: hours.
+        assert_eq!(remaining_seconds(&budget(None, Some(1.0)), &ledger, 0.25), 1800);
+        let old: Ledger = serde_json::from_str(r#"{"grant_id":"g","beneficiary":"alice","spent_llm_usd":1.0,"compute_seconds":5,"jobs":[]}"#).unwrap();
+        assert_eq!((old.beneficiaries, old.spent_compute_usd), (vec!["alice".to_string()], 0.0));
+    }
+
+    #[test]
     fn mention_detection() {
         use super::mentions;
         assert!(mentions("@ellmender please fork", "@ellmender"));
@@ -691,7 +726,7 @@ mod tests {
 pub(crate) mod store_tests {
     use super::*;
     use crate::state::Job;
-    use ellmender_core::envelope::{Budget, Header, SupervisorKey, ThreadRef};
+    use ellmender_core::envelope::{Header, SupervisorKey, ThreadRef};
     use ellmender_core::policy::{ComputeChoice, LlmChoice, SecretPayload};
 
     pub(crate) fn test_state(path: std::path::PathBuf) -> Arc<AppState> {
@@ -727,12 +762,12 @@ pub(crate) mod store_tests {
                 v: 1,
                 kid: String::new(),
                 epk: String::new(),
-                beneficiary: "alice".into(),
+                beneficiaries: vec!["alice".into()],
                 starting_point: None,
                 grant_id: "g".repeat(32),
                 created_at: 0,
                 expires_at: now_unix() + 3600,
-                budget: Budget { max_llm_usd: 5.0, max_compute_hours: 1.0 },
+                budget: Budget { max_llm_usd: 5.0, max_compute_usd: Some(1.0), max_compute_hours: None },
                 spot: true,
             },
             secret: SecretPayload {
@@ -776,6 +811,9 @@ pub(crate) mod store_tests {
             interruptions: 0,
             org_actions_done: 0,
             finishing: None,
+            requester: String::new(),
+            funder_id: None,
+            compute_usd_per_hour: 0.0,
             live_bucket: None,
         }
     }

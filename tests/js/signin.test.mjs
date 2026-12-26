@@ -43,7 +43,7 @@ test("refusal by the user is reported, other visits are left alone", async () =>
 test("sessions end", () => {
   const storage = fakeStorage();
   assert.equal(currentSession(storage), null);
-  saveSession({ token: "t", login: "octocat", expires_at: 100 }, storage);
+  saveSession({ token: "t", id: 1, login: "octocat", expires_at: 100 }, storage);
   assert.equal(currentSession(storage, 99).login, "octocat");
   assert.equal(currentSession(storage, 100), null);
   endSession(storage);

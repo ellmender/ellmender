@@ -98,6 +98,10 @@ produces both outputs:
   measurements (PCR4 + PCR12, or PCR7 with a custom Secure Boot database) in `aws_attestation`.
   The AWS Nitro root fingerprint is built in.
 
+Compute budgets are counted at the list prices in `crates/core/src/prices.json`. Refresh them from time to time with
+`scripts/update-prices.py`. Add a machine type there before you configure it: the supervisor does not
+start with one whose price it does not know.
+
 Publish the recipe, the image ids and the measurements, so that anyone can rebuild and compare.
 
 ## 3a. PyPI releases (optional)

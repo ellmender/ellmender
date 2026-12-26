@@ -9,7 +9,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::gcp::GcpToken;
-use crate::policy::{endpoints, validate_gcp_zone, AwsCredentials};
+use crate::policy::{endpoints, validate_gcp_zone, AwsCredentials, ComputeChoice};
 use crate::sigv4;
 
 /// Static, operator-published facts about the worker release.
@@ -119,7 +119,16 @@ pub struct Launch {
 const PROXY_SCRATCH_DISK_GB: u32 = 10;
 
 impl WorkerRelease {
-    fn disk_gb(&self, role: Role) -> u32 {
+    pub fn vm_type(&self, cloud: ComputeChoice, role: Role) -> &str {
+        match (cloud, role) {
+            (ComputeChoice::Gcp, Role::Proxy) => &self.gcp_proxy_machine_type,
+            (ComputeChoice::Gcp, Role::Sandbox) => &self.gcp_machine_type,
+            (ComputeChoice::Aws, Role::Proxy) => &self.aws_proxy_instance_type,
+            (ComputeChoice::Aws, Role::Sandbox) => &self.aws_instance_type,
+        }
+    }
+
+    pub(crate) fn disk_gb(&self, role: Role) -> u32 {
         match role {
             Role::Proxy => PROXY_SCRATCH_DISK_GB,
             Role::Sandbox => self.scratch_disk_gb,
@@ -153,10 +162,7 @@ pub async fn launch_gcp(
     validate_gcp_zone(zone)?;
     let boot = &launch.boot;
     let name = instance_name(&boot.job_id, boot.role, launch.number);
-    let machine_type = match boot.role {
-        Role::Proxy => &release.gcp_proxy_machine_type,
-        Role::Sandbox => &release.gcp_machine_type,
-    };
+    let machine_type = release.vm_type(ComputeChoice::Gcp, boot.role);
     let project = &token.project_id;
     let body = serde_json::json!({
         "name": name,
@@ -214,10 +220,7 @@ pub async fn launch_aws(
     launch: &Launch,
 ) -> Result<InstanceHandle> {
     let boot = &launch.boot;
-    let instance_type = match boot.role {
-        Role::Proxy => &release.aws_proxy_instance_type,
-        Role::Sandbox => &release.aws_instance_type,
-    };
+    let instance_type = release.vm_type(ComputeChoice::Aws, boot.role);
     let region = &creds.region;
     let ami = release
         .aws_amis
@@ -228,7 +231,7 @@ pub async fn launch_aws(
         ("Action", "RunInstances".into()),
         ("Version", "2016-11-15".into()),
         ("ImageId", ami.clone()),
-        ("InstanceType", instance_type.clone()),
+        ("InstanceType", instance_type.to_string()),
         ("MinCount", "1".into()),
         ("MaxCount", "1".into()),
         ("InstanceInitiatedShutdownBehavior", "terminate".into()),

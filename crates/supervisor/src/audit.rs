@@ -61,8 +61,12 @@ pub async fn write(gh: &Gh, cfg: &Config, path: &str, content: &str, message: &s
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Ledger {
     pub grant_id: String,
-    pub beneficiary: String,
+    #[serde(alias = "beneficiary", deserialize_with = "ellmender_core::envelope::one_or_many")]
+    pub beneficiaries: Vec<String>,
     pub spent_llm_usd: f64,
+    /// At on-demand list prices. Jobs from before 2026-12-27 are not in it.
+    #[serde(default)]
+    pub spent_compute_usd: f64,
     pub compute_seconds: i64,
     pub jobs: Vec<String>,
 }

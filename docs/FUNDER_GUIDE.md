@@ -4,15 +4,17 @@ You want the ellmender to work for someone: yourself, or a person whose requests
 to pay for (a maintainer you trust, a colleague, a contributor). You give that person, the
 **beneficiary**, a **grant**. While it lasts, every time the beneficiary mentions the ellmender
 (`@ellmender`) in a public issue or discussion of its organization, the ellmender works on that
-request with your cloud and LLM accounts.
+request with your cloud and LLM accounts. A grant can have up to five beneficiaries, who share its budget.
 
 ## 1. Decide who and how much
 
-* **Beneficiary**: a GitHub login. Only posts by this account trigger work under your grant.
-  Anyone who controls that account can spend the grant, so fund people you trust, and prefer
+* **Beneficiaries**: one to five GitHub logins; the page fills in yours. Only posts by these accounts trigger
+  work under your grant. Anyone who controls one of them can spend the grant, so fund people you trust, and prefer
   accounts with two-factor authentication.
-* **Budget**: maximum LLM spend in USD and maximum compute hours, across all jobs of the grant,
-  plus a validity of at most 90 days. Your cloud spending limits are the real safety net; the
+* **Budget**: maximum LLM spend and maximum compute spend in USD, across all jobs of the grant,
+  plus a validity of at most 90 days. Compute is counted at the on-demand list prices of both VMs of a job, their
+  disks and public addresses, also if you pay less (spot capacity, discounts). Network traffic and taxes are not
+  counted. The page shows how long the budget lasts in the region you choose. Your cloud spending limits are the real safety net; the
   budget is an estimate the ellmender keeps to. It pays for the requests and for keeping the
   project maintainable: if a request adds complexity or maintenance burden, the ellmender may
   clean something up first.
@@ -76,26 +78,29 @@ Prefer this to an access key or a service account key: there is no secret that c
 end the access by deleting the role or the pool. Your cloud account trusts the ellmender's identity,
 and gives it credentials that last an hour.
 
-1. On the funding page, enter the beneficiary, then choose **IAM role that trusts the ellmender**
-   (AWS) or **Workload identity federation** (Google Cloud).
-2. Choose **Show the setup commands**, run them, and enter the names they print. Allow about two
-   minutes for new permissions to apply.
+1. On the funding page, choose **IAM role that trusts the ellmender** (AWS) or **Workload identity
+   federation** (Google Cloud).
+2. Open **Setup commands** and run them, either as shell commands or with Terraform. Enter the names they print. Allow
+   about two minutes for new permissions to apply.
 
-The commands create a role (AWS), or a workload identity pool and a service account (Google Cloud),
+They create a role (AWS), or a workload identity pool and a service account (Google Cloud),
 with the permissions listed above. You may narrow or replace them, but **keep both conditions of the
 trust**:
 
 * *who asks*: the ellmender's identity. Without it, anybody could get a token with the right audience;
-* *on whose behalf*: `ellmender:v1:<number>:<hash>`, checked as the token's audience
+* *on whose behalf*: `ellmender:v2:funder:<your GitHub user id>`, checked as the token's audience
   (`accounts.google.com:oaud` on AWS, the allowed audience on Google Cloud) or as the external ID.
-  The number is the beneficiary's GitHub id, the hash that of your **funder secret**. Without it,
+  The ellmender only sends it for grants that were submitted by that user, signed in with GitHub. Without it,
   anybody could name your account in a grant of their own, and the ellmender would spend your money
   on it.
 
-The names and the trust policy need not be secret, but the funder secret does: with it, others can
-submit grants for the same beneficiary at your expense. The browser remembers it, so later grants for the
-same beneficiary need no new setup. For another beneficiary, show the setup again and add the new
-value to the existing condition (on Google Cloud: `--allowed-audiences`, at most 10).
+Nothing in the setup is secret, and it works for all your later grants, whoever the beneficiaries are. To let another
+GitHub user submit grants for the same account, add their value to the condition (on Google Cloud:
+`--allowed-audiences`, at most 10). Whoever takes over your GitHub account could submit grants at your expense, so
+protect it with two-factor authentication.
+
+Setups from before 2026-12-27 used a funder secret (`ellmender:v1:…`). They work for the grants
+submitted then; for new ones, run the new setup or replace the value in the condition.
 
 Revoking a grant stops its jobs. To withdraw the access itself, delete the role or the pool;
 credentials already issued remain valid for up to an hour.
@@ -124,7 +129,7 @@ Your spot quota must allow the instance type.
 ## 3. Submit the grant
 
 Open the funding page (linked in the ellmender's reply, or directly) and sign in with GitHub. This only
-tells the ellmender who you are; it gets no access to your account. Enter the beneficiary, the
+tells the ellmender who you are; it gets no access to your account. Enter the beneficiaries, the
 optional starting point, the budget, the validity, the credentials, and confirm the publication
 notice. The page encrypts the credentials in your browser to the supervisor's public key and sends
 the result only to the supervisor (its Content-Security-Policy allows no other destination).
@@ -135,7 +140,7 @@ the **grant id** and the link to its public record.
 
 ## 4. While the grant runs
 
-Each mention by the beneficiary starts a job, paid by the beneficiary's newest grant that still
+Each mention by a beneficiary starts a job, paid by their newest grant that still
 has budget. The ellmender comments in the thread with links to the grant and the job's audit
 record. Spending is recorded in `ledger/<grant id>.json` in the audit repository.
 
@@ -164,7 +169,7 @@ cloud and LLM providers also works, and you should do it anyway once the grant i
 
 ## What becomes public
 
-* the grant: beneficiary, starting point, budget, validity and providers,
+* the grant: beneficiaries, starting point, budget, validity and providers,
 * everything in the threads the ellmender works in (as always on GitHub),
 * the verbatim prompt the ellmender received and its full transcript (in the `transcripts` repository),
   except for parts the ellmender removed because they contained private information; the transcript shows where,
@@ -173,10 +178,8 @@ cloud and LLM providers also works, and you should do it anyway once the grant i
 * the budget and what was spent.
 
 Your credentials themselves are never published. The supervisor stores them, encrypted to its
-key, only until the grant expires or is revoked. The same goes for your numeric GitHub user id, which
-shows whose grant it is. You have no account with the ellmender: it stores nothing else about you, and
-nothing about people who sign in without submitting a grant. To limit abuse, it counts requests per
-IP address and keeps the counts for a few hours; the request logs of its hosting contain IP addresses too.
+key, only until the grant expires or is revoked. With the grant, it stores the numeric
+GitHub id of whoever submitted it, so that they can revoke it.
 
 ## What you do not get
 

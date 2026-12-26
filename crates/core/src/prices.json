@@ -1,0 +1,847 @@
+{
+ "as_of": "2026-12-26",
+ "unit": "USD per hour; disk_gb: USD per GB and hour",
+ "gcp": {
+  "africa-south1": {
+   "disk_gb": 0.000150395,
+   "vm": {
+    "e2-standard-2": 0.07371546,
+    "e2-standard-4": 0.14743092,
+    "e2-standard-8": 0.29486184,
+    "e2-standard-16": 0.58972368,
+    "e2-small": 0.018428865,
+    "e2-medium": 0.03685773
+   }
+  },
+  "asia-east1": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.07759188,
+    "e2-standard-4": 0.15518376,
+    "e2-standard-8": 0.31036752,
+    "e2-standard-16": 0.62073504,
+    "e2-small": 0.01939797,
+    "e2-medium": 0.03879594
+   }
+  },
+  "asia-east2": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.09376134,
+    "e2-standard-4": 0.18752268,
+    "e2-standard-8": 0.37504536,
+    "e2-standard-16": 0.75009072,
+    "e2-small": 0.023440335,
+    "e2-medium": 0.04688067
+   }
+  },
+  "asia-northeast1": {
+   "disk_gb": 0.000178082,
+   "vm": {
+    "e2-standard-2": 0.08596572,
+    "e2-standard-4": 0.17193144,
+    "e2-standard-8": 0.34386288,
+    "e2-standard-16": 0.68772576,
+    "e2-small": 0.02149143,
+    "e2-medium": 0.04298286
+   }
+  },
+  "asia-northeast2": {
+   "disk_gb": 0.000178082,
+   "vm": {
+    "e2-standard-2": 0.08596572,
+    "e2-standard-4": 0.17193144,
+    "e2-standard-8": 0.34386288,
+    "e2-standard-16": 0.68772576,
+    "e2-small": 0.02149143,
+    "e2-medium": 0.04298286
+   }
+  },
+  "asia-northeast3": {
+   "disk_gb": 0.000178082,
+   "vm": {
+    "e2-standard-2": 0.08596572,
+    "e2-standard-4": 0.17193144,
+    "e2-standard-8": 0.34386288,
+    "e2-standard-16": 0.68772576,
+    "e2-small": 0.02149143,
+    "e2-medium": 0.04298286
+   }
+  },
+  "asia-south1": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.08048436,
+    "e2-standard-4": 0.16096872,
+    "e2-standard-8": 0.32193744,
+    "e2-standard-16": 0.64387488,
+    "e2-small": 0.02012109,
+    "e2-medium": 0.04024218
+   }
+  },
+  "asia-south2": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.08048436,
+    "e2-standard-4": 0.16096872,
+    "e2-standard-8": 0.32193744,
+    "e2-standard-16": 0.64387488,
+    "e2-small": 0.02012109,
+    "e2-medium": 0.04024218
+   }
+  },
+  "asia-southeast1": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.08266614,
+    "e2-standard-4": 0.16533228,
+    "e2-standard-8": 0.33066456,
+    "e2-standard-16": 0.66132912,
+    "e2-small": 0.020666535,
+    "e2-medium": 0.04133307
+   }
+  },
+  "asia-southeast2": {
+   "disk_gb": 0.000178082,
+   "vm": {
+    "e2-standard-2": 0.090106096,
+    "e2-standard-4": 0.180212192,
+    "e2-standard-8": 0.360424384,
+    "e2-standard-16": 0.720848768,
+    "e2-small": 0.022526524,
+    "e2-medium": 0.045053048
+   }
+  },
+  "australia-southeast1": {
+   "disk_gb": 0.000184932,
+   "vm": {
+    "e2-standard-2": 0.095082,
+    "e2-standard-4": 0.190164,
+    "e2-standard-8": 0.380328,
+    "e2-standard-16": 0.760656,
+    "e2-small": 0.0237705,
+    "e2-medium": 0.047541
+   }
+  },
+  "australia-southeast2": {
+   "disk_gb": 0.000184932,
+   "vm": {
+    "e2-standard-2": 0.080816,
+    "e2-standard-4": 0.161632,
+    "e2-standard-8": 0.323264,
+    "e2-standard-16": 0.646528,
+    "e2-small": 0.020204,
+    "e2-medium": 0.040408
+   }
+  },
+  "europe-central2": {
+   "disk_gb": 0.000178082,
+   "vm": {
+    "e2-standard-2": 0.08108376,
+    "e2-standard-4": 0.16216752,
+    "e2-standard-8": 0.32433504,
+    "e2-standard-16": 0.64867008,
+    "e2-small": 0.02027094,
+    "e2-medium": 0.04054188
+   }
+  },
+  "europe-north1": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.07377756,
+    "e2-standard-4": 0.14755512,
+    "e2-standard-8": 0.29511024,
+    "e2-standard-16": 0.59022048,
+    "e2-small": 0.01844439,
+    "e2-medium": 0.03688878
+   }
+  },
+  "europe-north2": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.070361996,
+    "e2-standard-4": 0.140723992,
+    "e2-standard-8": 0.281447984,
+    "e2-standard-16": 0.562895968,
+    "e2-small": 0.017590499,
+    "e2-medium": 0.035180998
+   }
+  },
+  "europe-southwest1": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.079076,
+    "e2-standard-4": 0.158152,
+    "e2-standard-8": 0.316304,
+    "e2-standard-16": 0.632608,
+    "e2-small": 0.019769,
+    "e2-medium": 0.039538
+   }
+  },
+  "europe-west1": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.07371546,
+    "e2-standard-4": 0.14743092,
+    "e2-standard-8": 0.29486184,
+    "e2-standard-16": 0.58972368,
+    "e2-small": 0.018428865,
+    "e2-medium": 0.03685773
+   }
+  },
+  "europe-west10": {
+   "disk_gb": 0.000210959,
+   "vm": {
+    "e2-standard-2": 0.08633822,
+    "e2-standard-4": 0.17267644,
+    "e2-standard-8": 0.34535288,
+    "e2-standard-16": 0.69070576,
+    "e2-small": 0.021584555,
+    "e2-medium": 0.04316911
+   }
+  },
+  "europe-west12": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.086444732,
+    "e2-standard-4": 0.172889464,
+    "e2-standard-8": 0.345778928,
+    "e2-standard-16": 0.691557856,
+    "e2-small": 0.021611183,
+    "e2-medium": 0.043222366
+   }
+  },
+  "europe-west2": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.08633556,
+    "e2-standard-4": 0.17267112,
+    "e2-standard-8": 0.34534224,
+    "e2-standard-16": 0.69068448,
+    "e2-small": 0.02158389,
+    "e2-medium": 0.04316778
+   }
+  },
+  "europe-west3": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.08633556,
+    "e2-standard-4": 0.17267112,
+    "e2-standard-8": 0.34534224,
+    "e2-standard-16": 0.69068448,
+    "e2-small": 0.02158389,
+    "e2-medium": 0.04316778
+   }
+  },
+  "europe-west4": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.07377204,
+    "e2-standard-4": 0.14754408,
+    "e2-standard-8": 0.29508816,
+    "e2-standard-16": 0.59017632,
+    "e2-small": 0.01844301,
+    "e2-medium": 0.03688602
+   }
+  },
+  "europe-west6": {
+   "disk_gb": 0.000178082,
+   "vm": {
+    "e2-standard-2": 0.08778266,
+    "e2-standard-4": 0.17556532,
+    "e2-standard-8": 0.35113064,
+    "e2-standard-16": 0.70226128,
+    "e2-small": 0.021945665,
+    "e2-medium": 0.04389133
+   }
+  },
+  "europe-west8": {
+   "disk_gb": 0.000158904,
+   "vm": {
+    "e2-standard-2": 0.077732,
+    "e2-standard-4": 0.155464,
+    "e2-standard-8": 0.310928,
+    "e2-standard-16": 0.621856,
+    "e2-small": 0.019433,
+    "e2-medium": 0.038866
+   }
+  },
+  "europe-west9": {
+   "disk_gb": 0.000158904,
+   "vm": {
+    "e2-standard-2": 0.077732,
+    "e2-standard-4": 0.155464,
+    "e2-standard-8": 0.310928,
+    "e2-standard-16": 0.621856,
+    "e2-small": 0.019433,
+    "e2-medium": 0.038866
+   }
+  },
+  "me-central1": {
+   "disk_gb": 0.000166438,
+   "vm": {
+    "e2-standard-2": 0.081418872,
+    "e2-standard-4": 0.162837744,
+    "e2-standard-8": 0.325675488,
+    "e2-standard-16": 0.651350976,
+    "e2-small": 0.020354718,
+    "e2-medium": 0.040709436
+   }
+  },
+  "me-central2": {
+   "disk_gb": 0.000219178,
+   "vm": {
+    "e2-standard-2": 0.107218264,
+    "e2-standard-4": 0.214436528,
+    "e2-standard-8": 0.428873056,
+    "e2-standard-16": 0.857746112,
+    "e2-small": 0.026804566,
+    "e2-medium": 0.053609132
+   }
+  },
+  "me-west1": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.073712564,
+    "e2-standard-4": 0.147425128,
+    "e2-standard-8": 0.294850256,
+    "e2-standard-16": 0.589700512,
+    "e2-small": 0.018428141,
+    "e2-medium": 0.036856282
+   }
+  },
+  "northamerica-northeast1": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.07377204,
+    "e2-standard-4": 0.14754408,
+    "e2-standard-8": 0.29508816,
+    "e2-standard-16": 0.59017632,
+    "e2-small": 0.01844301,
+    "e2-medium": 0.03688602
+   }
+  },
+  "northamerica-northeast2": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.07377204,
+    "e2-standard-4": 0.14754408,
+    "e2-standard-8": 0.29508816,
+    "e2-standard-16": 0.59017632,
+    "e2-small": 0.01844301,
+    "e2-medium": 0.03688602
+   }
+  },
+  "northamerica-south1": {
+   "disk_gb": 0.000149315,
+   "vm": {
+    "e2-standard-2": 0.073042444,
+    "e2-standard-4": 0.146084888,
+    "e2-standard-8": 0.292169776,
+    "e2-standard-16": 0.584339552,
+    "e2-small": 0.018260611,
+    "e2-medium": 0.036521222
+   }
+  },
+  "southamerica-east1": {
+   "disk_gb": 0.000205479,
+   "vm": {
+    "e2-standard-2": 0.1063704,
+    "e2-standard-4": 0.2127408,
+    "e2-standard-8": 0.4254816,
+    "e2-standard-16": 0.8509632,
+    "e2-small": 0.0265926,
+    "e2-medium": 0.0531852
+   }
+  },
+  "southamerica-west1": {
+   "disk_gb": 0.00019589,
+   "vm": {
+    "e2-standard-2": 0.095826332,
+    "e2-standard-4": 0.191652664,
+    "e2-standard-8": 0.383305328,
+    "e2-standard-16": 0.766610656,
+    "e2-small": 0.023956583,
+    "e2-medium": 0.047913166
+   }
+  },
+  "us-central1": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.06701142,
+    "e2-standard-4": 0.13402284,
+    "e2-standard-8": 0.26804568,
+    "e2-standard-16": 0.53609136,
+    "e2-small": 0.016752855,
+    "e2-medium": 0.03350571
+   }
+  },
+  "us-east1": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.06701142,
+    "e2-standard-4": 0.13402284,
+    "e2-standard-8": 0.26804568,
+    "e2-standard-16": 0.53609136,
+    "e2-small": 0.016752855,
+    "e2-medium": 0.03350571
+   }
+  },
+  "us-east4": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.07547082,
+    "e2-standard-4": 0.15094164,
+    "e2-standard-8": 0.30188328,
+    "e2-standard-16": 0.60376656,
+    "e2-small": 0.018867705,
+    "e2-medium": 0.03773541
+   }
+  },
+  "us-east5": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.06701142,
+    "e2-standard-4": 0.13402284,
+    "e2-standard-8": 0.26804568,
+    "e2-standard-16": 0.53609136,
+    "e2-small": 0.016752855,
+    "e2-medium": 0.03350571
+   }
+  },
+  "us-south1": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.07907348,
+    "e2-standard-4": 0.15814696,
+    "e2-standard-8": 0.31629392,
+    "e2-standard-16": 0.63258784,
+    "e2-small": 0.01976837,
+    "e2-medium": 0.03953674
+   }
+  },
+  "us-west1": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.06701142,
+    "e2-standard-4": 0.13402284,
+    "e2-standard-8": 0.26804568,
+    "e2-standard-16": 0.53609136,
+    "e2-small": 0.016752855,
+    "e2-medium": 0.03350571
+   }
+  },
+  "us-west2": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.08048988,
+    "e2-standard-4": 0.16097976,
+    "e2-standard-8": 0.32195952,
+    "e2-standard-16": 0.64391904,
+    "e2-small": 0.02012247,
+    "e2-medium": 0.04024494
+   }
+  },
+  "us-west3": {
+   "disk_gb": 0.000164384,
+   "vm": {
+    "e2-standard-2": 0.08048988,
+    "e2-standard-4": 0.16097976,
+    "e2-standard-8": 0.32195952,
+    "e2-standard-16": 0.64391904,
+    "e2-small": 0.02012247,
+    "e2-medium": 0.04024494
+   }
+  },
+  "us-west4": {
+   "disk_gb": 0.000150685,
+   "vm": {
+    "e2-standard-2": 0.07547082,
+    "e2-standard-4": 0.15094164,
+    "e2-standard-8": 0.30188328,
+    "e2-standard-16": 0.60376656,
+    "e2-small": 0.018867705,
+    "e2-medium": 0.03773541
+   }
+  },
+  "us-west8": {
+   "disk_gb": 0.000136986,
+   "vm": {
+    "e2-standard-2": 0.06701142,
+    "e2-standard-4": 0.13402284,
+    "e2-standard-8": 0.26804568,
+    "e2-standard-16": 0.53609136,
+    "e2-small": 0.016752855,
+    "e2-medium": 0.03350571
+   }
+  }
+ },
+ "aws": {
+  "af-south-1": {
+   "disk_gb": 0.000143425,
+   "vm": {
+    "m7i.2xlarge": 0.5334,
+    "m7i.4xlarge": 1.0668,
+    "m7i.large": 0.13335,
+    "m7i.xlarge": 0.2667,
+    "t3.medium": 0.0542,
+    "t3.small": 0.0271
+   }
+  },
+  "ap-east-1": {
+   "disk_gb": 0.000144658,
+   "vm": {
+    "m7i.2xlarge": 0.5544,
+    "m7i.4xlarge": 1.1088,
+    "m7i.large": 0.1386,
+    "m7i.xlarge": 0.2772,
+    "t3.medium": 0.0584,
+    "t3.small": 0.0292
+   }
+  },
+  "ap-east-2": {
+   "disk_gb": 0.000118356,
+   "vm": {
+    "m7i.2xlarge": 0.46872,
+    "m7i.4xlarge": 0.93744,
+    "m7i.large": 0.11718,
+    "m7i.xlarge": 0.23436,
+    "t3.medium": 0.049,
+    "t3.small": 0.0245
+   }
+  },
+  "ap-northeast-1": {
+   "disk_gb": 0.000131507,
+   "vm": {
+    "m7i.2xlarge": 0.5208,
+    "m7i.4xlarge": 1.0416,
+    "m7i.large": 0.1302,
+    "m7i.xlarge": 0.2604,
+    "t3.medium": 0.0544,
+    "t3.small": 0.0272
+   }
+  },
+  "ap-northeast-2": {
+   "disk_gb": 0.000124932,
+   "vm": {
+    "m7i.2xlarge": 0.4956,
+    "m7i.4xlarge": 0.9912,
+    "m7i.large": 0.1239,
+    "m7i.xlarge": 0.2478,
+    "t3.medium": 0.052,
+    "t3.small": 0.026
+   }
+  },
+  "ap-northeast-3": {
+   "disk_gb": 0.000131507,
+   "vm": {
+    "m7i.2xlarge": 0.5208,
+    "m7i.4xlarge": 1.0416,
+    "m7i.large": 0.1302,
+    "m7i.xlarge": 0.2604,
+    "t3.medium": 0.0544,
+    "t3.small": 0.0272
+   }
+  },
+  "ap-south-1": {
+   "disk_gb": 0.000124932,
+   "vm": {
+    "m7i.2xlarge": 0.4242,
+    "m7i.4xlarge": 0.8484,
+    "m7i.large": 0.10605,
+    "m7i.xlarge": 0.2121,
+    "t3.medium": 0.0448,
+    "t3.small": 0.0224
+   }
+  },
+  "ap-south-2": {
+   "disk_gb": 0.000124932,
+   "vm": {
+    "m7i.2xlarge": 0.4242,
+    "m7i.4xlarge": 0.8484,
+    "m7i.large": 0.10605,
+    "m7i.xlarge": 0.2121,
+    "t3.medium": 0.0448,
+    "t3.small": 0.0224
+   }
+  },
+  "ap-southeast-1": {
+   "disk_gb": 0.000131507,
+   "vm": {
+    "m7i.2xlarge": 0.504,
+    "m7i.4xlarge": 1.008,
+    "m7i.large": 0.126,
+    "m7i.xlarge": 0.252,
+    "t3.medium": 0.0528,
+    "t3.small": 0.0264
+   }
+  },
+  "ap-southeast-2": {
+   "disk_gb": 0.000131507,
+   "vm": {
+    "m7i.2xlarge": 0.504,
+    "m7i.4xlarge": 1.008,
+    "m7i.large": 0.126,
+    "m7i.xlarge": 0.252,
+    "t3.medium": 0.0528,
+    "t3.small": 0.0264
+   }
+  },
+  "ap-southeast-3": {
+   "disk_gb": 0.000131507,
+   "vm": {
+    "m7i.2xlarge": 0.504,
+    "m7i.4xlarge": 1.008,
+    "m7i.large": 0.126,
+    "m7i.xlarge": 0.252,
+    "t3.medium": 0.0528,
+    "t3.small": 0.0264
+   }
+  },
+  "ap-southeast-4": {
+   "disk_gb": 0.000131507,
+   "vm": {
+    "m7i.2xlarge": 0.504,
+    "m7i.4xlarge": 1.008,
+    "m7i.large": 0.126,
+    "m7i.xlarge": 0.252,
+    "t3.medium": 0.0528,
+    "t3.small": 0.0264
+   }
+  },
+  "ap-southeast-5": {
+   "disk_gb": 0.000118356,
+   "vm": {
+    "m7i.2xlarge": 0.4284,
+    "m7i.4xlarge": 0.8568,
+    "m7i.large": 0.1071,
+    "m7i.xlarge": 0.2142,
+    "t3.medium": 0.0475,
+    "t3.small": 0.0238
+   }
+  },
+  "ap-southeast-6": {
+   "disk_gb": 0.000138082,
+   "vm": {
+    "m7i.2xlarge": 0.5292,
+    "m7i.4xlarge": 1.0584,
+    "m7i.large": 0.1323,
+    "m7i.xlarge": 0.2646,
+    "t3.medium": 0.0554,
+    "t3.small": 0.0277
+   }
+  },
+  "ap-southeast-7": {
+   "disk_gb": 0.000118356,
+   "vm": {
+    "m7i.2xlarge": 0.4284,
+    "m7i.4xlarge": 0.8568,
+    "m7i.large": 0.1071,
+    "m7i.xlarge": 0.2142,
+    "t3.medium": 0.0475,
+    "t3.small": 0.0238
+   }
+  },
+  "ca-central-1": {
+   "disk_gb": 0.000120548,
+   "vm": {
+    "m7i.2xlarge": 0.4494,
+    "m7i.4xlarge": 0.8988,
+    "m7i.large": 0.11235,
+    "m7i.xlarge": 0.2247,
+    "t3.medium": 0.0464,
+    "t3.small": 0.0232
+   }
+  },
+  "ca-west-1": {
+   "disk_gb": 0.000120548,
+   "vm": {
+    "t3.medium": 0.0464,
+    "t3.small": 0.0232
+   }
+  },
+  "eu-central-1": {
+   "disk_gb": 0.000130411,
+   "vm": {
+    "m7i.2xlarge": 0.483,
+    "m7i.4xlarge": 0.966,
+    "m7i.large": 0.12075,
+    "m7i.xlarge": 0.2415,
+    "t3.medium": 0.048,
+    "t3.small": 0.024
+   }
+  },
+  "eu-central-2": {
+   "disk_gb": 0.000156438,
+   "vm": {
+    "m7i.2xlarge": 0.53128,
+    "m7i.4xlarge": 1.06256,
+    "m7i.large": 0.13282,
+    "m7i.xlarge": 0.26564,
+    "t3.medium": 0.0528,
+    "t3.small": 0.0264
+   }
+  },
+  "eu-north-1": {
+   "disk_gb": 0.000114521,
+   "vm": {
+    "m7i.2xlarge": 0.4284,
+    "m7i.4xlarge": 0.8568,
+    "m7i.large": 0.1071,
+    "m7i.xlarge": 0.2142,
+    "t3.medium": 0.0432,
+    "t3.small": 0.0216
+   }
+  },
+  "eu-south-1": {
+   "disk_gb": 0.000126575,
+   "vm": {
+    "m7i.2xlarge": 0.4704,
+    "m7i.4xlarge": 0.9408,
+    "m7i.large": 0.1176,
+    "m7i.xlarge": 0.2352,
+    "t3.medium": 0.0479,
+    "t3.small": 0.024
+   }
+  },
+  "eu-south-2": {
+   "disk_gb": 0.000120548,
+   "vm": {
+    "m7i.2xlarge": 0.4494,
+    "m7i.4xlarge": 0.8988,
+    "m7i.large": 0.11235,
+    "m7i.xlarge": 0.2247,
+    "t3.medium": 0.0456,
+    "t3.small": 0.0228
+   }
+  },
+  "eu-west-1": {
+   "disk_gb": 0.000120548,
+   "vm": {
+    "m7i.2xlarge": 0.4494,
+    "m7i.4xlarge": 0.8988,
+    "m7i.large": 0.11235,
+    "m7i.xlarge": 0.2247,
+    "t3.medium": 0.0456,
+    "t3.small": 0.0228
+   }
+  },
+  "eu-west-2": {
+   "disk_gb": 0.000127123,
+   "vm": {
+    "m7i.2xlarge": 0.4662,
+    "m7i.4xlarge": 0.9324,
+    "m7i.large": 0.11655,
+    "m7i.xlarge": 0.2331,
+    "t3.medium": 0.0472,
+    "t3.small": 0.0236
+   }
+  },
+  "eu-west-3": {
+   "disk_gb": 0.000127123,
+   "vm": {
+    "m7i.2xlarge": 0.4704,
+    "m7i.4xlarge": 0.9408,
+    "m7i.large": 0.1176,
+    "m7i.xlarge": 0.2352,
+    "t3.medium": 0.0472,
+    "t3.small": 0.0236
+   }
+  },
+  "il-central-1": {
+   "disk_gb": 0.000144658,
+   "vm": {
+    "m7i.2xlarge": 0.47188,
+    "m7i.4xlarge": 0.94376,
+    "m7i.large": 0.11797,
+    "m7i.xlarge": 0.23594,
+    "t3.medium": 0.0479,
+    "t3.small": 0.024
+   }
+  },
+  "me-central-1": {
+   "disk_gb": 0.000132603,
+   "vm": {
+    "m7i.2xlarge": 0.49436,
+    "m7i.4xlarge": 0.98872,
+    "m7i.large": 0.12359,
+    "m7i.xlarge": 0.24718,
+    "t3.medium": 0.0502,
+    "t3.small": 0.0251
+   }
+  },
+  "me-south-1": {
+   "disk_gb": 0.000132603,
+   "vm": {
+    "t3.medium": 0.0502,
+    "t3.small": 0.0251
+   }
+  },
+  "mx-central-1": {
+   "disk_gb": 0.000115068,
+   "vm": {
+    "m7i.2xlarge": 0.42336,
+    "m7i.4xlarge": 0.84672,
+    "m7i.large": 0.10584,
+    "m7i.xlarge": 0.21168,
+    "t3.medium": 0.0437,
+    "t3.small": 0.0218
+   }
+  },
+  "sa-east-1": {
+   "disk_gb": 0.000208219,
+   "vm": {
+    "m7i.2xlarge": 0.6426,
+    "m7i.4xlarge": 1.2852,
+    "m7i.large": 0.16065,
+    "m7i.xlarge": 0.3213,
+    "t3.medium": 0.0672,
+    "t3.small": 0.0336
+   }
+  },
+  "us-east-1": {
+   "disk_gb": 0.000109589,
+   "vm": {
+    "m7i.2xlarge": 0.4032,
+    "m7i.4xlarge": 0.8064,
+    "m7i.large": 0.1008,
+    "m7i.xlarge": 0.2016,
+    "t3.medium": 0.0416,
+    "t3.small": 0.0208
+   }
+  },
+  "us-east-2": {
+   "disk_gb": 0.000109589,
+   "vm": {
+    "m7i.2xlarge": 0.4032,
+    "m7i.4xlarge": 0.8064,
+    "m7i.large": 0.1008,
+    "m7i.xlarge": 0.2016,
+    "t3.medium": 0.0416,
+    "t3.small": 0.0208
+   }
+  },
+  "us-west-1": {
+   "disk_gb": 0.000131507,
+   "vm": {
+    "m7i.2xlarge": 0.4704,
+    "m7i.4xlarge": 0.9408,
+    "m7i.large": 0.1176,
+    "m7i.xlarge": 0.2352,
+    "t3.medium": 0.0496,
+    "t3.small": 0.0248
+   }
+  },
+  "us-west-2": {
+   "disk_gb": 0.000109589,
+   "vm": {
+    "m7i.2xlarge": 0.4032,
+    "m7i.4xlarge": 0.8064,
+    "m7i.large": 0.1008,
+    "m7i.xlarge": 0.2016,
+    "t3.medium": 0.0416,
+    "t3.small": 0.0208
+   }
+  }
+ }
+}

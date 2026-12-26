@@ -4,8 +4,8 @@
 //!
 //! **Confused deputy.** Role ARNs, service accounts and trust policies are not secret, so anybody
 //! can name somebody else's in a grant. What a trust policy must therefore check is not only that
-//! the ellmender asks, but on whose behalf. That is the [`binding`]: it is derived from a secret
-//! that only the funder has and from the beneficiary, and the supervisor always computes it itself.
+//! the ellmender asks, but on whose behalf. That is the [`binding`]: the GitHub user who submitted the
+//! grant, as whom the supervisor saw them sign in. It never takes that from the grant.
 //! It is the token's audience, or the external ID of `AssumeRole`.
 
 use anyhow::{bail, Context, Result};
@@ -22,11 +22,17 @@ const GCP_STS: &str = "https://sts.googleapis.com/v1/token";
 const SESSION_SECS: i64 = 3600;
 const SESSION_NAME: &str = "ellmender";
 
-/// What a funder's trust policy requires: work for this beneficiary (the numeric GitHub id, which
-/// unlike a login never passes to somebody else), requested by whoever knows `funder_secret`.
+/// What a funder's trust policy requires: a grant that this GitHub user submitted (the numeric id,
+/// which unlike a login never passes to somebody else).
 ///
 /// Must match `binding` in `site/federation.js`.
-pub fn binding(beneficiary_id: u64, funder_secret: &str) -> String {
+pub fn binding(funder_id: u64) -> String {
+    format!("ellmender:v2:funder:{funder_id}")
+}
+
+/// What it required before funders signed in: work for this beneficiary, requested by whoever
+/// knows `funder_secret`.
+pub fn binding_v1(beneficiary_id: u64, funder_secret: &str) -> String {
     format!("ellmender:v1:{beneficiary_id}:{}", sha256_hex(funder_secret.as_bytes()))
 }
 
@@ -189,15 +195,8 @@ mod tests {
     /// The same vector is in tests/js/federation.test.mjs: the page tells funders what to trust.
     #[test]
     fn binding_vector() {
-        assert_eq!(
-            binding(583231, &"ab".repeat(32)),
-            format!("ellmender:v1:583231:{}", sha256_hex("ab".repeat(32).as_bytes()))
-        );
-        // Neither another funder nor another beneficiary gets the same one.
-        assert_ne!(binding(1, "a"), binding(1, "b"));
-        assert_ne!(binding(1, "a"), binding(2, "a"));
-        // Google allows 256 characters for an audience.
-        assert!(binding(u64::MAX, "a").len() <= 256);
+        assert_eq!(binding(583231), "ellmender:v2:funder:583231");
+        assert_eq!(binding_v1(1, "a"), format!("ellmender:v1:1:{}", sha256_hex(b"a")));
     }
 
     #[test]

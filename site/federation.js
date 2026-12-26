@@ -1,18 +1,9 @@
 // What a funder sets up in their own cloud account, so that the ellmender gets access without a key.
 // No DOM here: tests/js/federation.test.mjs runs it in Node.
 
-const hex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
-
-export function newFunderSecret() {
-  return hex(crypto.getRandomValues(new Uint8Array(32)));
-}
-
-// What the trust policy requires. It shows that the ellmender works for this beneficiary, on the
-// request of whoever has the secret. Must match `binding` in crates/core/src/federation.rs.
-export async function binding(beneficiaryId, funderSecret) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(funderSecret));
-  return `ellmender:v1:${beneficiaryId}:${hex(digest)}`;
-}
+// What the trust policy requires: a grant submitted by this GitHub user, as whom the supervisor saw
+// them sign in. Must match `binding` in crates/core/src/federation.rs.
+export const binding = (funderId) => `ellmender:v2:funder:${funderId}`;
 
 // `trust` is the `federation.aws` of /v1/policy.
 export function awsTrustPolicy(trust, bound) {
@@ -52,20 +43,108 @@ aws iam put-role-policy --role-name ellmender-worker --policy-name ellmender \\
 `;
 }
 
-// `trust` is the `federation.gcp` of /v1/policy.
-export function gcpSetup(trust, bound, { compute, vertex }) {
+// The same as Terraform. JSON is valid HCL as long as no string contains a template ("${").
+export function awsTerraform(trust, bound, needs) {
+  return `resource "aws_iam_role" "ellmender" {
+  name               = "ellmender-worker"
+  assume_role_policy = jsonencode(${JSON.stringify(awsTrustPolicy(trust, bound), null, 2)})
+}
+
+resource "aws_iam_role_policy" "ellmender" {
+  name   = "ellmender"
+  role   = aws_iam_role.ellmender.id
+  policy = jsonencode(${JSON.stringify(awsPermissions(needs), null, 2)})
+}
+
+# Enter this in the form.
+output "role_arn" {
+  value = aws_iam_role.ellmender.arn
+}
+`;
+}
+
+function gcpNeeds({ compute, vertex }) {
   const roles = [];
   if (compute) roles.push("roles/compute.instanceAdmin.v1", "roles/storage.admin");
   if (vertex) roles.push("roles/aiplatform.user");
   const apis = ["iam", "sts", "iamcredentials", "cloudresourcemanager"];
   if (compute) apis.push("compute");
   if (vertex) apis.push("aiplatform");
+  return { roles, apis: apis.map((a) => `${a}.googleapis.com`) };
+}
+
+export function gcpTerraform(trust, bound, needs) {
+  const { roles, apis } = gcpNeeds(needs);
+  const s = JSON.stringify;
+  return `variable "project" {
+  description = "Id of a dedicated project with billing enabled"
+  type        = string
+}
+
+resource "google_project_service" "ellmender" {
+  for_each           = toset(${s(apis)})
+  project            = var.project
+  service            = each.value
+  disable_on_destroy = false
+}
+
+resource "google_iam_workload_identity_pool" "ellmender" {
+  project                   = var.project
+  workload_identity_pool_id = "ellmender"
+  depends_on                = [google_project_service.ellmender]
+}
+
+resource "google_iam_workload_identity_pool_provider" "ellmender" {
+  project                            = var.project
+  workload_identity_pool_id          = google_iam_workload_identity_pool.ellmender.workload_identity_pool_id
+  workload_identity_pool_provider_id = "supervisor"
+  attribute_mapping                  = { "google.subject" = "assertion.sub" }
+  attribute_condition                = ${s(`assertion.sub == "${trust.subject}"`)}
+  oidc {
+    issuer_uri        = ${s(trust.issuer)}
+    allowed_audiences = [${s(bound)}]
+  }
+}
+
+resource "google_service_account" "ellmender" {
+  project    = var.project
+  account_id = "ellmender-worker"
+  depends_on = [google_project_service.ellmender]
+}
+
+resource "google_service_account_iam_member" "ellmender" {
+  service_account_id = google_service_account.ellmender.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/\${google_iam_workload_identity_pool.ellmender.name}/subject/${trust.subject}"
+}
+
+resource "google_project_iam_member" "ellmender" {
+  for_each = toset(${s(roles)})
+  project  = var.project
+  role     = each.value
+  member   = "serviceAccount:\${google_service_account.ellmender.email}"
+}
+
+# Enter these in the form. Allow about two minutes for new permissions to apply.
+output "provider" {
+  value = google_iam_workload_identity_pool_provider.ellmender.name
+}
+
+output "service_account" {
+  value = google_service_account.ellmender.email
+}
+`;
+}
+
+// `trust` is the `federation.gcp` of /v1/policy.
+export function gcpSetup(trust, bound, needs) {
+  const { roles, apis } = gcpNeeds(needs);
   return `# In a dedicated project with billing enabled. Then enter the two printed names in the form.
 PROJECT=your-project-id
 NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
 POOL="projects/$NUMBER/locations/global/workloadIdentityPools/ellmender"
 SA="ellmender-worker@$PROJECT.iam.gserviceaccount.com"
-gcloud services enable --project "$PROJECT" ${apis.map((a) => `${a}.googleapis.com`).join(" ")}
+gcloud services enable --project "$PROJECT" ${apis.join(" ")}
 gcloud iam workload-identity-pools create ellmender --project "$PROJECT" --location global
 gcloud iam workload-identity-pools providers create-oidc supervisor --project "$PROJECT" --location global \\
   --workload-identity-pool ellmender --issuer-uri ${quote(trust.issuer)} \\

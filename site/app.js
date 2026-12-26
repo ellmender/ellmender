@@ -1,5 +1,6 @@
 import { sealEnvelope } from "./envelope.js";
-import { awsSetup, binding, gcpSetup, newFunderSecret } from "./federation.js";
+import { parseBeneficiaries } from "./beneficiaries.js";
+import { awsSetup, awsTerraform, binding, gcpSetup, gcpTerraform } from "./federation.js";
 import { authorizeUrl, currentSession, endSession, saveSession, signInReturn } from "./signin.js";
 
 // Must match AWS_STANDARD_REGIONS in crates/core/src/policy.rs.
@@ -24,9 +25,8 @@ if (returned) history.replaceState(null, "", location.pathname + returned.search
 
 // Prefill from the link the ellmender posts: ?beneficiary=…&starting_point=…
 const params = new URLSearchParams(location.search);
-for (const k of ["beneficiary", "starting_point"]) {
-  if (params.get(k)) form.elements[k].value = params.get(k);
-}
+form.elements.beneficiaries.value = params.get("beneficiary") ?? "";
+form.elements.starting_point.value = params.get("starting_point") ?? "";
 
 const needsAws = () => form.elements.compute.value === "aws" || form.elements.llm.value === "bedrock";
 const needsGcp = () => form.elements.compute.value === "gcp" || form.elements.llm.value === "vertex";
@@ -34,24 +34,79 @@ const needsGcp = () => form.elements.compute.value === "gcp" || form.elements.ll
 const usesAwsRole = () => needsAws() && form.elements.aws_access.value === "role";
 const usesGcpFederation = () => needsGcp() && form.elements.gcp_access.value === "federation";
 
-const FUNDER_SECRET = "ellmender-funder-secret";
-form.elements.funder_secret.value = localStorage.getItem(FUNDER_SECRET) ?? newFunderSecret();
+let policy = null;
 
 function refresh() {
   const llm = form.elements.llm.value;
+  const compute = form.elements.compute.value;
   for (const el of document.querySelectorAll("[data-llm]")) el.hidden = el.dataset.llm !== llm;
-  document.querySelector('[data-cloud="aws"]').hidden = !needsAws();
-  document.querySelector('[data-cloud="gcp"]').hidden = !needsGcp();
+  for (const [cloud, needed, model] of [["aws", needsAws(), llm === "bedrock"], ["gcp", needsGcp(), llm === "vertex"]]) {
+    const block = document.querySelector(`[data-cloud="${cloud}"]`);
+    block.hidden = !needed;
+    block.querySelector(".used-for").textContent = [model && "the model", compute === cloud && "the worker VMs"].filter(Boolean).join(" and ");
+  }
   $("aws-role").hidden = !usesAwsRole();
   $("aws-key").hidden = usesAwsRole();
   $("gcp-federation").hidden = !usesGcpFederation();
   $("gcp-key").hidden = usesGcpFederation();
-  $("trust").hidden = !usesAwsRole() && !usesGcpFederation();
-  form.elements.funder_secret.disabled = $("trust").hidden;
-  $("setup-box").hidden = true; // shown for the choices made before
+  showPrice();
+  showSetup("aws");
+  showSetup("gcp");
+}
+
+// How long the compute budget lasts, by what the supervisor counts for the VMs of one job.
+function showPrice() {
+  if (!policy) return;
+  const cloud = form.elements.compute.value;
+  const place = cloud === "aws" ? form.elements.aws_region.value : form.elements.gcp_zone.value.trim().replace(/-[a-z]$/, "");
+  const price = policy.compute_usd_per_hour[cloud][place];
+  const hours = Number(form.elements.max_compute_usd.value) / price;
+  $("compute-price").textContent = price
+    ? `The VMs of one job cost $${price.toFixed(2)} per hour in ${place}, so this lasts for about ${hours < 10 ? hours.toFixed(1) : Math.round(hours)} hours.`
+    : `The VMs are not available in ${place || "this region"}.`;
+}
+
+// The commands for the choices made, for the signed-in funder.
+function showSetup(cloud) {
+  const session = currentSession(sessionStorage);
+  const trust = policy?.federation?.[cloud];
+  if (!session || !trust) return;
+  const llm = form.elements.llm.value;
+  const box = document.querySelector(`[data-setup="${cloud}"]`);
+  const terraform = box.querySelector('[aria-selected="true"]').dataset.tab === "terraform";
+  const needs = { compute: form.elements.compute.value === cloud, bedrock: llm === "bedrock", vertex: llm === "vertex" };
+  const write = { aws: terraform ? awsTerraform : awsSetup, gcp: terraform ? gcpTerraform : gcpSetup }[cloud];
+  box.querySelector("code").textContent = write(trust, binding(session.id), needs);
+  box.querySelector(".funder").textContent = "@" + session.login;
+}
+for (const box of document.querySelectorAll("[data-setup]")) {
+  const tabs = [...box.querySelectorAll('[role="tab"]')];
+  const select = (tab) => {
+    for (const t of tabs) {
+      t.setAttribute("aria-selected", String(t === tab));
+      t.tabIndex = t === tab ? 0 : -1;
+    }
+    box.querySelector("pre").setAttribute("aria-labelledby", tab.id);
+    showSetup(box.dataset.setup);
+  };
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => select(tab));
+    tab.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      const other = tabs[(tabs.indexOf(tab) + 1) % tabs.length]; // there are two
+      select(other);
+      other.focus();
+    });
+  }
+  const copy = box.querySelector(".copy");
+  copy.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(box.querySelector("code").textContent);
+    copy.textContent = "Copied";
+    setTimeout(() => (copy.textContent = "Copy"), 2000);
+  });
 }
 form.addEventListener("change", (ev) => (ev.target.name === "model" ? offerProviders() : refresh()));
-let policy = null;
+for (const name of ["max_compute_usd", "gcp_zone"]) form.elements[name].addEventListener("input", showPrice);
 refresh();
 
 const pubDoc = fetch("supervisor-key.json").then((r) => {
@@ -93,7 +148,7 @@ pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
   p.models.forEach((m, i) => {
     const label = document.createElement("label");
     const input = Object.assign(document.createElement("input"), { type: "radio", name: "model", value: m.id, checked: i === 0 });
-    label.append(input, " " + m.id);
+    label.append(input, ` ${m.id.startsWith("claude") ? "Claude" : "OpenAI"} (${m.id})`);
     box.append(label);
   });
   // Offer (and prefer) access without keys where the supervisor has an identity for it.
@@ -124,6 +179,8 @@ async function startSession() {
   $("signed-in").hidden = form.hidden = !session;
   if (!session) return;
   $("who").textContent = "@" + session.login;
+  form.elements.beneficiaries.value ||= session.login;
+  refresh();
   await showGrants();
 }
 
@@ -146,16 +203,18 @@ async function callSignedIn(method, path, options) {
   return call(method, path, { ...options, token: session.token });
 }
 
+const people = (logins) => logins.map((l) => "@" + l).join(", ");
+
 async function showGrants() {
   const grants = await callSignedIn("GET", "/v1/grants");
   $("no-grants").hidden = grants.length > 0;
   $("grants").replaceChildren(...grants.map((g) => {
     const about = document.createElement("span");
     const record = Object.assign(document.createElement("a"), { href: g.audit_url, target: "_blank", rel: "noopener", textContent: g.grant_id.slice(0, 12) });
-    about.append(`For @${g.beneficiary}, up to $${g.budget.max_llm_usd} and ${g.budget.max_compute_hours} compute hours, until ${new Date(g.expires_at * 1000).toUTCString()} (`, record, ")");
+    about.append(`For ${people(g.beneficiaries)}, up to $${g.budget.max_llm_usd} for the model and ${g.budget.max_compute_usd ? `$${g.budget.max_compute_usd} for compute` : `${g.budget.max_compute_hours} compute hours`}, until ${new Date(g.expires_at * 1000).toUTCString()} (`, record, ")");
     const revoke = Object.assign(document.createElement("button"), { type: "button", className: "secondary", textContent: "Revoke" });
     revoke.addEventListener("click", async () => {
-      if (!confirm(`Revoke the grant for @${g.beneficiary}? Running jobs it pays for are stopped.`)) return;
+      if (!confirm(`Revoke the grant for ${people(g.beneficiaries)}? Running jobs it pays for are stopped.`)) return;
       revoke.disabled = true;
       try {
         await callSignedIn("DELETE", `/v1/grants/${encodeURIComponent(g.grant_id)}`);
@@ -171,30 +230,6 @@ async function showGrants() {
     return item;
   }));
 }
-
-const beneficiary = () => form.elements.beneficiary.value.trim().replace(/^@/, "");
-form.elements.beneficiary.addEventListener("input", () => ($("setup-box").hidden = true));
-form.elements.funder_secret.addEventListener("input", () => ($("setup-box").hidden = true));
-$("show-setup").addEventListener("click", async () => {
-  $("setup-error").textContent = "";
-  $("setup-box").hidden = true;
-  try {
-    if (!beneficiary()) throw new Error("enter the beneficiary first: the setup is for work on their behalf");
-    const secret = form.elements.funder_secret.value.trim();
-    if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("the funder secret must be 64 lower-case hex characters");
-    const { id } = await call("GET", `/v1/users/${encodeURIComponent(beneficiary())}`);
-    const bound = await binding(id, secret);
-    localStorage.setItem(FUNDER_SECRET, secret);
-    const [llm, compute] = [form.elements.llm.value, form.elements.compute.value];
-    const parts = [];
-    if (usesAwsRole()) parts.push(awsSetup(policy.federation.aws, bound, { compute: compute === "aws", bedrock: llm === "bedrock" }));
-    if (usesGcpFederation()) parts.push(gcpSetup(policy.federation.gcp, bound, { compute: compute === "gcp", vertex: llm === "vertex" }));
-    $("setup").value = parts.join("\n");
-    $("setup-box").hidden = false;
-  } catch (e) {
-    $("setup-error").textContent = e.message || String(e);
-  }
-});
 
 // The viewer is on another origin, so that the transcripts it shows are not on the origin where
 // credentials are entered. When it asks for the token of a grant (?watch=…&job=…), hand it over in the
@@ -273,7 +308,6 @@ function buildSecret(f, codexAuth) {
     if (sa.token_uri && sa.token_uri !== "https://oauth2.googleapis.com/token") throw new Error("unexpected token_uri in the key file");
     secret.gcp = { service_account: sa, zone: v("gcp_zone") };
   }
-  if (secret.aws_role || secret.gcp?.federation) secret.funder_secret = v("funder_secret");
   if (llm === "anthropic") {
     if (!v("anthropic_api_key")) throw new Error("an Anthropic API key is required");
     secret.anthropic_api_key = v("anthropic_api_key");
@@ -302,21 +336,19 @@ form.addEventListener("submit", async (ev) => {
       expiresAt = Math.min(expiresAt, usableUntil);
     }
     const grant = {
-      beneficiary: beneficiary(),
+      beneficiaries: parseBeneficiaries(f.elements.beneficiaries.value),
       starting_point: f.elements.starting_point.value.trim() || undefined,
       expires_at: expiresAt,
-      budget: { max_llm_usd: Number(f.elements.max_llm_usd.value), max_compute_hours: Number(f.elements.max_compute_hours.value) },
+      budget: { max_llm_usd: Number(f.elements.max_llm_usd.value), max_compute_usd: Number(f.elements.max_compute_usd.value) },
       spot: f.elements.spot.checked,
     };
     const secret = buildSecret(f, codexAuth);
     const { envelope } = await sealEnvelope(await pubDoc, grant, secret);
     const res = await callSignedIn("POST", "/v1/grants", { body: { envelope } });
-    if (secret.funder_secret) localStorage.setItem(FUNDER_SECRET, secret.funder_secret);
     // Forget the plaintext credentials as far as a page can.
     for (const el of f.querySelectorAll('input[type="password"], input[type="file"], textarea')) el.value = "";
     $("r-grant").textContent = res.grant_id;
-    $("r-beneficiary").textContent = "@" + res.beneficiary;
-    $("r-who").textContent = res.beneficiary;
+    $("r-beneficiaries").textContent = $("r-who").textContent = people(res.beneficiaries);
     $("r-expiry").textContent = new Date(res.expires_at * 1000).toUTCString();
     const id = res.funding_identity;
     $("r-identity").textContent = `${id.compute.provider} ${id.compute.account_id}; model via ${id.llm.provider} ${id.llm.account_id}`;

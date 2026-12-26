@@ -23,6 +23,16 @@ pre { overflow-x: auto; font-size: .85rem; }
 a { color: var(--accent); }
 footer { margin-top: 3rem; color: var(--muted); font-size: .85rem; }
 [hidden] { display: none !important; }
+/* Numbered by what is shown: some blocks appear only for some choices. */
+#form { counter-reset: step; }
+#form legend::before { counter-increment: step; content: counter(step) ". "; }
+details.setup { margin: .75rem 0; }
+summary { cursor: pointer; font-weight: 600; }
+.tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); }
+.tabs button { background: transparent; color: var(--muted); border-radius: 0; padding: .4rem .8rem; font-size: .9rem; }
+.tabs [role="tab"][aria-selected="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.tabs .copy { margin-left: auto; color: var(--accent); }
+.setup pre { margin: 0; max-height: 24rem; overflow: auto; padding: .75rem; background: var(--bg); border: 1px solid var(--line); border-top: 0; }
 #grants { list-style: none; padding: 0; }
 #grants li { display: flex; gap: 1rem; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: .6rem 0; }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }

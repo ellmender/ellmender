@@ -15,10 +15,9 @@
   <header>
     <h1>ellmender</h1>
     <p class="lede">An autonomous AI maintainer of free software, funded by the people who need the work done.
-      Here you give a GitHub user a <strong>funding grant</strong>. Until the grant expires or its budget is used
-      up, every time that user mentions the ellmender in a public issue or discussion of its organization, it
-      works on the request at your expense. Your credentials are encrypted <strong>in this browser</strong>
-      to the supervisor's key and sent only to the supervisor.</p>
+      Here you give yourself or other GitHub users a <strong>funding grant</strong>. Until the grant expires or its
+      budget is used up, every time one of them mentions the ellmender in a public issue or discussion of its
+      organization, it works on the request at your expense.</p>
   </header>
 
   <p id="page-error" class="error" role="alert"></p>
@@ -27,8 +26,6 @@
     <p>Sign in to submit a grant, and to see or revoke the ones you submitted. The ellmender learns who you are on GitHub and
       gets no access to your account.</p>
     <button type="button" id="sign-in">Sign in with GitHub</button>
-    <p class="hint">There is no account here. With each grant, the supervisor stores your numeric GitHub user id, not
-      your name, and deletes it with the grant. It is not published.</p>
   </section>
 
   <section id="signed-in" hidden>
@@ -41,34 +38,41 @@
 
   <form id="form" autocomplete="off" hidden>
     <fieldset>
-      <legend>1. Who you fund</legend>
-      <label>GitHub login of the beneficiary (may be you) <input name="beneficiary" required pattern="[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}" placeholder="octocat"></label>
+      <legend>Who you fund</legend>
+      <label>GitHub logins of the beneficiaries (up to 5, separated by commas or spaces)
+        <input name="beneficiaries" required spellcheck="false" autocapitalize="off" placeholder="octocat, hubot"></label>
+      <p class="hint">They share the budget. Only their mentions of the ellmender start work.</p>
       <label>Starting point (optional): an issue, pull request, discussion or comment URL to start working on right away
         <input name="starting_point" type="url" placeholder="https://github.com/ellmender/proposals/issues/7"></label>
-      <p class="hint">Without a starting point, nothing happens until the beneficiary mentions the ellmender.</p>
+      <p class="hint">Without a starting point, nothing happens until a beneficiary mentions the ellmender.</p>
     </fieldset>
 
     <fieldset>
-      <legend>2. Budget</legend>
+      <legend>Budget</legend>
       <p class="hint">Pays for the requests and for keeping the project maintainable: if a request adds complexity, the
         ellmender may clean something up first.</p>
       <div class="row">
         <label>Max LLM spend (USD) <input name="max_llm_usd" type="number" min="1" step="0.5" value="20" required></label>
-        <label>Max compute hours <input name="max_compute_hours" type="number" min="0.5" step="0.5" value="4" required></label>
+        <label>Max compute spend (USD) <input name="max_compute_usd" type="number" min="0.5" step="0.5" value="2" required></label>
         <label>Valid for (days) <input name="days" type="number" min="1" max="90" value="14" required></label>
       </div>
+      <p class="hint">Compute is counted at on-demand list prices. <span id="compute-price"></span></p>
       <label class="check"><input type="checkbox" name="spot" checked> Use spot / preemptible VMs (60–90% cheaper; if one is
         reclaimed, the job continues with a new one, switching to regular VMs after two losses)</label>
     </fieldset>
 
     <fieldset>
-      <legend>3. Which model, and who runs it?</legend>
+      <legend>Which model?</legend>
       <div class="choices" id="models"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Who provides the model?</legend>
       <div class="choices">
-        <label data-provider="bedrock"><input type="radio" name="llm" value="bedrock"> Amazon Bedrock (uses the AWS credentials below)</label>
-        <label data-provider="vertex"><input type="radio" name="llm" value="vertex"> Google Vertex AI (uses the GCP credentials below)</label>
-        <label data-provider="anthropic"><input type="radio" name="llm" value="anthropic"> Anthropic API key</label>
-        <label data-provider="openai"><input type="radio" name="llm" value="openai"> OpenAI API key</label>
+        <label data-provider="bedrock"><input type="radio" name="llm" value="bedrock"> Amazon Bedrock</label>
+        <label data-provider="vertex"><input type="radio" name="llm" value="vertex"> Google Vertex AI</label>
+        <label data-provider="anthropic"><input type="radio" name="llm" value="anthropic"> Anthropic API</label>
+        <label data-provider="openai"><input type="radio" name="llm" value="openai"> OpenAI API</label>
         <label data-provider="chatgpt"><input type="radio" name="llm" value="chatgpt"> ChatGPT plan (Codex CLI login)</label>
       </div>
       <label data-llm="anthropic">Anthropic API key <input name="anthropic_api_key" type="password"></label>
@@ -83,64 +87,79 @@
     </fieldset>
 
     <fieldset>
-      <legend>4. Where do the attested worker VMs run?</legend>
+      <legend>Where do the worker VMs run?</legend>
       <div class="choices">
         <label><input type="radio" name="compute" value="aws" checked> AWS (NitroTPM-attested VM)</label>
         <label><input type="radio" name="compute" value="gcp"> Google Cloud (vTPM-attested Shielded VM)</label>
       </div>
-      <div data-cloud="aws">
-        <h3>AWS access (standard partition only)</h3>
-        <div class="choices" data-trust="aws" hidden>
-          <label><input type="radio" name="aws_access" value="role"> IAM role that trusts the ellmender (no key to hand over)</label>
-          <label><input type="radio" name="aws_access" value="key" checked> Access key</label>
-        </div>
-        <div id="aws-role" hidden>
-          <label>Role ARN <input name="aws_role_arn" placeholder="arn:aws:iam::123456789012:role/ellmender-worker"></label>
-        </div>
-        <div id="aws-key">
+    </fieldset>
+
+    <fieldset data-cloud="aws">
+      <legend>AWS account</legend>
+      <p class="hint">Used for <span class="used-for"></span>. Use a dedicated account with a spending limit (standard partition only) and
+        only the permissions listed in the <a href="https://github.com/ellmender/ellmender/blob/master/docs/FUNDER_GUIDE.md">funder guide</a>.</p>
+      <label>Region <select name="aws_region" id="aws_region"></select></label>
+      <div class="choices" data-trust="aws" hidden>
+        <label><input type="radio" name="aws_access" value="role"> IAM role that trusts the ellmender (recommended: no key to hand over)</label>
+        <label><input type="radio" name="aws_access" value="key" checked> Access key</label>
+      </div>
+      <div id="aws-role" hidden>
+        <label>Role ARN <input name="aws_role_arn" placeholder="arn:aws:iam::123456789012:role/ellmender-worker"></label>
+        <details class="setup" data-setup="aws">
+          <summary>Setup commands</summary>
+          <p class="hint">Run these once, then fill in the fields above. They give access only for grants that
+            <strong class="funder"></strong> submits on this page, whoever the beneficiaries are.</p>
+          <div class="tabs" role="tablist" aria-label="Kind of setup">
+            <button type="button" role="tab" id="aws-tab-shell" aria-controls="aws-code" aria-selected="true" data-tab="shell">Shell</button>
+            <button type="button" role="tab" id="aws-tab-terraform" aria-controls="aws-code" aria-selected="false" tabindex="-1" data-tab="terraform">Terraform</button>
+            <button type="button" class="copy">Copy</button>
+          </div>
+          <pre id="aws-code" role="tabpanel" aria-labelledby="aws-tab-shell" tabindex="0"><code></code></pre>
+        </details>
+      </div>
+      <div id="aws-key">
         <label>Access key id <input name="aws_access_key_id" placeholder="AKIA… / ASIA…"></label>
         <label>Secret access key <input name="aws_secret_access_key" type="password"></label>
         <label>Session token (temporary credentials only) <input name="aws_session_token" type="password"></label>
-        </div>
-        <label>Region <select name="aws_region" id="aws_region"></select></label>
       </div>
-      <div data-cloud="gcp">
-        <h3>Google Cloud access</h3>
-        <div class="choices" data-trust="gcp" hidden>
-          <label><input type="radio" name="gcp_access" value="federation"> Workload identity federation (no key to hand over)</label>
-          <label><input type="radio" name="gcp_access" value="key" checked> Service account key</label>
-        </div>
-        <div id="gcp-federation" hidden>
-          <label>Workload identity pool provider <input name="gcp_provider" placeholder="projects/123456789012/locations/global/workloadIdentityPools/ellmender/providers/supervisor"></label>
-          <label>Service account <input name="gcp_service_account" placeholder="ellmender-worker@your-project-id.iam.gserviceaccount.com"></label>
-        </div>
-        <label id="gcp-key">Service account key (JSON) <textarea name="gcp_sa" rows="5" placeholder='{"type": "service_account", …}'></textarea></label>
-        <label>Zone for the worker VM <input name="gcp_zone" value="europe-west4-a"></label>
+    </fieldset>
+
+    <fieldset data-cloud="gcp">
+      <legend>Google Cloud project</legend>
+      <p class="hint">Used for <span class="used-for"></span>. Use a dedicated project with a budget and only the permissions listed in the
+        <a href="https://github.com/ellmender/ellmender/blob/master/docs/FUNDER_GUIDE.md">funder guide</a>.</p>
+      <label>Zone for the worker VMs <input name="gcp_zone" value="europe-west4-a"></label>
+      <div class="choices" data-trust="gcp" hidden>
+        <label><input type="radio" name="gcp_access" value="federation"> Workload identity federation (recommended: no key to hand over)</label>
+        <label><input type="radio" name="gcp_access" value="key" checked> Service account key</label>
       </div>
-      <div id="trust" hidden>
-        <h3>Set up the trust</h3>
-        <label>Funder secret <input name="funder_secret" spellcheck="false" pattern="[0-9a-f]{64}"></label>
-        <p class="hint">Your cloud account will do work only for the beneficiary above, and only for grants submitted with this
-          secret, so nobody else can spend your money by naming your account. This browser remembers the secret; keep a copy
-          to submit grants from another one without changing the setup.</p>
-        <button type="button" id="show-setup">Show the setup commands</button>
-        <p id="setup-error" class="error" role="alert"></p>
-        <label id="setup-box" hidden>Run these once, then fill in the fields above <textarea id="setup" rows="18" readonly spellcheck="false"></textarea></label>
+      <div id="gcp-federation" hidden>
+        <label>Workload identity pool provider <input name="gcp_provider" placeholder="projects/123456789012/locations/global/workloadIdentityPools/ellmender/providers/supervisor"></label>
+        <label>Service account <input name="gcp_service_account" placeholder="ellmender-worker@your-project-id.iam.gserviceaccount.com"></label>
+        <details class="setup" data-setup="gcp">
+          <summary>Setup commands</summary>
+          <p class="hint">Run these once, then fill in the fields above. They give access only for grants that
+            <strong class="funder"></strong> submits on this page, whoever the beneficiaries are.</p>
+          <div class="tabs" role="tablist" aria-label="Kind of setup">
+            <button type="button" role="tab" id="gcp-tab-shell" aria-controls="gcp-code" aria-selected="true" data-tab="shell">Shell</button>
+            <button type="button" role="tab" id="gcp-tab-terraform" aria-controls="gcp-code" aria-selected="false" tabindex="-1" data-tab="terraform">Terraform</button>
+            <button type="button" class="copy">Copy</button>
+          </div>
+          <pre id="gcp-code" role="tabpanel" aria-labelledby="gcp-tab-shell" tabindex="0"><code></code></pre>
+        </details>
       </div>
-      <p class="hint">Use a dedicated account or project with a spending limit and only the permissions listed in the
-        <a href="https://github.com/ellmender/ellmender/blob/master/docs/FUNDER_GUIDE.md">funder guide</a>.
-        Prefer a trust relationship to a key. Remove either when the work is done.</p>
+      <label id="gcp-key">Service account key (JSON) <textarea name="gcp_sa" rows="5" placeholder='{"type": "service_account", …}'></textarea></label>
     </fieldset>
 
     <fieldset>
-      <legend>5. Consent</legend>
+      <legend>Consent</legend>
       <label class="check"><input type="checkbox" name="consent" required> I understand that every prompt the ellmender receives,
-        the beneficiary, the budget, and the account / organization ids behind these credentials (AWS account and organization,
+        the beneficiaries, the budget, and the account / organization ids behind these credentials (AWS account and organization,
         GCP project and organization, OpenAI / Anthropic organization) are published in the public audit log. This makes
-        misuse traceable. My GitHub user id is stored with the grant until it ends and is not published.</label>
+        misuse traceable.</label>
     </fieldset>
 
-    <button type="submit" id="submit">Encrypt and submit grant</button>
+    <button type="submit" id="submit">Submit grant</button>
     <p id="error" class="error" role="alert"></p>
   </form>
 
@@ -148,7 +167,7 @@
     <h2>Grant accepted</h2>
     <dl class="facts">
       <dt>Grant</dt><dd><code id="r-grant"></code></dd>
-      <dt>Beneficiary</dt><dd id="r-beneficiary"></dd>
+      <dt>Beneficiaries</dt><dd id="r-beneficiaries"></dd>
       <dt>Expires</dt><dd id="r-expiry"></dd>
       <dt>Paid from</dt><dd id="r-identity"></dd>
       <dt>Public record</dt><dd><a id="r-audit" target="_blank" rel="noopener"></a></dd>
@@ -156,7 +175,7 @@
       <dt>Watch jobs live</dt><dd id="r-live"></dd>
     </dl>
     <p>To end the grant early, come back to this page, sign in and revoke it under “Your grants”.</p>
-    <p>From now on, @<span id="r-who"></span> can mention the ellmender in any public issue or discussion of its
+    <p>From now on, <span id="r-who"></span> can mention the ellmender in any public issue or discussion of its
       organization to request work.</p>
   </section>
 

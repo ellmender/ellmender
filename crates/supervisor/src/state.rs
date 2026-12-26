@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 
 use crate::aws::Aws;
 use crate::config::Config;
-use crate::federation::Federation;
+use crate::federation::{Federation, OnBehalf};
 use crate::grants::Grants;
 use crate::signin::SignIn;
 use crate::store::{StateCipher, Store};
@@ -137,12 +137,28 @@ pub struct Job {
     pub interruptions: u32,
     pub org_actions_done: usize,
     pub finishing: Option<Finishing>,
+    /// Whose request this is, of the grant's beneficiaries. Empty in older records.
+    #[serde(default)]
+    pub requester: String,
+    #[serde(default)]
+    pub funder_id: Option<u64>,
+    /// At on-demand list prices.
+    #[serde(default)]
+    pub compute_usd_per_hour: f64,
     /// The bucket for the live transcript (`grants::LiveView`).
     #[serde(default)]
     pub live_bucket: Option<String>,
 }
 
 impl Job {
+    pub fn requester(&self) -> &str {
+        if self.requester.is_empty() { &self.header.beneficiaries[0] } else { &self.requester }
+    }
+
+    pub fn on_behalf(&self) -> OnBehalf<'_> {
+        OnBehalf { funder_id: self.funder_id, beneficiary: &self.header.beneficiaries[0] }
+    }
+
     /// The job's model (resolved and stored in the secret when the job started).
     pub fn model(&self) -> &'static ellmender_core::policy::Model {
         let id = self.secret.model.as_deref().unwrap_or(ellmender_core::policy::MODELS[0].id);

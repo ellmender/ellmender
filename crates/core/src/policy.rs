@@ -181,8 +181,8 @@ pub struct SecretPayload {
     pub aws_role: Option<AwsRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gcp: Option<GcpCredentials>,
-    /// For `aws_role` and `gcp.federation`: proves that whoever submits the grant set up the trust
-    /// (`federation::binding`). 32 random bytes in hex.
+    /// Only in grants from before 2026-12-27 with `aws_role` or `gcp.federation`
+    /// (`federation::binding_v1`). The last of them expire by the end of March 2027.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub funder_secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,11 +281,8 @@ impl SecretPayload {
             }
             validate_aws_role(role)?;
         }
-        if self.is_federated() {
-            let secret = self.funder_secret.as_deref().context("access through a role or a workload identity pool needs the funder secret")?;
-            if secret.len() != 64 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                bail!("the funder secret must be 64 lower-case hex characters");
-            }
+        if self.funder_secret.is_some() {
+            bail!("funder secrets are no longer used: reload the funding page and run its new setup commands");
         }
         if let Some(gcp) = &self.gcp {
             validate_gcp(gcp)?;
@@ -327,6 +324,15 @@ impl SecretPayload {
     /// The AWS region of the grant, if it gives access to an AWS account.
     pub fn aws_region(&self) -> Option<&str> {
         self.aws.as_ref().map(|c| c.region.as_str()).or(self.aws_role.as_ref().map(|r| r.region.as_str()))
+    }
+
+    /// What the VMs of a job cost per hour at on-demand list prices.
+    pub fn compute_usd_per_hour(&self, release: &crate::compute::WorkerRelease) -> Result<f64> {
+        let place = match self.compute {
+            ComputeChoice::Aws => self.aws_region(),
+            ComputeChoice::Gcp => self.gcp.as_ref().map(|g| g.zone.as_str()),
+        };
+        crate::prices::job_usd_per_hour(release, self.compute, place.context("no region")?)
     }
 
     /// Whether any access is through a trust relationship instead of a key.
@@ -601,17 +607,14 @@ mod tests {
     }
 
     #[test]
-    fn trust_relationships_need_the_funder_secret() {
+    fn trust_relationships() {
         let ok = |p: &SecretPayload| p.validate(&LlmConfig::default());
         let mut p = payload();
         p.aws_role = Some(AwsRole { role_arn: "arn:aws:iam::123456789012:role/path/ellmender".into(), region: "eu-west-1".into() });
-        p.funder_secret = Some("0a".repeat(32));
         assert!(ok(&p).is_err(), "both a key and a role");
         p.aws = None;
         ok(&p).unwrap();
-        for secret in [None, Some("guess".to_string()), Some("0A".repeat(32))] {
-            assert!(ok(&SecretPayload { funder_secret: secret, ..p.clone() }).is_err());
-        }
+        assert!(ok(&SecretPayload { funder_secret: Some("0a".repeat(32)), ..p.clone() }).is_err());
         for arn in ["arn:aws-cn:iam::123456789012:role/x", "arn:aws:iam::123456789012:user/x", "arn:aws:iam::123456789012:role/x y", ""] {
             let role = AwsRole { role_arn: arn.into(), region: "eu-west-1".into() };
             assert!(ok(&SecretPayload { aws_role: Some(role), ..p.clone() }).is_err(), "{arn}");
@@ -621,7 +624,6 @@ mod tests {
         let gcp = |provider: &str, email: &str| {
             let mut p = payload();
             (p.aws, p.llm, p.compute) = (None, LlmChoice::Vertex, ComputeChoice::Gcp);
-            p.funder_secret = Some("0a".repeat(32));
             p.gcp = Some(GcpCredentials {
                 service_account: serde_json::Value::Null,
                 federation: Some(GcpFederation { provider: provider.into(), service_account: email.into() }),
@@ -632,7 +634,6 @@ mod tests {
         let good = gcp(provider, "ellmender-worker@my-project-123.iam.gserviceaccount.com");
         ok(&good).unwrap();
         assert_eq!(good.gcp.as_ref().unwrap().federation.as_ref().unwrap().project().unwrap(), "my-project-123");
-        assert!(ok(&SecretPayload { funder_secret: None, ..good }).is_err());
         assert!(ok(&gcp("projects/123456/locations/global/workloadIdentityPools/../x", "ellmender-worker@my-project-123.iam.gserviceaccount.com")).is_err());
         assert!(ok(&gcp(provider, "123-compute@developer.gserviceaccount.com")).is_err());
         assert!(ok(&gcp(provider, "x/../y@my-project-123.iam.gserviceaccount.com")).is_err());

@@ -24,8 +24,8 @@
    login, an optional starting point (issue / PR / discussion / comment URL), a budget, a validity
    and credentials. The page seals them to the supervisor key and sends `POST /v1/grants`
    (rate-limited per IP and globally; CORS only for the funding page's origin). The supervisor:
-   * decrypts the envelope and checks the header: valid login, not expired, at most 90 days of
-     validity, a positive budget, a grant id never seen before (its public record must not exist);
+   * decrypts the envelope and checks the header: one to five valid logins, not expired, at most 90 days of
+     validity, a positive budget, a region with known VM prices, a grant id never seen before (its public record must not exist);
    * for access through a trust relationship (`federation.rs`), gets credentials for an hour at a time:
      with a Google-signed ID token of a dedicated service account (supervisor on Google Cloud), or as
      a dedicated IAM role (supervisor on AWS), which AWS funders let be assumed with an external ID and Google
@@ -52,7 +52,8 @@
    delivery guid) are dropped. Bots, private repositories and other organizations are ignored.
    The takedown index is checked for legal holds, and the thread must not have a running job. The
    beneficiary's newest grant with enough remaining budget (according to `ledger/<grant>.json`)
-   pays.
+   pays. Compute is counted in USD at on-demand list prices (`prices.rs`), from which the job's deadline follows. Grants from
+   before 2026-12-27 have a limit in hours instead.
 4. **Missed events** (`supervisor/src/catchup.rs`). GitHub does not retry failed deliveries. Every
    15 minutes (claimed in the store, so only one instance runs it), the supervisor lists the App's
    deliveries since its last run, plus one hour and at most 24 hours, and requests redelivery of
@@ -275,7 +276,8 @@ future worker token. The requester gets an acknowledgement and the operator is m
   next to nothing at idle. Server mode remains for local development.
 * **Sign-in without accounts** (`signin.rs`). Funders sign in with GitHub so that they can revoke a grant
   without having kept anything. The supervisor stores no users and no sessions, only the funder's numeric
-  id (a login can pass to somebody else) in each grant. It is not in the public record. The session is
+  id (a login can pass to somebody else) in each grant. Funders' clouds can also trust that id
+  (`federation.rs`), so a trust relationship needs no secret. The session is
   a token encrypted with a key derived from the envelope key; the browser tab keeps it, and it
   ends after 8 hours. GitHub has no public OAuth clients: its token endpoint requires the client
   secret and sends no CORS headers. So the page takes the code (with PKCE) and the supervisor exchanges
