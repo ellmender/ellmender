@@ -94,6 +94,9 @@ trust**:
   anybody could name your account in a grant of their own, and the ellmender would spend your money
   on it.
 
+For a complete Terraform configuration for Google Cloud, with state in a bucket, see the one of our own project:
+[`deploy/terraform/ellmender-workspace`](../deploy/terraform/ellmender-workspace/main.tf).
+
 Nothing in the setup is secret, and it works for all your later grants, whoever the beneficiaries are. To let another
 GitHub user submit grants for the same account, add their value to the condition (on Google Cloud:
 `--allowed-audiences`, at most 10). Whoever takes over your GitHub account could submit grants at your expense, so

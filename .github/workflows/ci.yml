@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [modules/supervisor-aws, modules/supervisor-gcp, ellmender, github, examples/aws/bootstrap, examples/aws/instance]
+        dir: [modules/supervisor-aws, modules/supervisor-gcp, ellmender, ellmender-workspace, github, examples/aws/bootstrap, examples/aws/instance]
     defaults:
       run:
         working-directory: deploy/terraform/${{ matrix.dir }}
