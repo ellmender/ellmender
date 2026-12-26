@@ -1,6 +1,6 @@
 import { sealEnvelope } from "./envelope.js";
 import { parseBeneficiaries } from "./beneficiaries.js";
-import { awsSetup, awsTerraform, binding, gcpSetup, gcpTerraform } from "./federation.js";
+import { awsSetup, awsTerraform, gcpSetup, gcpTerraform } from "./federation.js";
 import { DEFAULT_GCP_REGION, gcpRegions, gcpZone } from "./regions.js";
 import { authorizeUrl, currentSession, endSession, saveSession, signInReturn } from "./signin.js";
 
@@ -28,6 +28,8 @@ if (returned) history.replaceState(null, "", location.pathname + returned.search
 const params = new URLSearchParams(location.search);
 form.elements.beneficiaries.value = params.get("beneficiary") ?? "";
 form.elements.starting_point.value = params.get("starting_point") ?? "";
+
+$("mac-hidden-files").hidden = !/^mac/i.test(navigator.userAgentData?.platform || navigator.platform);
 
 const needsAws = () => form.elements.compute.value === "aws" || form.elements.llm.value === "bedrock";
 const needsGcp = () => form.elements.compute.value === "gcp" || form.elements.llm.value === "vertex";
@@ -77,7 +79,7 @@ function showSetup(cloud) {
   const terraform = box.querySelector('[aria-selected="true"]').dataset.tab === "terraform";
   const needs = { compute: form.elements.compute.value === cloud, bedrock: llm === "bedrock", vertex: llm === "vertex" };
   const write = { aws: terraform ? awsTerraform : awsSetup, gcp: terraform ? gcpTerraform : gcpSetup }[cloud];
-  box.querySelector("code").textContent = write(trust, binding(session.id), needs);
+  box.querySelector("code").textContent = write(trust, session, needs);
   box.querySelector(".funder").textContent = "@" + session.login;
 }
 for (const box of document.querySelectorAll("[data-setup]")) {

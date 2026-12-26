@@ -58,13 +58,14 @@ impl Federation {
     pub fn describe(&self) -> Value {
         match self {
             Self::None => json!({"aws": null, "gcp": null}),
-            Self::Google { subject, .. } => {
-                let issuer = "https://accounts.google.com";
-                json!({"aws": {"google_subject": subject}, "gcp": {"issuer": issuer, "subject": subject}})
-            }
+            // AWS can check only the numeric id of a Google identity, Google Cloud also its name.
+            Self::Google { service_account, subject, .. } => json!({
+                "aws": {"google_subject": subject, "google_email": service_account},
+                "gcp": {"issuer": "https://accounts.google.com", "claim": "email", "identity": service_account},
+            }),
             Self::Aws { role_arn, issuer } => json!({
                 "aws": {"role_arn": role_arn},
-                "gcp": issuer.as_ref().map(|issuer| json!({"issuer": issuer, "subject": role_arn})),
+                "gcp": issuer.as_ref().map(|issuer| json!({"issuer": issuer, "claim": "sub", "identity": role_arn})),
             }),
         }
     }
@@ -147,6 +148,6 @@ mod tests {
         assert_eq!(Federation::None.describe(), json!({"aws": null, "gcp": null}));
         let aws = |issuer: Option<&str>| Federation::Aws { role_arn: "arn:aws:iam::1:role/f".into(), issuer: issuer.map(Into::into) }.describe();
         assert_eq!(aws(None)["gcp"], Value::Null, "without an issuer there are no tokens for Google Cloud");
-        assert_eq!(aws(Some("https://x.example"))["gcp"], json!({"issuer": "https://x.example", "subject": "arn:aws:iam::1:role/f"}));
+        assert_eq!(aws(Some("https://x.example"))["gcp"], json!({"issuer": "https://x.example", "claim": "sub", "identity": "arn:aws:iam::1:role/f"}));
     }
 }

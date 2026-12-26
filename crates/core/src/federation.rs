@@ -173,12 +173,13 @@ async fn impersonate(http: &reqwest::Client, token: &str, email: &str, project_i
 }
 
 /// A Google-signed ID token of `service_account` for `audience`, minted with an access token that
-/// may do so (`iam.serviceAccounts.getOpenIdToken`).
+/// may do so (`iam.serviceAccounts.getOpenIdToken`). It has the `email` claim, which workload identity
+/// pools can check instead of the opaque `sub`.
 pub async fn google_id_token(http: &reqwest::Client, access_token: &str, service_account: &str, audience: &str) -> Result<String> {
     let resp = http
         .post(format!("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{service_account}:generateIdToken"))
         .bearer_auth(access_token)
-        .json(&json!({"audience": audience, "includeEmail": false}))
+        .json(&json!({"audience": audience, "includeEmail": true}))
         .send()
         .await?;
     if !resp.status().is_success() {

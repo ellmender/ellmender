@@ -79,6 +79,8 @@
       <label data-llm="openai">OpenAI API key <input name="openai_api_key" type="password"></label>
       <div data-llm="chatgpt">
         <label>Codex login (<code>~/.codex/auth.json</code> after <code>codex login</code>) <input name="codex_auth" type="file" accept=".json,application/json"></label>
+        <p class="hint" id="mac-hidden-files" hidden>The <code>.codex</code> folder is hidden. In the file dialog, press
+          <kbd>⌘ Command</kbd> + <kbd>⇧ Shift</kbd> + <kbd>.</kbd> (period) to show hidden files.</p>
         <p class="hint">The worker runs Codex CLI with this login inside an attested VM that runs no repository code; the supervisor never runs Codex. The login is
           never refreshed by ellmender, so the grant ends before its access token expires (about ten days after your last
           Codex use). Use a ChatGPT account you are willing to dedicate to this work; running Codex elsewhere with the same

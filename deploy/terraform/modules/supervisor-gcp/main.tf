@@ -110,7 +110,7 @@ resource "google_service_account" "invoker" {
 
 # The identity that funders' clouds trust (crates/supervisor/src/federation.rs). It has no access
 # to anything here; the services only mint ID tokens for it. Funders' trust policies name its
-# unique id, so replacing it cuts off every funder that uses a role or workload identity pool.
+# unique id (AWS) or its email (Google Cloud), so replacing it cuts off funders.
 resource "google_service_account" "federation" {
   project      = var.project_id
   account_id   = "${var.name}-federation"

@@ -87,7 +87,8 @@ They create a role (AWS), or a workload identity pool and a service account (Goo
 with the permissions listed above. You may narrow or replace them, but **keep both conditions of the
 trust**:
 
-* *who asks*: the ellmender's identity. Without it, anybody could get a token with the right audience;
+* *who asks*: the ellmender's identity (on Google Cloud the email of its service account; AWS can only check
+  the numeric id of that service account). Without it, anybody could get a token with the right audience;
 * *on whose behalf*: `ellmender:v2:funder:<your GitHub user id>`, checked as the token's audience
   (`accounts.google.com:oaud` on AWS, the allowed audience on Google Cloud) or as the external ID.
   The ellmender only sends it for grants that were submitted by that user, signed in with GitHub. Without it,

@@ -7,7 +7,8 @@ h1 { font-size: 2rem; margin: 0 0 .5rem; letter-spacing: -.01em; }
 h2 { margin-top: 2.5rem; }
 h3 { font-size: 1rem; margin: 1rem 0 .25rem; }
 .lede { color: var(--muted); max-width: 62ch; }
-fieldset { border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 1rem 1.25rem 1.25rem; margin: 1.25rem 0; }
+/* min-width: by default a fieldset is as wide as its longest line of code, and the page scrolls. */
+fieldset { min-width: 0; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 1rem 1.25rem 1.25rem; margin: 1.25rem 0; }
 legend { font-weight: 600; padding: 0 .4rem; }
 label { display: block; margin: .6rem 0; font-size: .95rem; }
 input, select, textarea { display: block; width: 100%; margin-top: .25rem; padding: .5rem .6rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
