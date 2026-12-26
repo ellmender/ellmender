@@ -1,0 +1,132 @@
+{
+  "generated_at": "2026-12-26T20:11:53+00:00",
+  "duration_s": 16376,
+  "scan_id": "56fd635f-d061-43b8-b9ef-ae94acffc20b",
+  "mode": "scan.full",
+  "plugin_version": "0.13.1",
+  "scan_prefix": "",
+  "scope": [],
+  "revision": {
+    "versioned": true,
+    "commit": "f4212147d619737e67f2bd0c654dcd168f402d42",
+    "branch": "HEAD",
+    "dirty": false
+  },
+  "revision_source": "self-reported",
+  "model": null,
+  "effort": "medium",
+  "run_shape": {
+    "requested_effort": "medium",
+    "collapsed": null,
+    "source": "coverage.json",
+    "diff_files": null,
+    "diff_lines": null,
+    "pre_existing": 0,
+    "pre_existing_at": [],
+    "scope_files": null,
+    "empty_diff": false,
+    "empty_scope": false,
+    "researchers_dispatched": 90,
+    "verification_runs": 1,
+    "past_fix_researchers": null,
+    "past_fix_follow_up": "none needed",
+    "skipped_components": [
+      {
+        "name": "vendored-marked",
+        "paths": [
+          "viewer/vendor"
+        ],
+        "reason": "Vendored third-party marked Markdown library, not product code; it is scanned only where viewer/markdown.js uses it."
+      },
+      {
+        "name": "docs",
+        "paths": [
+          "docs"
+        ],
+        "reason": "Prose documentation (architecture, threat model, guides); read only as design context."
+      },
+      {
+        "name": "js-unit-tests",
+        "paths": [
+          "tests/js"
+        ],
+        "reason": "Unit tests for site and viewer code; background only, with no production input."
+      },
+      {
+        "name": "lambda-mock",
+        "paths": [
+          "tests/lambda"
+        ],
+        "reason": "Mock Lambda runtime used by a test script; background only."
+      },
+      {
+        "name": "root-prose-and-lockfile",
+        "paths": [
+          "README.md",
+          "LICENSE",
+          "Cargo.lock"
+        ],
+        "reason": "README and licence prose, and the Cargo dependency lockfile, which holds no code."
+      }
+    ],
+    "pruned_buckets": [],
+    "completeness_check_outcome": "checked",
+    "unaccounted_top_level_dirs": [],
+    "inventory_fallback": null,
+    "top_level_dir_count": 15,
+    "target_files": 152,
+    "component_cap": 48,
+    "research_coverage": {
+      "files": 137,
+      "read": 130,
+      "not_reached": 7,
+      "unaccounted": 0,
+      "outside_components": 15,
+      "capped": false
+    }
+  },
+  "findings": {
+    "total": 70,
+    "critical": 0,
+    "high": 4,
+    "medium": 24,
+    "low": 42,
+    "by_confidence": {
+      "critical": {
+        "low": 0,
+        "medium": 0,
+        "high": 0
+      },
+      "high": {
+        "low": 1,
+        "medium": 1,
+        "high": 2
+      },
+      "medium": {
+        "low": 0,
+        "medium": 15,
+        "high": 9
+      },
+      "low": {
+        "low": 3,
+        "medium": 29,
+        "high": 10
+      }
+    }
+  },
+  "verification": {
+    "status": "verified",
+    "candidates": 210,
+    "candidates_deduped": 127,
+    "panel_votes": 297,
+    "panel_reviewed_findings": 70,
+    "panel_quorum_findings": 70,
+    "unreviewed_candidate_sites": 0,
+    "incomplete_panel_candidates": 0,
+    "attested_findings": 0,
+    "reason": null,
+    "reason_kind": null,
+    "researchers_dispatched": 90,
+    "researchers_returned": 90
+  }
+}
