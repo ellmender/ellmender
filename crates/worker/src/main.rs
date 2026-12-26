@@ -116,11 +116,8 @@ async fn main() -> Result<()> {
         worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pk),
         evidence,
     };
-    let resp = http.post(format!("{url}/v1/worker/hello")).json(&hello).send().await?;
-    if !resp.status().is_success() {
-        bail!("supervisor rejected attestation: {} {}", resp.status(), resp.text().await.unwrap_or_default());
-    }
-    let hello_resp: HelloResponse = resp.json().await?;
+    let hello_resp: HelloResponse =
+        supervisor::post(&http, &format!("{url}/v1/worker/hello"), &hello, supervisor::MAX_TRIES).await.context("attesting")?;
     let session = key.accept(&hello_resp.supervisor_epk)?;
     if let Some(listener) = listener {
         let spec: SandboxSpec = session.open_json(Direction::SupervisorToWorker, &job_id, &hello_resp.job)?;
@@ -181,10 +178,11 @@ async fn run(
 
     let resume = match &spec.resume_context {
         Some(ctx) => format!(
-            "\n\n---\nThis is attempt {} of this job: the VMs of earlier attempts were lost. \
+            "\n\n---\nThis is attempt {} of this job: the VMs of earlier attempts were lost or never started working. \
              Their workspaces are gone; anything they pushed or posted on GitHub remains. Before continuing, check the \
-             current state on GitHub (branches, pull requests, comments). Condensed record of the earlier attempts:\n\n{ctx}",
-            spec.attempt
+             current state on GitHub (branches, pull requests, comments). Condensed record of the earlier attempts:\n\n{}",
+            spec.attempt,
+            if ctx.is_empty() { "(none: they published no transcript)" } else { ctx },
         ),
         None => String::new(),
     };
@@ -355,5 +353,5 @@ async fn wrap_up(
 
 /// Tell the supervisor about usage and organization actions, after the transcript was published.
 async fn report(sup: &Supervisor, kind: ReportKind, journal: &Journal, org_actions: Vec<OrgAction>, summary: String) -> Result<ReportAck> {
-    sup.report(&Report { kind, usage: journal.usage.clone(), org_actions, summary }).await
+    sup.report(Report { number: 0, kind, usage: journal.usage.clone(), org_actions, summary }).await
 }

@@ -91,7 +91,7 @@ impl Grants<'_> {
     }
 
     /// Store a new grant; fails if the id is already taken.
-    async fn insert(&self, envelope: &str, grant: Grant) -> Result<Arc<Grant>> {
+    pub(crate) async fn insert(&self, envelope: &str, grant: Grant) -> Result<Arc<Grant>> {
         let stored = StoredGrant {
             envelope: envelope.to_string(),
             funder_id: grant.funder_id,
@@ -512,7 +512,7 @@ pub async fn live(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ellmender_core::identity::ProviderIdentity;
     use ellmender_core::policy::{AwsCredentials, ComputeChoice, LlmChoice};
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(trusted_forwarded_for(&h, 3), None);
     }
 
-    fn envelope_for(key: &SupervisorKey, beneficiary: &str, grant_id: &str, created_at: i64, expires_at: i64) -> String {
+    pub(crate) fn envelope_for(key: &SupervisorKey, beneficiary: &str, grant_id: &str, created_at: i64, expires_at: i64) -> String {
         let header = Header {
             v: 1,
             kid: String::new(),
@@ -573,7 +573,7 @@ mod tests {
         envelope::seal(&key.public(), header, &secret).unwrap()
     }
 
-    fn grant(key: &SupervisorKey, env: &str) -> Grant {
+    pub(crate) fn grant(key: &SupervisorKey, env: &str) -> Grant {
         let o = key.open(env).unwrap();
         let id = ProviderIdentity { provider: "aws".into(), account_id: "123456789012".into(), organization_id: None, principal: None };
         Grant {

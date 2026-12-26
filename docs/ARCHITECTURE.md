@@ -221,6 +221,21 @@ starting point, resuming an interrupted job, and the **tick** every minute. The 
 deadlines and worker liveness, completes interrupted finishes, and runs the webhook catch-up
 when it is due.
 
+A task gets up to three attempts, because something may be unreachable, or a deploy may stop the
+supervisor in the middle. Tasks therefore continue what an earlier attempt began. The thread lock
+names the task and its job, and the job's record is saved before anything is published, so a
+repeated start continues the same job. VMs have fixed names (on AWS, a fixed client token), so none
+is launched twice; the tick also repeats a launch that was cut off, after ten minutes. Requests that cannot succeed are refused at once; other problems are reported in
+the thread only by the last attempt. GitHub cannot post a comment exactly once: before saying again
+that it is working, the supervisor looks for its earlier comment, but other comments may, rarely,
+appear twice.
+
+Workers repeat calls that got no answer, or a 5xx, for about two and a half minutes. That is longer
+than the supervisor may take for a request. A VM that has attested gets the same session again if it
+asks with the same key; any other VM is refused. Reports are numbered: a repeated one gets the stored
+answer, and its organization actions do not run again. If the supervisor was stopped while they
+ran, the agent is told that they may or may not have happened, and checks on GitHub.
+
 All state lives in a **store** (`store.rs`): items keyed by partition and sort key, with a version
 for compare-and-set and an optional expiry. It holds grants, job records, thread locks
 (one job per thread), delivery ids (dedupe), rate-limit counters and the catch-up schedule. Job

@@ -117,8 +117,8 @@ pub async fn run_if_due(state: &Arc<AppState>) -> Result<()> {
     if !state.store.put("catchup", "state", &serde_json::to_string(&cs)?, expect, None).await? {
         return Ok(()); // another instance is on it
     }
-    // Not webhooks, but due as often: ended grants, and counters with IP addresses in their names.
-    for pk in ["grant", "rate"] {
+    // Not webhooks, but due as often: ended grants, counters with IP addresses in their names, and finished tasks.
+    for pk in ["grant", "rate", "task"] {
         if let Err(e) = state.store.purge(pk).await {
             tracing::warn!("deleting expired items ({pk}): {e:#}");
         }

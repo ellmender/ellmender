@@ -8,7 +8,7 @@ use ellmender_core::gcp::GcpToken;
 use ellmender_core::github::{App, Gh, Thread};
 use ellmender_core::llm::Usage;
 use ellmender_core::policy::{AwsCredentials, SecretPayload};
-use ellmender_core::protocol::PypiIndex;
+use ellmender_core::protocol::{PypiIndex, ReportAck};
 use ellmender_core::seal::Session;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -98,6 +98,26 @@ pub struct Sandbox {
 pub struct Endpoint {
     pub address: String,
     pub channel_key: [u8; 32],
+    /// The key the VM attested with.
+    #[serde(default)]
+    pub worker_pk: String,
+}
+
+/// What a proxy needs to be answered again, if it did not get the first answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Handshake {
+    /// The key it attested with.
+    pub worker_pk: String,
+    pub supervisor_epk: String,
+}
+
+/// The latest report of a job's current proxy, so that a repetition is not acted on again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookedReport {
+    pub number: u32,
+    pub at: i64,
+    /// Missing while its organization actions run, or if they were interrupted.
+    pub ack: Option<ReportAck>,
 }
 
 impl std::fmt::Debug for Endpoint {
@@ -118,6 +138,9 @@ pub struct Job {
     pub audit_dir: String,
     pub audit_url: String,
     pub started_at: i64,
+    /// When the launch of the current proxy VM began (0 in older records).
+    #[serde(default)]
+    pub launched_at: i64,
     pub deadline: i64,
     pub max_llm_usd: f64,
     /// The proxy VM.
@@ -125,6 +148,8 @@ pub struct Job {
     pub sandbox: Sandbox,
     /// Set once the proxy has attested. A job accepts exactly one attested proxy per attempt.
     pub session: Option<Session>,
+    #[serde(default)]
+    pub handshake: Option<Handshake>,
     pub attested: Option<AttestedWorker>,
     pub github_repos: Vec<String>,
     /// Usage reported by the current proxy (proxies report cumulative usage for their attempt).
@@ -136,6 +161,8 @@ pub struct Job {
     /// Sandbox VMs lost so far (mostly spot reclamations).
     pub interruptions: u32,
     pub org_actions_done: usize,
+    #[serde(default)]
+    pub last_report: Option<BookedReport>,
     pub finishing: Option<Finishing>,
     /// Whose request this is, of the grant's beneficiaries. Empty in older records.
     #[serde(default)]

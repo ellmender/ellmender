@@ -1,14 +1,75 @@
 //! The worker's side of the attested channel to the supervisor.
 
-use anyhow::{bail, Context, Result};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
 use ellmender_core::github::Gh;
 use ellmender_core::now_unix;
-use ellmender_core::protocol::{Credentials, Report, ReportAck, SandboxRequest, SandboxStatus, SealedRequest};
+use ellmender_core::protocol::{Credentials, Report, ReportAck, ReportKind, SandboxRequest, SandboxStatus, SealedRequest};
 use ellmender_core::seal::{Direction, Session};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 /// Credentials with less time left than this are renewed before they are used.
 const RENEW_BEFORE_SECS: i64 = 10 * 60;
+
+/// Pauses before trying again when the supervisor was unreachable or could not answer. Together they are
+/// longer than a request to it may take, so that an interrupted one has ended by the last try.
+#[cfg(not(test))]
+const PAUSES: [Duration; 5] =
+    [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(45), Duration::from_secs(90)];
+#[cfg(test)]
+const PAUSES: [Duration; 5] = [Duration::from_millis(1); 5];
+
+/// The supervisor takes at most 120 seconds.
+const ANSWER_WITHIN: Duration = Duration::from_secs(150);
+
+/// The first try, and one after each pause.
+pub const MAX_TRIES: usize = PAUSES.len() + 1;
+
+/// The supervisor answered that it will not do this. Trying again would not help.
+#[derive(Debug)]
+pub struct Refused {
+    message: String,
+    /// Whether an earlier try may have reached the supervisor.
+    retried: bool,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the supervisor refused: {}", self.message)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// POST to the supervisor, up to `tries` times (at most [`MAX_TRIES`]). The supervisor recognizes repetitions.
+pub async fn post<Q: Serialize, A: DeserializeOwned>(http: &reqwest::Client, url: &str, request: &Q, tries: usize) -> Result<A> {
+    let mut pauses = PAUSES.iter().take(tries.saturating_sub(1));
+    let mut retried = false;
+    loop {
+        let error = match http.post(url).timeout(ANSWER_WITHIN).json(request).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.json().await {
+                Ok(answer) => return Ok(answer),
+                Err(e) => e.into(),
+            },
+            Ok(resp) => {
+                let status = resp.status();
+                let message = format!("{status} {}", resp.text().await.unwrap_or_default());
+                if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+                    return Err(Refused { message, retried }.into());
+                }
+                anyhow!("the supervisor could not answer: {message}")
+            }
+            Err(e) => e.into(),
+        };
+        let Some(pause) = pauses.next() else { return Err(error) };
+        tracing::warn!("{url}: {error:#}; trying again in {pause:?}");
+        tokio::time::sleep(*pause).await;
+        retried = true;
+    }
+}
 
 pub struct Supervisor {
     pub http: reqwest::Client,
@@ -18,35 +79,37 @@ pub struct Supervisor {
     /// GitHub's API; only tests use another one.
     github_api: String,
     credentials: tokio::sync::Mutex<Credentials>,
+    /// How many reports were made.
+    reports: AtomicU32,
 }
 
 impl Supervisor {
     pub fn new(http: reqwest::Client, url: String, job_id: String, session: Session, credentials: Credentials) -> Self {
-        Self { http, url, job_id, session, github_api: "https://api.github.com".into(), credentials: credentials.into() }
+        Self { http, url, job_id, session, github_api: "https://api.github.com".into(), credentials: credentials.into(), reports: AtomicU32::new(0) }
     }
 
-    async fn call<Q: Serialize, A: for<'de> Deserialize<'de>>(&self, what: &str, request: &Q) -> Result<A> {
+    async fn call<Q: Serialize, A: DeserializeOwned>(&self, what: &str, request: &Q, tries: usize) -> Result<A> {
         let body = self.session.seal_json(Direction::WorkerToSupervisor, &self.job_id, request)?;
-        let resp = self
-            .http
-            .post(format!("{}/v1/worker/{what}", self.url))
-            .json(&SealedRequest { job_id: self.job_id.clone(), body })
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            bail!("supervisor rejected {what}: {} {}", resp.status(), resp.text().await.unwrap_or_default());
-        }
-        let sealed: SealedRequest = resp.json().await?;
+        let request = SealedRequest { job_id: self.job_id.clone(), body };
+        let sealed: SealedRequest = post(&self.http, &format!("{}/v1/worker/{what}", self.url), &request, tries).await.with_context(|| format!("calling {what}"))?;
         self.session.open_json(Direction::SupervisorToWorker, &self.job_id, &sealed.body)
     }
 
-    pub async fn report(&self, report: &Report) -> Result<ReportAck> {
-        self.call("report", report).await
+    pub async fn report(&self, mut report: Report) -> Result<ReportAck> {
+        report.number = self.reports.fetch_add(1, Ordering::Relaxed) + 1;
+        match self.call("report", &report, MAX_TRIES).await {
+            // An earlier try got through and ended the job.
+            Err(e) if report.kind == ReportKind::Final && e.downcast_ref::<Refused>().is_some_and(|r| r.retried) => {
+                tracing::info!("the final report was probably received: {e:#}");
+                Ok(ReportAck { org_action_results: vec![], remaining_llm_usd: 0.0 })
+            }
+            result => result,
+        }
     }
 
     /// Where the job's sandbox VM is; `lost` asks to replace the VM with that number.
     pub async fn sandbox(&self, lost: Option<u32>) -> Result<SandboxStatus> {
-        self.call("sandbox", &SandboxRequest { lost }).await
+        self.call("sandbox", &SandboxRequest { lost }, MAX_TRIES).await
     }
 
     /// Credentials that are valid for a while. Ask for them at every use, never keep them.
@@ -54,7 +117,9 @@ impl Supervisor {
         let mut held = self.credentials.lock().await;
         let now = now_unix();
         if held.expires_at - now < RENEW_BEFORE_SECS {
-            match self.call("credentials", &()).await {
+            // While the old ones are good, the work goes on, and the next use tries again.
+            let tries = if held.expires_at > now { 1 } else { MAX_TRIES };
+            match self.call("credentials", &(), tries).await {
                 Ok(fresh) => *held = fresh,
                 Err(e) if held.expires_at > now => tracing::warn!("could not renew credentials yet: {e:#}"),
                 Err(e) => return Err(e).context("renewing credentials"),
@@ -172,5 +237,58 @@ pub mod tests {
         let body = reply(&path, serde_json::from_slice(&body).unwrap()).to_string();
         let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
         stream.get_mut().write_all((head + &body).as_bytes()).await.unwrap();
+    }
+
+    /// A supervisor that answers with these statuses, one after the other, and `answer`.
+    async fn answering(statuses: Vec<u16>, answer: &'static str) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for status in statuses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0; 65536];
+                let n = stream.read(&mut buf).await.unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                if status == 0 {
+                    continue; // the connection breaks
+                }
+                let reply = format!("HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len());
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+            seen
+        });
+        (url, served)
+    }
+
+    #[tokio::test]
+    async fn calls_are_repeated_until_the_supervisor_answers() {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (url, served) = answering(vec![0, 503, 429, 200], "7").await;
+        assert_eq!(post::<_, u32>(&http, &url, &1, MAX_TRIES).await.unwrap(), 7);
+        assert_eq!(served.await.unwrap().len(), 4);
+
+        let (url, served) = answering(vec![403], "no").await;
+        let e = post::<_, u32>(&http, &url, &1, MAX_TRIES).await.unwrap_err();
+        assert!(!e.downcast_ref::<Refused>().unwrap().retried, "{e:#}");
+        assert_eq!(served.await.unwrap().len(), 1, "a refusal is final");
+
+        let (url, served) = answering(vec![503; MAX_TRIES], "").await;
+        assert!(post::<_, u32>(&http, &url, &1, MAX_TRIES).await.is_err());
+        assert_eq!(served.await.unwrap().len(), MAX_TRIES);
+    }
+
+    #[tokio::test]
+    async fn a_final_report_whose_answer_was_lost_counts_as_received() {
+        let report = |kind| Report { number: 0, kind, usage: Default::default(), org_actions: vec![], summary: String::new() };
+        for (statuses, kind, ok) in [
+            (vec![0, 403], ReportKind::Final, true),
+            (vec![403], ReportKind::Final, false),
+            (vec![0, 403], ReportKind::Progress, false),
+        ] {
+            let (url, _served) = answering(statuses, "").await;
+            assert_eq!(at(url, credentials(&[], 60)).0.report(report(kind)).await.is_ok(), ok);
+        }
     }
 }

@@ -1,0 +1,277 @@
+//! What happens when a task, a report or an attestation is interrupted and repeated, against a
+//! stand-in for GitHub that fails at chosen requests.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::Json;
+use base64::Engine;
+use ellmender_core::compute::Role;
+use ellmender_core::envelope::{ThreadKind, ThreadRef};
+use ellmender_core::now_unix;
+use ellmender_core::protocol::{Evidence, Hello, JobSpec, OrgAction, Report, ReportAck, ReportKind, SealedRequest};
+use ellmender_core::seal::{Direction, Session, WorkerKey};
+use serde_json::{json, Value};
+
+use crate::state::{AppState, BookedReport};
+use crate::store::Expect;
+use crate::tasks::{run_queued, Queued, Task, MAX_ATTEMPTS};
+use crate::webhook::Post;
+use crate::{grants, jobs, worker_api};
+
+#[derive(Default)]
+struct GitHub {
+    files: HashMap<String, String>,
+    comments: Vec<String>,
+    archived: usize,
+    /// The next request with this method whose path contains this text fails; if the flag is set,
+    /// after it took effect.
+    fail: Option<(&'static str, &'static str, bool)>,
+}
+
+type Shared = Arc<Mutex<GitHub>>;
+
+async fn answer(State(gh): State<Shared>, req: Request) -> (StatusCode, Json<Value>) {
+    let (method, path) = (req.method().to_string(), req.uri().path().to_string());
+    let body = axum::body::to_bytes(req.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let mut gh = gh.lock().unwrap();
+    let fails = gh.fail.filter(|(m, p, _)| *m == method && path.contains(p)).map(|(_, _, after)| after);
+    let error = (StatusCode::BAD_GATEWAY, Json(json!({})));
+    if fails.is_some() {
+        gh.fail = None;
+    }
+    if fails == Some(false) {
+        return error;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (status, reply) = match (method.as_str(), path.as_str()) {
+        (_, p) if p.ends_with("/installation") => (200, json!({"id": 1})),
+        (_, p) if p.ends_with("/access_tokens") => (201, json!({"token": "t", "expires_at": "2099-01-01T00:00:00Z"})),
+        ("GET", p) if p.ends_with("/repos") => (200, json!([{"name": "foo", "archived": false}])),
+        ("GET", p) if p.ends_with("/comments") => {
+            let list = gh.comments.iter().enumerate();
+            (200, list.map(|(i, c)| json!({"id": i, "body": c, "user": {"login": "x"}, "created_at": "2026-12-26T00:00:00Z"})).collect())
+        }
+        ("POST", p) if p.ends_with("/comments") => {
+            gh.comments.push(body["body"].as_str().unwrap().into());
+            (201, json!({}))
+        }
+        ("GET", p) if p.contains("/issues/") => (200, json!({"html_url": "https://github.com/o/r/issues/1", "title": "t", "user": {"login": "alice"}, "body": "b"})),
+        ("GET", p) if p.contains("/contents/") => match gh.files.get(p) {
+            Some(text) => (200, json!({"content": b64.encode(text), "sha": "s"})),
+            None => (404, json!({})),
+        },
+        ("PUT", p) if p.contains("/contents/") => {
+            if gh.files.contains_key(p) && body["sha"].is_null() {
+                (422, json!({}))
+            } else {
+                gh.files.insert(p.into(), String::from_utf8(b64.decode(body["content"].as_str().unwrap()).unwrap()).unwrap());
+                (200, json!({}))
+            }
+        }
+        ("PATCH", _) => {
+            gh.archived += 1;
+            (200, json!({}))
+        }
+        _ => (404, json!({})),
+    };
+    if fails == Some(true) {
+        return error;
+    }
+    (StatusCode::from_u16(status).unwrap(), Json(reply))
+}
+
+struct Setup {
+    state: Arc<AppState>,
+    github: Shared,
+    path: std::path::PathBuf,
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// A supervisor that launches no VMs, with one grant for alice.
+async fn setup() -> Setup {
+    let github = Shared::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(answer).with_state(github.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let path = std::env::temp_dir().join(format!("ellmender-retry-{}.json", hex::encode(rand::random::<[u8; 8]>())));
+    let mut state = jobs::store_tests::test_state(path.clone());
+    let s = Arc::get_mut(&mut state).unwrap();
+    s.app.api = api;
+    s.cfg.insecure_dev_mode = true;
+    let env = grants::tests::envelope_for(&state.key, "alice", &"a".repeat(32), now_unix() - 10, now_unix() + 86_400);
+    let mut grant = grants::tests::grant(&state.key, &env);
+    let aws = grant.secret.aws.as_mut().unwrap();
+    (aws.access_key_id, aws.secret_access_key) = ("AKIAIOSFODNN7EXAMPLE".into(), "s".repeat(40));
+    let env = ellmender_core::envelope::seal(&state.key.public(), grant.header.clone(), &grant.secret).unwrap();
+    state.grants().insert(&env, grants::tests::grant(&state.key, &env)).await.unwrap();
+    Setup { state, github, path }
+}
+
+fn mention(state: &AppState) -> Queued {
+    let post = Post {
+        repo: format!("{}/foo", state.cfg.org),
+        repo_is_public: true,
+        thread: ThreadRef { kind: ThreadKind::Issue, number: 1 },
+        author: "alice".into(),
+        author_is_bot: false,
+        body: format!("{} please", state.cfg.mention),
+        opening: false,
+        comment_id: Some("7".into()),
+    };
+    Queued { id: Some("task".into()), task: Task::Post { post } }
+}
+
+#[tokio::test]
+async fn an_interrupted_start_is_continued_as_the_same_job() {
+    // Every request that a start makes and that changes something, or that it depends on.
+    for fail in [
+        ("GET", "/issues/1", false),
+        ("GET", "/takedowns/", false),
+        ("PUT", "/record.md", false),
+        ("PUT", "/record.md", true),
+        ("PUT", "/ledger/", true),
+        ("POST", "/comments", false),
+        ("POST", "/comments", true),
+    ] {
+        let s = setup().await;
+        s.github.lock().unwrap().fail = Some(fail);
+        let first = run_queued(&s.state, mention(&s.state), None).await;
+        if s.github.lock().unwrap().fail.is_some() {
+            panic!("{fail:?} was never requested");
+        }
+        let before = jobs::list(&s.state).await.unwrap();
+        if first.is_err() {
+            run_queued(&s.state, mention(&s.state), None).await.unwrap();
+        }
+        let after = jobs::list(&s.state).await.unwrap();
+        assert_eq!(after.len(), 1, "{fail:?}");
+        if let Some(job) = before.first() {
+            assert_eq!((&job.id, &job.prompt), (&after[0].id, &after[0].prompt), "{fail:?}");
+        }
+        let gh = s.github.lock().unwrap();
+        assert_eq!(gh.comments.len(), 1, "{fail:?}: {:?}", gh.comments);
+        assert!(gh.comments[0].starts_with("Working on this"), "{fail:?}: {:?}", gh.comments);
+        let ledger = gh.files.iter().find(|(p, _)| p.contains("/ledger/")).unwrap().1;
+        assert_eq!(ledger.matches(&after[0].id).count(), 1, "{fail:?}");
+        let records: Vec<_> = gh.files.iter().filter(|(p, _)| p.ends_with("/record.md")).collect();
+        assert!(records.len() == 1 && records[0].1.contains(&after[0].id), "{fail:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_finished_task_is_not_repeated_and_the_last_attempt_explains() {
+    let s = setup().await;
+    run_queued(&s.state, mention(&s.state), None).await.unwrap();
+    run_queued(&s.state, mention(&s.state), Some(1)).await.unwrap();
+    let comments = s.github.lock().unwrap().comments.clone();
+    assert_eq!((jobs::list(&s.state).await.unwrap().len(), comments.len()), (1, 1), "{comments:?}");
+
+    // Another mention in the thread is refused at once.
+    let other = Queued { id: Some("other".into()), ..mention(&s.state) };
+    run_queued(&s.state, other, None).await.unwrap();
+    assert!(s.github.lock().unwrap().comments[1].contains("already working on this thread"));
+
+    // What keeps failing is reported by the last attempt, which also releases the thread.
+    let s = setup().await;
+    for number in 1..=MAX_ATTEMPTS {
+        s.github.lock().unwrap().fail = Some(("GET", "/takedowns/", false));
+        assert_eq!(run_queued(&s.state, mention(&s.state), None).await.is_ok(), number == MAX_ATTEMPTS);
+    }
+    let comments = s.github.lock().unwrap().comments.clone();
+    assert!(comments.len() == 1 && comments[0].contains("could not start"), "{comments:?}");
+    assert!(s.state.store.query("thread").await.unwrap().is_empty());
+
+    // Attempts that never got here count too.
+    let s = setup().await;
+    s.github.lock().unwrap().fail = Some(("PUT", "/record.md", false));
+    run_queued(&s.state, mention(&s.state), Some(MAX_ATTEMPTS - 1)).await.unwrap();
+    assert!(jobs::list(&s.state).await.unwrap().is_empty());
+    assert!(s.github.lock().unwrap().comments[0].contains("could not start"));
+}
+
+/// The state of a job whose proxy has attested, and the worker's end of the channel.
+async fn attested(s: &Setup) -> (String, WorkerKey, Session) {
+    run_queued(&s.state, mention(&s.state), None).await.unwrap();
+    let id = jobs::list(&s.state).await.unwrap()[0].id.clone();
+    let key = WorkerKey::generate();
+    let (session, _) = hello(s, &id, &key).await.unwrap();
+    (id, key, session)
+}
+
+async fn hello(s: &Setup, id: &str, key: &WorkerKey) -> Result<(Session, JobSpec), (StatusCode, String)> {
+    let hello = Hello {
+        job_id: id.into(),
+        role: Role::Proxy,
+        address: None,
+        worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public()),
+        evidence: Evidence::InsecureDev,
+    };
+    let Json(r) = worker_api::hello(State(s.state.clone()), Json(hello)).await?;
+    let session = key.accept(&r.supervisor_epk).unwrap();
+    let spec = session.open_json(Direction::SupervisorToWorker, id, &r.job).unwrap();
+    Ok((session, spec))
+}
+
+#[tokio::test]
+async fn only_the_same_proxy_can_attest_again() {
+    let s = setup().await;
+    let (id, key, first) = attested(&s).await;
+    let (again, spec) = hello(&s, &id, &key).await.unwrap();
+    assert_eq!(spec.attempt, 1);
+    // Both answers are for the same channel, whichever arrives.
+    let sealed = first.seal_json(Direction::WorkerToSupervisor, &id, &1).unwrap();
+    assert_eq!(again.open_json::<u32>(Direction::WorkerToSupervisor, &id, &sealed).unwrap(), 1);
+    assert_eq!(hello(&s, &id, &WorkerKey::generate()).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    // When something else fails, the worker is asked to try again.
+    s.github.lock().unwrap().fail = Some(("GET", "/repos", false));
+    assert_eq!(hello(&s, &id, &key).await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_repeated_report_is_answered_but_not_acted_on() {
+    let s = setup().await;
+    let (id, _, session) = attested(&s).await;
+    let report = |number| {
+        let action = OrgAction::Archive { repo: "foo".into(), rationale: "r".into() };
+        let report = Report { number, kind: ReportKind::Progress, usage: Default::default(), org_actions: vec![action], summary: String::new() };
+        let body = session.seal_json(Direction::WorkerToSupervisor, &id, &report).unwrap();
+        let (state, id, session) = (s.state.clone(), id.clone(), session.clone());
+        async move {
+            let Json(r) = worker_api::report(State(state), Json(SealedRequest { job_id: id.clone(), body })).await.map_err(|e| e.0)?;
+            Ok::<ReportAck, StatusCode>(session.open_json(Direction::SupervisorToWorker, &id, &r.body).unwrap())
+        }
+    };
+    let book = |at: i64| {
+        let (state, id) = (s.state.clone(), id.clone());
+        async move {
+            let (mut job, version) = jobs::load(&state, &id).await.unwrap().unwrap();
+            job.last_report = Some(BookedReport { number: 2, at, ack: None });
+            assert!(jobs::save(&state, &job, Expect::Version(version)).await.unwrap());
+        }
+    };
+    assert!(report(1).await.unwrap().org_action_results[0].ok);
+    assert!(report(1).await.unwrap().org_action_results[0].ok);
+    assert_eq!(s.github.lock().unwrap().archived, 1);
+    // Its first try is still running, or was interrupted.
+    book(now_unix()).await;
+    assert_eq!(report(2).await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+    book(now_unix() - 1000).await;
+    let result = &report(2).await.unwrap().org_action_results[0];
+    assert!(!result.ok && result.detail.contains("may or may not"));
+    assert_eq!(report(1).await.unwrap_err(), StatusCode::FORBIDDEN, "late");
+    assert_eq!(s.github.lock().unwrap().archived, 1);
+    // Older workers do not number their reports.
+    report(0).await.unwrap();
+    report(0).await.unwrap();
+    assert_eq!(s.github.lock().unwrap().archived, 3);
+}

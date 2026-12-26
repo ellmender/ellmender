@@ -204,6 +204,9 @@ pub enum ReportKind {
 /// `POST /v1/worker/report`, sealed worker→supervisor. The transcript up to here has been published.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
+    /// Counts this proxy's reports from 1: a repeated one is only answered again. 0 from older workers.
+    #[serde(default)]
+    pub number: u32,
     pub kind: ReportKind,
     /// Of this proxy VM so far.
     pub usage: Usage,

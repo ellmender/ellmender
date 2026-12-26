@@ -245,11 +245,10 @@ resource "aws_lambda_function" "http" {
   depends_on = [aws_cloudwatch_log_group.http, aws_iam_role_policy_attachment.http_logs]
 }
 
-# Tasks are not retried: a failed job start is reported in its thread, and a repeated one would
-# comment twice. Missed webhooks are caught up separately.
+# Three attempts, as MAX_ATTEMPTS in crates/supervisor/src/tasks.rs. Missed webhooks are caught up separately.
 resource "aws_lambda_function_event_invoke_config" "tasks" {
   function_name                = aws_lambda_function.tasks.function_name
-  maximum_retry_attempts       = 0
+  maximum_retry_attempts       = 2
   maximum_event_age_in_seconds = 3600
 }
 

@@ -152,6 +152,7 @@ pub fn instance_name(job_id: &str, role: Role, number: u32) -> String {
 /// vTPM quote, so nothing about this request has to be trusted. It gets no service account: the
 /// worker needs no Google credentials, and code it runs finds none on the metadata server. The
 /// metadata carries only the job id and supervisor URL (funder-visible and funder-modifiable).
+/// If the VM exists, because an earlier request got through, that is a success too.
 pub async fn launch_gcp(
     http: &reqwest::Client,
     token: &GcpToken,
@@ -203,7 +204,7 @@ pub async fn launch_gcp(
     });
     let url = format!("https://compute.googleapis.com/compute/v1/projects/{project}/zones/{zone}/instances");
     let resp = http.post(url).bearer_auth(&token.access_token).json(&body).send().await?;
-    if !resp.status().is_success() {
+    if !resp.status().is_success() && resp.status() != reqwest::StatusCode::CONFLICT {
         bail!("GCP instances.insert failed: {} {}", resp.status(), resp.text().await.unwrap_or_default());
     }
     Ok(InstanceHandle::Gcp { project: project.clone(), zone: zone.into(), name })
@@ -212,7 +213,8 @@ pub async fn launch_gcp(
 /// Launch an EC2 instance from the published attestable worker AMI. NitroTPM is enabled by the
 /// AMI itself (`TpmSupport = v2.0`, UEFI); the instance proves what it booted via attestation, so
 /// nothing about this request has to be trusted.  The user data is funder-visible and
-/// funder-modifiable: it carries only the job id and supervisor URL.
+/// funder-modifiable: it carries only the job id and supervisor URL. A repeated request returns the
+/// instance that the first one launched (`ClientToken`).
 pub async fn launch_aws(
     http: &reqwest::Client,
     creds: &AwsCredentials,
@@ -234,6 +236,7 @@ pub async fn launch_aws(
         ("InstanceType", instance_type.to_string()),
         ("MinCount", "1".into()),
         ("MaxCount", "1".into()),
+        ("ClientToken", instance_name(&boot.job_id, boot.role, launch.number)),
         ("InstanceInitiatedShutdownBehavior", "terminate".into()),
         ("MetadataOptions.HttpTokens", "required".into()),
         ("UserData", user_data),

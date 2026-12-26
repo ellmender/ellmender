@@ -44,11 +44,21 @@ pub fn job_dir(started_at: i64, beneficiary: &str, repo: &str, thread: &ThreadRe
     )
 }
 
-/// Publish a job's record. Fails if the folder already has one (the same post started another job
-/// in the same minute), because a record must never be replaced.
-pub async fn write_record(gh: &Gh, cfg: &Config, dir: &str, content: &str, message: &str) -> Result<String> {
+/// Where a job's record is.
+pub fn record_url(cfg: &Config, dir: &str) -> String {
+    format!("https://github.com/{}/blob/HEAD/{dir}/record.md", cfg.audit_full())
+}
+
+/// Publish a job's record, unless that has already happened. `false` if the folder has the record of
+/// another job (the same post started one in the same minute), because a record must never be replaced.
+pub async fn write_record(gh: &Gh, cfg: &Config, dir: &str, content: &str, job_id: &str) -> Result<bool> {
+    let (repo, path) = (cfg.audit_full(), format!("{dir}/record.md"));
     // Without the id of an existing version, GitHub only creates files.
-    gh.write_file(&cfg.audit_full(), &format!("{dir}/record.md"), content, message, None).await.context("publishing the job's record")
+    let Err(e) = gh.write_file(&repo, &path, content, &format!("job {job_id}: record"), None).await else { return Ok(true) };
+    match gh.read_file(&repo, &path).await {
+        Ok(Some((existing, _))) => Ok(existing.starts_with(&format!("# ellmender job `{job_id}`\n"))),
+        _ => Err(e).context("publishing the job's record"),
+    }
 }
 
 pub async fn write(gh: &Gh, cfg: &Config, path: &str, content: &str, message: &str) -> Result<String> {

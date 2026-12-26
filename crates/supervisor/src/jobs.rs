@@ -10,7 +10,6 @@ use ellmender_core::policy::{AwsCredentials, ComputeChoice};
 use ellmender_core::gcp::{GcpToken, SCOPE_COMPUTE};
 use ellmender_core::llm::Usage;
 use ellmender_core::{now_unix, prompt, transcript};
-use rand::RngCore;
 use serde_json::json;
 
 use crate::audit::{self, Ledger, Takedowns};
@@ -18,6 +17,7 @@ use crate::federation;
 use crate::grants::Grant;
 use crate::state::{AppState, Finishing, Job, Sandbox};
 use crate::store::Expect;
+use crate::tasks::Attempt;
 use crate::webhook::Post;
 
 /// Below this remaining budget a grant is not used for a new job.
@@ -51,7 +51,7 @@ fn comment_url(thread: &Thread, comment_id: &str) -> String {
 }
 
 /// A new post in a public thread: if its author holds a grant and mentions the ellmender, work.
-pub async fn on_post(state: &Arc<AppState>, post: &Post) -> Result<()> {
+pub async fn on_post(state: &Arc<AppState>, post: &Post, attempt: &Attempt) -> Result<()> {
     if !mentions(&post.body, &state.cfg.mention) {
         return Ok(());
     }
@@ -65,21 +65,21 @@ pub async fn on_post(state: &Arc<AppState>, post: &Post) -> Result<()> {
         }
         return Ok(());
     }
-    if let Err(e) = start(state, &gh, thread.clone(), &grants, &post.author, post.comment_id.clone()).await {
-        gh.comment(&thread, &format!("@{} I could not start work on this: {e:#}", post.author)).await?;
-    }
-    Ok(())
+    let req = Request { thread: &thread, grants: &grants, requester: &post.author, focus: post.comment_id.as_deref() };
+    start_or_explain(state, &gh, req, attempt).await
 }
 
 /// Start at a grant's starting point, right after the grant was accepted.
-pub async fn start_at(state: &Arc<AppState>, sp: &StartingPoint, grant: Arc<Grant>) -> Result<()> {
+pub async fn start_at(state: &Arc<AppState>, sp: &StartingPoint, grant: Arc<Grant>, attempt: &Attempt) -> Result<()> {
     let gh = state.gh().await?;
     let thread = gh.thread(&sp.repo, &sp.thread).await?;
-    let requester = &grant.header.beneficiaries[0];
-    if let Err(e) = start(state, &gh, thread.clone(), std::slice::from_ref(&grant), requester, sp.comment.clone()).await {
-        gh.comment(&thread, &format!("@{requester} I could not start work here: {e:#}")).await?;
-    }
-    Ok(())
+    let req = Request {
+        thread: &thread,
+        grants: std::slice::from_ref(&grant),
+        requester: &grant.header.beneficiaries[0],
+        focus: sp.comment.as_deref(),
+    };
+    start_or_explain(state, &gh, req, attempt).await
 }
 
 /// Whether the funding instructions for this user were posted in the thread during the last day.
@@ -122,10 +122,13 @@ fn remaining_seconds(budget: &Budget, ledger: &Ledger, usd_per_hour: f64) -> i64
 
 /// Whether the grant still gives access to the cloud that a job's VMs would run in. It did when it was
 /// submitted, but the funder may have withdrawn the access since, or this version may not support it.
+/// Only after a [`Refusal`] is it certain that trying again would not help.
 async fn check_access(state: &AppState, grant: &Grant) -> Result<()> {
     let mut secret = grant.secret.clone();
     secret.funder_secret = None; // refused in new grants, but still good in older ones
-    secret.validate(&state.cfg.llm).context("it is no longer supported and has to be submitted again")?;
+    if let Err(e) = secret.validate(&state.cfg.llm) {
+        return Err(refusal(format!("it is no longer supported and has to be submitted again: {e:#}")));
+    }
     match secret.compute {
         ComputeChoice::Gcp => federation::gcp_token(state, grant.on_behalf(), &grant.secret, SCOPE_COMPUTE).await.map(drop),
         ComputeChoice::Aws => federation::aws_credentials(state, grant.on_behalf(), &grant.secret, None).await.map(drop),
@@ -144,6 +147,7 @@ fn cloud_name(compute: ComputeChoice) -> &'static str {
 /// remaining LLM dollars and compute seconds. The error says what is wrong with each grant.
 async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_url: &str) -> Result<(Arc<Grant>, f64, i64)> {
     let mut problems = Vec::new();
+    let mut may_recover = false;
     for g in grants {
         let problem = match g.secret.compute_usd_per_hour(&state.cfg.worker) {
             Err(e) => format!("{e:#}"),
@@ -156,6 +160,7 @@ async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_
                 } else if state.grants().get(&g.header.grant_id).await?.is_none() {
                     "it was revoked".to_string()
                 } else if let Err(e) = check_access(state, g).await {
+                    may_recover |= !e.is::<Refusal>();
                     format!("{e:#}")
                 } else {
                     return Ok((g.clone(), usd, secs));
@@ -165,7 +170,8 @@ async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_
         tracing::warn!(grant = %g.header.grant_id, "skipping grant: {problem}");
         problems.push((g.header.grant_id.as_str(), g.audit_url.as_str(), problem));
     }
-    bail!(no_usable_grant(&problems, new_grant_url))
+    let why = no_usable_grant(&problems, new_grant_url);
+    Err(if may_recover { anyhow::anyhow!(why) } else { refusal(why) })
 }
 
 /// `problems`: id, audit record and problem of each grant.
@@ -269,128 +275,143 @@ async fn cloud_access(state: &AppState, job: &Job) -> (Option<GcpToken>, Option<
 
 // --- Starting --------------------------------------------------------------------------------
 
-async fn start(state: &Arc<AppState>, gh: &Gh, thread: Thread, grants: &[Arc<Grant>], requester: &str, focus: Option<String>) -> Result<()> {
-    let (takedowns, _) = Takedowns::load(gh, &state.cfg).await?;
-    if takedowns.contains(&thread.repo) {
-        bail!("this repository is under a legal hold");
+/// Why a request gets no job. Unlike after other errors, trying again would not help.
+#[derive(Debug)]
+struct Refusal(String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
-    let here = focus.as_deref().map_or_else(|| thread.url.clone(), |c| comment_url(&thread, c));
-    let (grant, usd, secs) = pick_grant(state, gh, grants, &new_grant_url(state, requester, &here)).await?;
-    let tkey = thread_key(&thread.repo, thread.thread.kind, thread.thread.number);
-    // One job per thread: a lock item that expires by itself should a finish never happen.
-    let lock_until = now_unix() + (state.cfg.max_job_minutes as i64 * 60).min(secs) + 3600;
-    if !state.store.put(THREAD_PK, &tkey, "busy", Expect::Absent, Some(lock_until)).await? {
-        bail!("I am already working on this thread; mention me again when the current job has finished");
-    }
-    let result = start_inner(state, gh, thread, grant, usd, secs, requester, focus, tkey.clone()).await;
-    if result.is_err() {
-        let _ = state.store.delete(THREAD_PK, &tkey).await;
-    }
-    result
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn start_inner(
-    state: &Arc<AppState>,
-    gh: &Gh,
-    mut thread: Thread,
-    grant: Arc<Grant>,
-    remaining_usd: f64,
-    remaining_secs: i64,
-    requester: &str,
-    focus: Option<String>,
-    tkey: String,
-) -> Result<()> {
+impl std::error::Error for Refusal {}
+
+fn refusal(why: impl Into<String>) -> anyhow::Error {
+    Refusal(why.into()).into()
+}
+
+/// What is asked for, and by whom.
+struct Request<'a> {
+    thread: &'a Thread,
+    grants: &'a [Arc<Grant>],
+    requester: &'a str,
+    /// Id of the comment that asks, if it is not the opening post.
+    focus: Option<&'a str>,
+}
+
+impl Request<'_> {
+    fn focus_url(&self) -> Option<String> {
+        self.focus.map(|c| comment_url(self.thread, c))
+    }
+}
+
+/// Start work, or tell the requester why not. An error asks for another attempt.
+async fn start_or_explain(state: &Arc<AppState>, gh: &Gh, req: Request<'_>, attempt: &Attempt) -> Result<()> {
+    let Err(e) = start(state, gh, &req, attempt).await else { return Ok(()) };
+    if !attempt.last && !e.is::<Refusal>() {
+        return Err(e);
+    }
+    gh.comment(req.thread, &format!("@{} I could not start work on this: {e:#}", req.requester)).await
+}
+
+/// An attempt continues where the one before stopped. The thread's lock names the task that holds it
+/// and its job; the job's record is saved before anything is published; publishing and launching can
+/// be repeated.
+async fn start(state: &Arc<AppState>, gh: &Gh, req: &Request<'_>, attempt: &Attempt) -> Result<()> {
+    let tkey = thread_key(&req.thread.repo, req.thread.thread.kind, req.thread.thread.number);
+    let lock = state.store.get(THREAD_PK, &tkey).await?;
+    let reserved = lock.as_ref().and_then(|i| i.value.strip_prefix(&format!("{} ", attempt.task)));
+    let saved = match reserved {
+        Some(id) => load(state, id).await?.map(|(job, _)| job),
+        None => None,
+    };
+    let job = match saved {
+        Some(job) => job,
+        None => match create(state, gh, req, &tkey, reserved, attempt).await {
+            Ok(job) => job,
+            Err(e) => {
+                if attempt.last || e.is::<Refusal>() {
+                    release(state, &tkey, attempt).await;
+                }
+                return Err(e);
+            }
+        },
+    };
+    if job.finishing.is_some() || job.attempts > 1 || (job.instance.is_some() && job.sandbox.instance.is_some()) {
+        return Ok(()); // an earlier attempt got that far
+    }
+    let launched = async {
+        announce(state, gh, req, &job).await?;
+        launch_both(state, &job).await
+    };
+    match launched.await {
+        // This also tells the requester, and releases the thread.
+        Err(e) if attempt.last || e.is::<Refusal>() => finish(state, &job.id, &format!("I could not start work on this: {e:#}"), false).await,
+        result => result,
+    }
+}
+
+/// Give up the thread's lock, if this task holds it.
+async fn release(state: &AppState, tkey: &str, attempt: &Attempt) {
+    if let Ok(Some(item)) = state.store.get(THREAD_PK, tkey).await {
+        if item.value.starts_with(&format!("{} ", attempt.task)) {
+            let _ = state.store.delete(THREAD_PK, tkey).await;
+        }
+    }
+}
+
+/// Choose a grant, lock the thread and save the job's record. `reserved` is the job id, if an
+/// earlier attempt has locked the thread.
+async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserved: Option<&str>, attempt: &Attempt) -> Result<Job> {
     let cfg = &state.cfg;
-    let header = grant.header.clone();
+    let (thread, requester) = (req.thread, req.requester);
+    let (takedowns, _) = Takedowns::load(gh, cfg).await?;
+    if takedowns.contains(&thread.repo) {
+        return Err(refusal("this repository is under a legal hold"));
+    }
+    let here = req.focus_url().unwrap_or_else(|| thread.url.clone());
+    let (grant, remaining_usd, remaining_secs) = pick_grant(state, gh, req.grants, &new_grant_url(state, requester, &here)).await?;
+    let max_secs = (cfg.max_job_minutes as i64 * 60).min(remaining_secs);
+    let job_id = match reserved {
+        Some(id) => id.to_string(),
+        None => {
+            let id = format!("{}-{}", now_unix(), hex::encode(rand::random::<[u8; 6]>()));
+            // One job per thread: a lock item that expires by itself should a finish never happen.
+            let until = now_unix() + max_secs + 3600;
+            if !state.store.put(THREAD_PK, tkey, &format!("{} {id}", attempt.task), Expect::Absent, Some(until)).await? {
+                return Err(refusal("I am already working on this thread; mention me again when the current job has finished"));
+            }
+            id
+        }
+    };
+    let started_at: i64 = job_id.split('-').next().unwrap_or_default().parse().context("job id")?;
+
     let mut secret = grant.secret.clone();
     // The grant's model, if the operator still runs it; the job keeps it from now on.
     let model = cfg.llm.resolve(secret.model.as_deref())?;
     secret.model = Some(model.id.to_string());
-
-    // The exact prompt, published before acting. The funding identity was determined and
-    // published when the grant was accepted.
-    let started_at = now_unix();
-    let mut rnd = [0u8; 6];
-    rand::thread_rng().fill_bytes(&mut rnd);
-    let job_id = format!("{}-{}", started_at, hex::encode(rnd));
-    let focus_url = focus.as_deref().map(|c| comment_url(&thread, c));
-    let user_prompt = render_thread(&thread, requester, focus_url.as_deref());
-    let audit_dir = audit::job_dir(started_at, requester, &thread.repo, &thread.thread, focus.as_deref());
     let compute_usd_per_hour = secret.compute_usd_per_hour(&cfg.worker)?;
-    let deadline = started_at + (cfg.max_job_minutes as i64 * 60).min(remaining_secs);
-    let record = json!({
-        "job_id": job_id,
-        "thread": thread.url,
-        "request": focus_url,
-        "repo": thread.repo,
-        "beneficiary": requester,
-        "grant_id": header.grant_id,
-        "grant_record": grant.audit_url,
-        "budget": {"max_llm_usd_for_job": remaining_usd, "deadline": deadline, "compute_usd_per_hour": compute_usd_per_hour},
-        "funding_identity": grant.identity,
-        "model": model.id,
-        "provider_model_id": model.id_for(secret.llm),
-        "llm_provider": secret.llm,
-        "compute_provider": secret.compute,
-        "spot": header.spot,
-        "constitution_sha256": prompt::constitution_sha256(),
-        "supervisor_version": env!("CARGO_PKG_VERSION"),
-        "worker_release": cfg.worker,
-        "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
-    });
-    let transcript_url = transcript::url(&cfg.transcripts_full(), &audit_dir);
-    let viewer_url = cfg.viewer_job_url(&audit_dir);
-    let viewer_note = viewer_url.as_ref().map(|u| format!(" It is easier to read in the\n[viewer]({u}).")).unwrap_or_default();
-    let record_md = format!(
-        "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted. The transcript of the work is\n\
-         published in [`{}`]({transcript_url}).{viewer_note}\n\n\
-         ```json\n{}\n```\n\n## User prompt (verbatim)\n\n`````text\n{user_prompt}\n`````\n\n\
-         The system prompt is the constitution with SHA-256 `{}` plus the job facts above.\n",
-        cfg.transcripts_repo,
-        serde_json::to_string_pretty(&record)?,
-        prompt::constitution_sha256(),
-    );
-    let audit_url = audit::write_record(gh, cfg, &audit_dir, &record_md, &format!("job {job_id}: record")).await?;
-    Ledger::update(gh, cfg, &header.grant_id, |l| {
-        l.beneficiaries = header.beneficiaries.clone();
-        l.jobs.push(job_id.clone());
-    })
-    .await?;
-
-    let follow = viewer_url.map(|u| format!(" [Follow the work here]({u}).")).unwrap_or_default();
-    gh.comment(
-        &thread,
-        &format!(
-            "Working on this for @{} (funded by [grant `{}`]({}), compute in {} account `{}`). \
-             The prompt is in the [audit record]({audit_url}).{follow}",
-            requester,
-            &header.grant_id[..12.min(header.grant_id.len())],
-            grant.audit_url,
-            cloud_name(secret.compute),
-            grant.identity.compute.account_id,
-        ),
-    )
-    .await?;
-
+    let audit_dir = audit::job_dir(started_at, requester, &thread.repo, &thread.thread, req.focus);
     // The posts live on in the prompt; the record keeps only what is needed to comment.
-    thread.body.clear();
-    thread.comments.clear();
+    let bare_thread = Thread { body: String::new(), comments: Vec::new(), ..thread.clone() };
     let job = Job {
-        id: job_id.clone(),
-        header,
+        id: job_id,
+        header: grant.header.clone(),
         secret,
-        thread,
-        thread_key: tkey,
-        prompt: user_prompt,
+        thread: bare_thread,
+        thread_key: tkey.to_string(),
+        prompt: render_thread(thread, requester, req.focus_url().as_deref()),
+        audit_url: audit::record_url(cfg, &audit_dir),
         audit_dir,
-        audit_url,
         started_at,
-        deadline,
+        launched_at: started_at,
+        deadline: started_at + max_secs,
         max_llm_usd: remaining_usd,
         instance: None,
         sandbox: Sandbox { number: 1, ..Default::default() },
         session: None,
+        handshake: None,
         attested: None,
         github_repos: Vec::new(),
         usage: Default::default(),
@@ -398,19 +419,87 @@ async fn start_inner(
         attempts: 1,
         interruptions: 0,
         org_actions_done: 0,
+        last_report: None,
         finishing: None,
         requester: requester.to_string(),
         funder_id: grant.funder_id,
         compute_usd_per_hour,
         live_bucket: grant.live.as_ref().map(|l| l.bucket.clone()),
     };
-    // Record first, so that the tick can clean up whatever happens next.
+    // From here on, the tick can clean up whatever happens next.
     anyhow::ensure!(save(state, &job, Expect::Absent).await?, "job id collision");
-    if let Err(e) = launch_both(state, &job).await {
-        // This also tells the requester.
-        finish(state, &job_id, &format!("I could not start work on this: {e:#}"), false).await?;
+    Ok(job)
+}
+
+/// Publish the exact prompt before acting on it, book the job, and tell the thread. Repeating
+/// this changes nothing.
+async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Result<()> {
+    let cfg = &state.cfg;
+    let (job_id, model, grant_id) = (&job.id, job.model(), &job.header.grant_id);
+    // Its funding identity was determined and published when the grant was accepted.
+    let grant = state.grants().get(grant_id).await?.ok_or_else(|| refusal("the grant has ended"))?;
+    let record = json!({
+        "job_id": job_id,
+        "thread": job.thread.url,
+        "request": req.focus_url(),
+        "repo": job.thread.repo,
+        "beneficiary": req.requester,
+        "grant_id": grant_id,
+        "grant_record": grant.audit_url,
+        "budget": {"max_llm_usd_for_job": job.max_llm_usd, "deadline": job.deadline, "compute_usd_per_hour": job.compute_usd_per_hour},
+        "funding_identity": grant.identity,
+        "model": model.id,
+        "provider_model_id": model.id_for(job.secret.llm),
+        "llm_provider": job.secret.llm,
+        "compute_provider": job.secret.compute,
+        "spot": job.header.spot,
+        "constitution_sha256": prompt::constitution_sha256(),
+        "supervisor_version": env!("CARGO_PKG_VERSION"),
+        "worker_release": cfg.worker,
+        "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
+    });
+    let transcript_url = transcript::url(&cfg.transcripts_full(), &job.audit_dir);
+    let viewer_url = cfg.viewer_job_url(&job.audit_dir);
+    let viewer_note = viewer_url.as_ref().map(|u| format!(" It is easier to read in the\n[viewer]({u}).")).unwrap_or_default();
+    let record_md = format!(
+        "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted. The transcript of the work is\n\
+         published in [`{}`]({transcript_url}).{viewer_note}\n\n\
+         ```json\n{}\n```\n\n## User prompt (verbatim)\n\n`````text\n{}\n`````\n\n\
+         The system prompt is the constitution with SHA-256 `{}` plus the job facts above.\n",
+        cfg.transcripts_repo,
+        serde_json::to_string_pretty(&record)?,
+        job.prompt,
+        prompt::constitution_sha256(),
+    );
+    if !audit::write_record(gh, cfg, &job.audit_dir, &record_md, job_id).await? {
+        return Err(refusal("the same post has just started another job; mention me again in a minute"));
     }
-    Ok(())
+    Ledger::update(gh, cfg, grant_id, |l| {
+        l.beneficiaries = job.header.beneficiaries.clone();
+        if !l.jobs.contains(job_id) {
+            l.jobs.push(job_id.clone());
+        }
+    })
+    .await?;
+
+    let audit_url = &job.audit_url;
+    if req.thread.comments.iter().any(|c| c.body.contains(audit_url)) {
+        return Ok(());
+    }
+    let follow = viewer_url.map(|u| format!(" [Follow the work here]({u}).")).unwrap_or_default();
+    gh.comment(
+        &job.thread,
+        &format!(
+            "Working on this for @{} (funded by [grant `{}`]({}), compute in {} account `{}`). \
+             The prompt is in the [audit record]({audit_url}).{follow}",
+            req.requester,
+            &grant_id[..12.min(grant_id.len())],
+            grant.audit_url,
+            cloud_name(job.secret.compute),
+            grant.identity.compute.account_id,
+        ),
+    )
+    .await
 }
 
 /// Most proxy VMs that may be started for a job (first attempt plus resumes).
@@ -421,6 +510,8 @@ const MAX_SANDBOX_LOSSES: u32 = 6;
 const MIN_RESUME_SECS: i64 = 15 * 60;
 /// A job whose worker VM has not been recorded after this long failed to launch.
 const LAUNCH_GRACE_SECS: i64 = 10 * 60;
+/// How long the tick then tries to launch them again.
+const RELAUNCH_SECS: i64 = 3 * 60;
 
 /// Start the job's current proxy or sandbox VM. `None` in insecure dev mode.
 async fn launch(state: &AppState, job: &Job, role: Role) -> Result<Option<InstanceHandle>> {
@@ -454,10 +545,19 @@ async fn launch(state: &AppState, job: &Job, role: Role) -> Result<Option<Instan
     Ok(Some(handle))
 }
 
-/// Start both VMs of a job (as recorded in `job`) and record them, also if only one started, so
-/// that finishing the job terminates it.
+/// Start those of a job's two VMs that `job` does not name yet, and record them, also if only one
+/// started, so that finishing the job terminates it.
 async fn launch_both(state: &AppState, job: &Job) -> Result<()> {
-    let (proxy, sandbox) = tokio::join!(launch(state, job, Role::Proxy), launch(state, job, Role::Sandbox));
+    let missing = |known: &Option<InstanceHandle>, role| {
+        let known = known.clone();
+        async move {
+            match known {
+                Some(handle) => Ok(Some(handle)),
+                None => launch(state, job, role).await,
+            }
+        }
+    };
+    let (proxy, sandbox) = tokio::join!(missing(&job.instance, Role::Proxy), missing(&job.sandbox.instance, Role::Sandbox));
     update(state, &job.id, |j| {
         j.instance = proxy.as_ref().ok().cloned().flatten();
         j.sandbox.instance = sandbox.as_ref().ok().cloned().flatten();
@@ -537,8 +637,14 @@ pub async fn tick(state: &Arc<AppState>) -> Result<()> {
             finish(state, &job.id, "The job reached its deadline and was stopped.", false).await
         } else {
             match &job.instance {
-                None if !state.cfg.insecure_dev_mode && now - job.started_at > LAUNCH_GRACE_SECS => {
-                    finish(state, &job.id, "The worker VM was never recorded as launched.", false).await
+                // The launch was interrupted. If its VMs exist, this only records them.
+                None if !state.cfg.insecure_dev_mode && now - job.launched_at.max(job.started_at) > LAUNCH_GRACE_SECS => {
+                    match launch_both(state, &job).await {
+                        Err(e) if now - job.launched_at.max(job.started_at) > LAUNCH_GRACE_SECS + RELAUNCH_SECS => {
+                            finish(state, &job.id, &format!("The worker VMs could not be started: {e:#}"), false).await
+                        }
+                        result => result,
+                    }
                 }
                 None => Ok(()),
                 Some(handle) => {
@@ -591,7 +697,10 @@ pub async fn resume(state: &Arc<AppState>, job_id: &str, attempt: u32, reason: &
         old_handles = j.instance.take().into_iter().chain(j.sandbox.instance.take()).collect();
         j.sandbox = Sandbox { number: j.sandbox.number + 1, ..Default::default() };
         j.session = None;
+        j.handshake = None;
+        j.last_report = None;
         j.attested = None;
+        j.launched_at = now_unix();
         j.usage = Default::default();
         j.usage_base.add(&usage);
         let out_of_time = j.deadline - now_unix() < MIN_RESUME_SECS;
@@ -779,7 +888,12 @@ pub(crate) mod store_tests {
 
     pub(crate) fn test_state(path: std::path::PathBuf) -> Arc<AppState> {
         use rsa::pkcs1::EncodeRsaPrivateKey;
-        let pem = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 1024).unwrap().to_pkcs1_pem(Default::default()).unwrap();
+        // Smaller ones cannot sign; one for all tests, as they are slow to make.
+        static PEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let pem = PEM.get_or_init(|| {
+            let key = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+            key.to_pkcs1_pem(Default::default()).unwrap().to_string()
+        });
         let cfg = crate::config::Config::parse(include_str!("../../../supervisor.example.toml")).unwrap();
         let key = SupervisorKey::generate();
         let http = reqwest::Client::new();
@@ -846,11 +960,13 @@ pub(crate) mod store_tests {
             audit_dir: "jobs/x".into(),
             audit_url: "u".into(),
             started_at: now_unix(),
+            launched_at: 0,
             deadline: now_unix() + 3600,
             max_llm_usd: 5.0,
             instance: None,
             sandbox: Sandbox { number: 1, ..Default::default() },
             session: None,
+            handshake: None,
             attested: None,
             github_repos: vec![],
             usage: Default::default(),
@@ -858,6 +974,7 @@ pub(crate) mod store_tests {
             attempts: 1,
             interruptions: 0,
             org_actions_done: 0,
+            last_report: None,
             finishing: None,
             requester: String::new(),
             funder_id: None,
@@ -945,7 +1062,7 @@ pub(crate) mod store_tests {
         let state = &state;
         let job = || async { load(state, "j1").await.unwrap().unwrap().0 };
         update(state, "j1", |j| {
-            j.sandbox.endpoint = Some(crate::state::Endpoint { address: "10.0.0.1:1".into(), channel_key: [1; 32] });
+            j.sandbox.endpoint = Some(crate::state::Endpoint { address: "10.0.0.1:1".into(), channel_key: [1; 32], worker_pk: String::new() });
             true
         })
         .await

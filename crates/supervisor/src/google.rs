@@ -58,7 +58,8 @@ impl Google {
             queue.starts_with("projects/") && queue.split('/').count() == 6 && queue.chars().all(|c| c.is_ascii_alphanumeric() || "/-_".contains(c)),
             "bad queue name"
         );
-        let task = json!({"task": {"httpRequest": {
+        // As long as the tasks service may take (900 s): otherwise the next attempt would overlap.
+        let task = json!({"task": {"dispatchDeadline": "930s", "httpRequest": {
             "httpMethod": "POST",
             "url": url,
             "headers": {"Content-Type": "application/json"},

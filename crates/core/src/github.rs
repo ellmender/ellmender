@@ -31,12 +31,14 @@ pub struct App {
     pub org: String,
     key: jsonwebtoken::EncodingKey,
     http: reqwest::Client,
+    /// GitHub's API; only tests use another one.
+    pub api: String,
 }
 
 impl App {
     pub fn new(http: reqwest::Client, app_id: u64, org: String, private_key_pem: &[u8]) -> Result<Self> {
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem).context("GitHub App key")?;
-        Ok(Self { app_id, org, key, http })
+        Ok(Self { app_id, org, key, http, api: GITHUB_API.into() })
     }
 
     fn jwt(&self) -> Result<String> {
@@ -48,7 +50,7 @@ impl App {
     async fn installation_id(&self) -> Result<u64> {
         let v: Value = self
             .http
-            .get(format!("{GITHUB_API}/orgs/{}/installation", self.org))
+            .get(format!("{}/orgs/{}/installation", self.api, self.org))
             .bearer_auth(self.jwt()?)
             .header("user-agent", UA)
             .header("accept", "application/vnd.github+json")
@@ -74,7 +76,7 @@ impl App {
         }
         let v: Value = self
             .http
-            .post(format!("{GITHUB_API}/app/installations/{id}/access_tokens"))
+            .post(format!("{}/app/installations/{id}/access_tokens", self.api))
             .bearer_auth(self.jwt()?)
             .header("user-agent", UA)
             .header("accept", "application/vnd.github+json")
@@ -95,7 +97,7 @@ impl App {
     pub async fn app_api(&self, method: reqwest::Method, path: &str) -> Result<(Value, Option<String>)> {
         let resp = self
             .http
-            .request(method.clone(), format!("{GITHUB_API}{path}"))
+            .request(method.clone(), format!("{}{path}", self.api))
             .bearer_auth(self.jwt()?)
             .header("user-agent", UA)
             .header("accept", "application/vnd.github+json")
@@ -112,7 +114,7 @@ impl App {
     }
 
     pub async fn client(&self) -> Result<Gh> {
-        Ok(Gh::new(self.http.clone(), self.token(None, None).await?.0))
+        Ok(Gh::at(self.api.clone(), self.http.clone(), self.token(None, None).await?.0))
     }
 
     /// The permission set handed to workers: repository-level only, never administration.

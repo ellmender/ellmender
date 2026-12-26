@@ -13,6 +13,7 @@ use ellmender_core::github::Thread;
 use crate::audit::Takedowns;
 use crate::dists;
 use crate::state::{AppState, Job};
+use crate::tasks::Attempt;
 
 fn valid_repo_name(name: &str) -> bool {
     let re = regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$").expect("static regex");
@@ -211,7 +212,7 @@ fn available_indexes(state: &AppState) -> String {
     if ids.is_empty() { "none".into() } else { ids.join(", ") }
 }
 
-/// The `publish_pypi` task: collect and check the run's distributions, upload them, record the
+/// The `publish_pypi` task (repeatable: the indexes accept an identical file again): collect and check the run's distributions, upload them, record the
 /// outcome in the audit log and report it in the proposal thread.
 #[allow(clippy::too_many_arguments)]
 pub async fn publish_pypi(
@@ -223,6 +224,7 @@ pub async fn publish_pypi(
     run_id: u64,
     thread: &Thread,
     audit_dir: &str,
+    attempt: &Attempt,
 ) -> Result<()> {
     let cfg = &state.cfg;
     let pypi = cfg.pypi.as_ref().context("this ellmender does not publish to PyPI")?;
@@ -242,6 +244,9 @@ pub async fn publish_pypi(
         Ok(version)
     }
     .await;
+    if let (Err(e), false) = (&outcome, attempt.last) {
+        bail!("publishing to {index_name}: {e:#}"); // what has been uploaded can be uploaded again
+    }
     let files: String = uploaded.iter().map(|f| format!("- `{f}`\n")).collect();
     let (status, line) = match &outcome {
         Ok(version) => (
@@ -262,12 +267,22 @@ pub async fn publish_pypi(
     let url = crate::audit::write(&gh, cfg, &format!("{audit_dir}/{}-{run_id}.md", index.id()), &record, &format!("job {job_id}: {index_name} {project}")).await?;
     gh.comment(thread, &format!("{line} ([audit record]({url}))")).await?;
     tracing::info!(job = %job_id, "{index_name}: {status}");
-    outcome.map(|_| ())
+    Ok(())
 }
 
 /// The `publish_npm` task: check the run's package, publish it, record the outcome in the audit
 /// log and report it in the proposal thread.
-pub async fn publish_npm(state: &Arc<AppState>, job_id: &str, repo: &str, sha: &str, run_id: u64, thread: &Thread, audit_dir: &str) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub async fn publish_npm(
+    state: &Arc<AppState>,
+    job_id: &str,
+    repo: &str,
+    sha: &str,
+    run_id: u64,
+    thread: &Thread,
+    audit_dir: &str,
+    attempt: &Attempt,
+) -> Result<()> {
     let cfg = &state.cfg;
     let npm = cfg.npm.as_ref().context("this ellmender does not publish to npm")?;
     let token = state.npm_token.as_deref().context("the npm token is not configured")?;
@@ -280,6 +295,9 @@ pub async fn publish_npm(state: &Arc<AppState>, job_id: &str, repo: &str, sha: &
         Ok((package.version.to_string(), tag))
     }
     .await;
+    if let (Err(e), false) = (&outcome, attempt.last) {
+        bail!("publishing to npm: {e:#}"); // what has been uploaded can be uploaded again
+    }
     let (status, line) = match &outcome {
         Ok((version, tag)) => (
             format!("published {version} with the tag `{tag}`"),
@@ -303,7 +321,7 @@ pub async fn publish_npm(state: &Arc<AppState>, job_id: &str, repo: &str, sha: &
     let url = crate::audit::write(&gh, cfg, &format!("{audit_dir}/npm-{run_id}.md"), &record, &format!("job {job_id}: npm {name}")).await?;
     gh.comment(thread, &format!("{line} ([audit record]({url}))")).await?;
     tracing::info!(job = %job_id, "npm: {status}");
-    outcome.map(|_| ())
+    Ok(())
 }
 
 #[cfg(test)]

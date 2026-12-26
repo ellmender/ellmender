@@ -21,6 +21,8 @@ mod jobs;
 mod npm;
 mod org_actions;
 mod pypi;
+#[cfg(test)]
+mod retry_tests;
 mod signin;
 mod state;
 mod store;
@@ -431,7 +433,9 @@ async fn serve(config: PathBuf) -> Result<()> {
                     let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
                     loop {
                         every.tick().await;
-                        tasks::run_logged(&st, tasks::Task::Tick).await;
+                        if let Err(e) = tasks::run_queued(&st, tasks::Queued { id: None, task: tasks::Task::Tick }, None).await {
+                            tracing::warn!("tick failed: {e:#}");
+                        }
                     }
                 });
             }
@@ -451,8 +455,10 @@ fn tasks_router(state: Arc<state::AppState>) -> axum::Router {
     axum::Router::new()
         .route(
             "/task",
-            post(|axum::extract::State(st): axum::extract::State<Arc<state::AppState>>, axum::Json(task): axum::Json<tasks::Task>| async move {
-                match tasks::run(&st, task).await {
+            post(|axum::extract::State(st): axum::extract::State<Arc<state::AppState>>, headers: axum::http::HeaderMap, axum::Json(task): axum::Json<tasks::Queued>| async move {
+                // From Cloud Tasks; it includes attempts that did not get here.
+                let retries = headers.get("x-cloudtasks-taskretrycount").and_then(|v| v.to_str().ok()?.parse().ok());
+                match tasks::run_queued(&st, task, retries).await {
                     Ok(()) => axum::http::StatusCode::OK,
                     Err(e) => {
                         tracing::warn!("task failed: {e:#}");
@@ -504,8 +510,8 @@ async fn lambda_main() -> Result<()> {
         "tasks" => lambda_runtime::run(lambda_runtime::service_fn(move |ev: lambda_runtime::LambdaEvent<serde_json::Value>| {
             let st = state.clone();
             async move {
-                let task: tasks::Task = serde_json::from_value(ev.payload)?;
-                tasks::run(&st, task).await.map_err(|e| lambda_runtime::Error::from(format!("{e:#}")))
+                let task: tasks::Queued = serde_json::from_value(ev.payload)?;
+                tasks::run_queued(&st, task, None).await.map_err(|e| lambda_runtime::Error::from(format!("{e:#}")))
             }
         }))
         .await

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -12,40 +12,56 @@ use ellmender_core::gcp::SCOPE_CLOUD_PLATFORM;
 use ellmender_core::github::App;
 use ellmender_core::llm::{LlmAccess, LlmCredentials};
 use ellmender_core::policy::{ComputeChoice, LlmChoice};
-use ellmender_core::protocol::{Evidence, Hello, Credentials, HelloResponse, JobSpec, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest};
+use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt, transcript};
 
 use crate::audit::Takedowns;
 use crate::federation;
 use crate::jobs;
-use crate::state::{AppState, Endpoint, Job};
+use crate::state::{AppState, BookedReport, Endpoint, Handshake, Job};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
-fn reject(e: anyhow::Error) -> (StatusCode, String) {
-    tracing::warn!("worker request rejected: {e:#}");
-    (StatusCode::FORBIDDEN, format!("{e:#}"))
+/// Marks an error after which the worker must not try again. After others it does.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("refused")
+    }
 }
+
+fn reject(e: anyhow::Error) -> (StatusCode, String) {
+    let status = if e.is::<Refused>() { StatusCode::FORBIDDEN } else { StatusCode::SERVICE_UNAVAILABLE };
+    tracing::warn!(%status, "worker request failed: {e:#}");
+    (status, format!("{e:#}"))
+}
+
+/// Longer than any request may take (120 s): a report that has no answer by then was interrupted.
+const REPORT_SECS: i64 = 130;
 
 pub async fn hello(State(state): State<Arc<AppState>>, Json(req): Json<Hello>) -> ApiResult<HelloResponse> {
     hello_inner(&state, req).await.map(Json).map_err(reject)
 }
 
 async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse> {
-    let (job, _) = jobs::load(state, &req.job_id).await?.context("unknown job")?;
-    ensure!(job.finishing.is_none(), "job already finished");
-    let (taken, number) = match req.role {
-        Role::Proxy => (job.session.is_some(), job.attempts),
-        Role::Sandbox => (job.sandbox.endpoint.is_some(), job.sandbox.number),
+    let (job, _) = jobs::load(state, &req.job_id).await?.context("unknown job").context(Refused)?;
+    ensure!(job.finishing.is_none(), anyhow!("job already finished").context(Refused));
+    // The key of the VM that has attested, if any. That VM may ask again, if it did not get the answer.
+    let (taken_by, number) = match req.role {
+        Role::Proxy => (job.session.as_ref().map(|_| job.handshake.as_ref().map_or("", |h| &h.worker_pk)), job.attempts),
+        Role::Sandbox => (job.sandbox.endpoint.as_ref().map(|e| e.worker_pk.as_str()), job.sandbox.number),
     };
-    ensure!(!taken, "a {} VM has already attested for this job", req.role.name());
+    let taken = || anyhow!("another {} VM has attested for this job", req.role.name()).context(Refused);
+    ensure!(taken_by.is_none_or(|pk| pk == req.worker_pk), taken());
 
-    let worker_pk: [u8; 32] = base64_url(&req.worker_pk)?.try_into().map_err(|_| anyhow!("bad worker key"))?;
+    let worker_pk: [u8; 32] = base64_url(&req.worker_pk)?.try_into().map_err(|_| anyhow!("bad worker key").context(Refused))?;
     let nonce = binding_nonce(&job.id, req.role, &worker_pk);
     let attested = match &req.evidence {
         Evidence::GcpShieldedVm(ev) => {
-            ensure!(job.secret.compute == ComputeChoice::Gcp, "job runs on AWS");
+            ensure!(job.secret.compute == ComputeChoice::Gcp, anyhow!("job runs on AWS").context(Refused));
             let policy = state.cfg.gcp_attestation.as_ref().context("GCP attestation is not configured")?;
             // The VM must be this job's current instance of that role in the funder's project.
             let token = jobs::gcp_token(state, &job).await?.context("GCP credentials")?;
@@ -53,18 +69,18 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
             if ev.cert_chain.is_empty() {
                 let zone = &job.secret.gcp.as_ref().context("GCP credentials")?.zone;
                 let signing_key = ellmender_core::compute::gcp_signing_key(&state.http, &token, zone, &name).await?;
-                ellmender_core::vtpm::verify_gce_identity(ev, policy, &nonce, &token.project_id, &signing_key)?
+                ellmender_core::vtpm::verify_gce_identity(ev, policy, &nonce, &token.project_id, &signing_key).context(Refused)?
             } else {
-                ellmender_core::vtpm::verify_gce(ev, policy, &nonce, &token.project_id, &name, now_unix())?
+                ellmender_core::vtpm::verify_gce(ev, policy, &nonce, &token.project_id, &name, now_unix()).context(Refused)?
             }
         }
         Evidence::AwsNitroTpm { document } => {
-            ensure!(job.secret.compute == ComputeChoice::Aws, "job runs on GCP");
+            ensure!(job.secret.compute == ComputeChoice::Aws, anyhow!("job runs on GCP").context(Refused));
             let policy = state.cfg.aws_attestation.as_ref().context("AWS attestation is not configured")?;
-            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, now_unix())?
+            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, now_unix()).context(Refused)?
         }
         Evidence::InsecureDev => {
-            ensure!(state.cfg.insecure_dev_mode, "unattested workers are not accepted");
+            ensure!(state.cfg.insecure_dev_mode, anyhow!("unattested workers are not accepted").context(Refused));
             attest::AttestedWorker {
                 platform: "UNATTESTED".into(),
                 measurement: "none".into(),
@@ -81,21 +97,46 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         let address: std::net::SocketAddr = req.address.as_deref().context("a sandbox must tell its address")?.parse()?;
         let mut channel_key = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut channel_key);
-        let endpoint = Endpoint { address: address.to_string(), channel_key };
-        let mut claimed = false;
+        let endpoint = Endpoint { address: address.to_string(), channel_key, worker_pk: req.worker_pk.clone() };
+        let mut known = None;
         jobs::update(state, &job.id, |j| {
-            claimed = j.finishing.is_none() && j.sandbox.number == number && j.sandbox.endpoint.is_none();
-            if claimed {
+            known = None;
+            if j.finishing.is_some() || j.sandbox.number != number {
+                return false;
+            }
+            let new = j.sandbox.endpoint.is_none();
+            if new {
                 j.sandbox.endpoint = Some(endpoint.clone());
                 j.sandbox.attested = Some(attested.clone());
             }
-            claimed
+            known = j.sandbox.endpoint.clone().filter(|e| e.worker_pk == req.worker_pk);
+            new
         })
         .await?;
-        ensure!(claimed, "this sandbox VM is no longer needed");
+        let channel_key = known.context("this sandbox VM is no longer needed").context(Refused)?.channel_key;
         let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &SandboxSpec { channel_key })?;
         return Ok(HelloResponse { supervisor_epk, job: sealed });
     }
+
+    // Exactly one proxy per attempt. The sandbox VM may attest at the same time.
+    let mut channel = None;
+    let handshake = Handshake { worker_pk: req.worker_pk.clone(), supervisor_epk };
+    jobs::update(state, &job.id, |j| {
+        channel = None;
+        if j.finishing.is_some() || j.attempts != number {
+            return false;
+        }
+        let new = j.session.is_none();
+        if new {
+            j.session = Some(session.clone());
+            j.handshake = Some(handshake.clone());
+            j.attested = Some(attested.clone());
+        }
+        channel = j.session.clone().zip(j.handshake.clone()).filter(|(_, h)| h.worker_pk == req.worker_pk);
+        new
+    })
+    .await?;
+    let (session, Handshake { supervisor_epk, .. }) = channel.ok_or_else(taken)?;
 
     let gh = state.gh().await?;
     let credentials = credentials_for(state, &gh, &job).await?;
@@ -131,19 +172,11 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         resume_context,
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &spec)?;
-    // Exactly one proxy per attempt. The sandbox VM may attest at the same time.
-    let mut claimed = false;
     jobs::update(state, &job.id, |j| {
-        claimed = j.finishing.is_none() && j.attempts == number && j.session.is_none();
-        if claimed {
-            j.session = Some(session.clone());
-            j.attested = Some(attested.clone());
-            j.github_repos = repos.clone();
-        }
-        claimed
+        j.github_repos = repos.clone();
+        true
     })
     .await?;
-    ensure!(claimed, "another proxy VM has attested for this job");
     Ok(HelloResponse { supervisor_epk, job: sealed })
 }
 
@@ -200,7 +233,7 @@ pub async fn credentials(State(state): State<Arc<AppState>>, Json(req): Json<Sea
 
 async fn credentials_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
     let (job, session) = attested_job(state, &req.job_id).await?;
-    let () = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body)?;
+    let () = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body).context(Refused)?;
     let gh = state.gh().await?;
     let credentials = credentials_for(state, &gh, &job).await?;
     // Organization actions check repositories against the same list.
@@ -221,7 +254,7 @@ pub async fn sandbox(State(state): State<Arc<AppState>>, Json(req): Json<SealedR
 
 async fn sandbox_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
     let (mut job, session) = attested_job(state, &req.job_id).await?;
-    let request: SandboxRequest = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body)?;
+    let request: SandboxRequest = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body).context(Refused)?;
     if let Some(lost) = request.lost {
         jobs::replace_sandbox(state, &job.id, lost).await?;
         (job, _) = attested_job(state, &req.job_id).await?;
@@ -237,9 +270,9 @@ async fn sandbox_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seal
 
 /// The running job behind a sealed request, and its channel.
 async fn attested_job(state: &AppState, id: &str) -> Result<(Job, Session)> {
-    let (job, _) = jobs::load(state, id).await?.context("unknown job")?;
-    ensure!(job.finishing.is_none(), "job already finished");
-    let session = job.session.clone().context("worker has not attested")?;
+    let (job, _) = jobs::load(state, id).await?.context("unknown job").context(Refused)?;
+    ensure!(job.finishing.is_none(), anyhow!("job already finished").context(Refused));
+    let session = job.session.clone().context("worker has not attested").context(Refused)?;
     Ok((job, session))
 }
 
@@ -273,45 +306,69 @@ pub async fn report(State(state): State<Arc<AppState>>, Json(req): Json<SealedRe
     report_inner(&state, req).await.map(Json).map_err(reject)
 }
 
+/// The answer about an action of a report that was interrupted. The agent finds out what is left to do.
+fn interrupted(action: &OrgAction) -> OrgActionResult {
+    OrgActionResult {
+        action: action.clone(),
+        ok: false,
+        detail: "I was interrupted, so this may or may not have happened. Check on GitHub, and request it again if it is missing.".into(),
+    }
+}
+
 async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
     let (job, session) = attested_job(state, &req.job_id).await?;
-    let report: Report = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body)?;
-    let gh = state.gh().await?;
+    let report: Report = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body).context(Refused)?;
 
     // Book the report and reserve org action slots in one conditional update.
     let max_actions = state.cfg.max_org_actions_per_job;
     let mut allowed = 0usize;
+    let mut before = None;
     let job = jobs::update(state, &job.id, |j| {
-        if j.session.is_none() || j.finishing.is_some() {
+        before = j.last_report.clone().filter(|r| r.number >= report.number && report.number > 0);
+        if j.session.is_none() || j.finishing.is_some() || before.is_some() {
             return false;
         }
+        j.last_report = Some(BookedReport { number: report.number, at: now_unix(), ack: None });
         j.usage = report.usage.clone();
         allowed = report.org_actions.len().min(max_actions.saturating_sub(j.org_actions_done));
         j.org_actions_done += allowed;
         true
     })
     .await?
-    .context("job is gone")?;
-    ensure!(job.finishing.is_none(), "job already finished");
+    .context("job is gone")
+    .context(Refused)?;
+    ensure!(job.finishing.is_none(), anyhow!("job already finished").context(Refused));
+    let remaining_llm_usd = (job.max_llm_usd - job.total_usage().usd(job.model())).max(0.0);
     let over_budget = job.total_usage().usd(job.model()) > job.max_llm_usd * 1.05;
 
-    let mut results = Vec::new();
-    for (i, action) in report.org_actions.iter().cloned().enumerate() {
-        let res = if i >= allowed {
-            Err(anyhow!("organization action limit for this job reached"))
-        } else {
-            crate::org_actions::execute(state, &gh, &job, &action).await
-        };
-        results.push(ellmender_core::protocol::OrgActionResult {
-            action,
-            ok: res.is_ok(),
-            detail: match res { Ok(d) => d, Err(e) => format!("{e:#}") },
-        });
-    }
-
-    let ack = ReportAck {
-        org_action_results: results,
-        remaining_llm_usd: (job.max_llm_usd - job.total_usage().usd(job.model())).max(0.0),
+    let ack = match before {
+        Some(b) => {
+            ensure!(b.number == report.number, anyhow!("a later report has arrived").context(Refused));
+            match b.ack {
+                Some(ack) => ack,
+                None if report.org_actions.is_empty() => ReportAck { org_action_results: vec![], remaining_llm_usd },
+                None => {
+                    ensure!(now_unix() - b.at > REPORT_SECS, "still working on this report");
+                    ReportAck { org_action_results: report.org_actions.iter().map(interrupted).collect(), remaining_llm_usd }
+                }
+            }
+        }
+        None => {
+            let ack = ReportAck { org_action_results: execute(state, &job, &report.org_actions, allowed).await, remaining_llm_usd };
+            if !ack.org_action_results.is_empty() {
+                let booked = jobs::update(state, &job.id, |j| match &mut j.last_report {
+                    Some(r) if r.number == report.number => {
+                        r.ack = Some(ack.clone());
+                        true
+                    }
+                    _ => false,
+                });
+                if let Err(e) = booked.await {
+                    tracing::warn!(job = %job.id, "remembering the answer to a report: {e:#}");
+                }
+            }
+            ack
+        }
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &ack)?;
 
@@ -323,10 +380,25 @@ async fn report_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seale
         };
         jobs::finish(state, &job.id, &summary, !over_budget).await?;
     }
-    if over_budget {
-        bail!("budget exhausted");
-    }
+    ensure!(!over_budget, anyhow!("budget exhausted").context(Refused));
     Ok(SealedRequest { job_id: job.id, body: sealed })
+}
+
+/// Execute the first `allowed` of a report's organization actions.
+async fn execute(state: &Arc<AppState>, job: &Job, actions: &[OrgAction], allowed: usize) -> Vec<OrgActionResult> {
+    let mut results = Vec::new();
+    for (i, action) in actions.iter().enumerate() {
+        let res = async {
+            ensure!(i < allowed, "organization action limit for this job reached");
+            crate::org_actions::execute(state, &state.gh().await?, job, action).await
+        };
+        let (ok, detail) = match res.await {
+            Ok(detail) => (true, detail),
+            Err(e) => (false, format!("{e:#}")),
+        };
+        results.push(OrgActionResult { action: action.clone(), ok, detail });
+    }
+    results
 }
 
 fn base64_url(s: &str) -> Result<Vec<u8>> {

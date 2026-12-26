@@ -245,12 +245,15 @@ resource "google_cloud_tasks_queue" "tasks" {
   name     = local.tasks_name
   location = var.region
   retry_config {
-    max_attempts = 1
+    # Together with MAX_ATTEMPTS in crates/supervisor/src/tasks.rs.
+    max_attempts = 3
+    min_backoff  = "10s"
+    max_backoff  = "60s"
   }
   rate_limits {
     max_dispatches_per_second = 5
-    # One request per tasks instance: more concurrent dispatches would be refused (and with a
-    # single attempt, lost).
+    # One request per tasks instance: more concurrent dispatches would be refused, which
+    # counts as an attempt.
     max_concurrent_dispatches = var.tasks_max_instances
   }
   depends_on = [google_project_service.apis]
