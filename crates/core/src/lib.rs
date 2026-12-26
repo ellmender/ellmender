@@ -31,6 +31,7 @@ pub mod identity;
 pub mod live;
 pub mod llm;
 pub mod policy;
+pub mod prices;
 pub mod prompt;
 pub mod protocol;
 pub mod seal;

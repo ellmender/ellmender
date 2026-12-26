@@ -1,16 +1,13 @@
 // The setup that the funding page shows. Run: node --test tests/js/federation.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { awsPermissions, awsSetup, awsTrustPolicy, binding, gcpSetup, newFunderSecret } from "../../site/federation.js";
+import { awsPermissions, awsSetup, awsTerraform, awsTrustPolicy, binding, gcpSetup, gcpTerraform } from "../../site/federation.js";
 
-const secret = "ab".repeat(32);
-const bound = `ellmender:v1:583231:${createHash("sha256").update(secret).digest("hex")}`;
+const bound = binding(583231);
 
-test("the binding is the one the supervisor computes (binding_vector in federation.rs)", async () => {
-  assert.equal(await binding(583231, secret), bound);
-  assert.match(newFunderSecret(), /^[0-9a-f]{64}$/);
+test("the binding is the one the supervisor computes (binding_vector in federation.rs)", () => {
+  assert.equal(bound, "ellmender:v2:funder:583231");
 });
 
 test("trust policies always require identity and binding", () => {
@@ -35,4 +32,17 @@ test("the commands are valid shell and pass the values unchanged", () => {
   const gcp = run(gcpSetup({ issuer: "https://i", subject: "arn:aws:iam::1:role/f" }, bound, { compute: true, vertex: true }));
   assert.ok(gcp.includes(`\n${bound}\n`) && gcp.includes('\nassertion.sub == "arn:aws:iam::1:role/f"\n'));
   assert.ok(gcp.includes("principal://iam.googleapis.com/projects/99/locations/global/workloadIdentityPools/ellmender/subject/arn:aws:iam::1:role/f\n"));
+});
+
+// Whether Terraform accepts them is tested by scripts/terraform-setup-test.sh.
+test("the Terraform code gives the same access as the commands", () => {
+  const aws = awsTerraform({ google_subject: "42" }, bound, { compute: true, bedrock: true });
+  for (const policy of [awsTrustPolicy({ google_subject: "42" }, bound), awsPermissions({ compute: true, bedrock: true })]) {
+    assert.ok(aws.includes(`jsonencode(${JSON.stringify(policy, null, 2)})`));
+  }
+  const needs = { compute: true, vertex: true };
+  const [shell, terraform] = [gcpSetup, gcpTerraform].map((f) => f({ issuer: "https://i", subject: "42" }, bound, needs));
+  const names = (text) => [...new Set(text.match(/roles\/[A-Za-z0-9.]+|[a-z]+\.googleapis\.com(?=[" \n])/g))].sort();
+  assert.deepEqual(names(terraform), names(shell));
+  assert.ok(terraform.includes(`allowed_audiences = ["${bound}"]`) && terraform.includes('"assertion.sub == \\"42\\""'));
 });

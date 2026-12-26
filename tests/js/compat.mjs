@@ -7,8 +7,8 @@ const pubDoc = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const now = Math.floor(Date.now() / 1000);
 const { envelope } = await sealEnvelope(
   pubDoc,
-  { beneficiary: "alice", starting_point: "https://github.com/ellmender/proposals/issues/42",
-    expires_at: now + 86400, budget: { max_llm_usd: 25, max_compute_hours: 3 }, spot: true },
+  { beneficiaries: ["alice", "bob"], starting_point: "https://github.com/ellmender/proposals/issues/42",
+    expires_at: now + 86400, budget: { max_llm_usd: 25, max_compute_usd: 3 }, spot: true },
   { llm: "bedrock", compute: "aws", consent_publish_identity: true,
     aws: { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", region: "eu-central-1" } },
 );

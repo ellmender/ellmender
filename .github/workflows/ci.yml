@@ -12,9 +12,15 @@ jobs:
         with:
           node-version: 22
       - run: cargo test --workspace --locked
-      - run: node --test tests/js/viewer.test.mjs tests/js/federation.test.mjs tests/js/signin.test.mjs
+      - run: node --test tests/js/viewer.test.mjs tests/js/federation.test.mjs tests/js/signin.test.mjs tests/js/form.test.mjs
       - run: ./scripts/compat-test.sh
       - run: ./scripts/lambda-contract-test.sh
+  funder-setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: ./scripts/terraform-setup-test.sh
   terraform:
     runs-on: ubuntu-latest
     strategy:

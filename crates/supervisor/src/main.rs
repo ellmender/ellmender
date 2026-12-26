@@ -36,7 +36,8 @@ use anyhow::{Context, Result};
 use axum::routing::{get, post};
 use clap::{Parser, Subcommand};
 use ellmender_core::envelope::{self, Header, SupervisorKey};
-use ellmender_core::policy::SecretPayload;
+use ellmender_core::policy::{ComputeChoice, SecretPayload};
+use ellmender_core::prices;
 
 #[derive(Parser)]
 #[command(version, about = "ellmender supervisor: autonomous, user-funded OSS maintainer")]
@@ -75,7 +76,7 @@ enum Cmd {
         /// Public key document (site/supervisor-key.json).
         #[arg(long)]
         public: PathBuf,
-        /// Header JSON (beneficiary, budget, expires_at, optional starting_point and spot; the rest is filled in).
+        /// Header JSON (beneficiaries, budget, expires_at, optional starting_point and spot; the rest is filled in).
         #[arg(long)]
         header: PathBuf,
         /// Secret payload JSON (credentials).
@@ -317,6 +318,10 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
     // What the funding page offers: the pinned model and the accepted billing paths.
     let models: Vec<_> = state.cfg.llm.models.iter().map(|m| serde_json::json!({"id": m, "providers": state.cfg.llm.allowed(m)})).collect();
     let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "federation": state.federation.describe(),
+        "compute_usd_per_hour": {
+            "aws": prices::by_region(&state.cfg.worker, ComputeChoice::Aws),
+            "gcp": prices::by_region(&state.cfg.worker, ComputeChoice::Gcp),
+        },
         "sign_in": state.sign_in.as_ref().map(|s| s.describe(&state.cfg.funding_page))});
     let funding_key = public_key.clone();
     let funding_html = include_str!("../../../site/index.html").replace(" __SUPERVISOR_ORIGIN__", "");
@@ -330,11 +335,11 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
         .route("/fund/style.css", get(|| async { ([("content-type", "text/css; charset=utf-8")], include_str!("../../../site/style.css")) }))
         .route("/fund/app.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/app.js")) }))
         .route("/fund/envelope.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/envelope.js")) }))
+        .route("/fund/beneficiaries.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/beneficiaries.js")) }))
         .route("/fund/signin.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/signin.js")) }))
         .route("/fund/federation.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/federation.js")) }));
     let grant_api = axum::Router::new()
         .route("/v1/policy", get(move || async move { axum::Json(policy) }))
-        .route("/v1/users/:login", get(federation::user))
         .route("/v1/session", post(signin::create))
         .route("/v1/grants", post(grants::create).get(grants::list))
         .route("/v1/grants/:id", axum::routing::delete(grants::revoke))

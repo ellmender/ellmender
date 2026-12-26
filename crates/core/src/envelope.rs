@@ -54,8 +54,30 @@ pub struct ThreadRef {
 pub struct Budget {
     /// Hard cap on estimated LLM spend in USD for everything this envelope funds.
     pub max_llm_usd: f64,
-    /// Hard cap on worker-VM wall-clock hours for everything this grant funds.
-    pub max_compute_hours: f64,
+    /// Hard cap on what the worker VMs of everything this grant funds cost at on-demand list prices
+    /// (`prices`), in USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_compute_usd: Option<f64>,
+    /// What grants from before 2026-12-27 have instead. The last of them expire by the end of March 2027.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_compute_hours: Option<f64>,
+}
+
+/// Most beneficiaries of one grant.
+pub const MAX_BENEFICIARIES: usize = 5;
+
+/// A list of strings, or the single string that older records have in its place.
+pub fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 /// The authenticated, non-secret part of an envelope.
@@ -66,9 +88,10 @@ pub struct Header {
     pub kid: String,
     /// Ephemeral X25519 public key, b64url.
     pub epk: String,
-    /// GitHub login whose @mentions of the ellmender (in public repositories of the
-    /// organization) this grant pays for.
-    pub beneficiary: String,
+    /// GitHub logins whose @mentions of the ellmender (in public repositories of the
+    /// organization) this grant pays for. They share its budget.
+    #[serde(alias = "beneficiary", deserialize_with = "one_or_many")]
+    pub beneficiaries: Vec<String>,
     /// Optional URL of an issue, pull request, discussion or comment in the organization to
     /// start working on as soon as the grant is accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,8 +266,11 @@ impl Opened {
     /// Validity checks that need no GitHub context.
     pub fn check(&self, now: i64) -> Result<()> {
         let h = &self.header;
-        if !valid_login(&h.beneficiary) {
-            bail!("beneficiary {:?} is not a valid GitHub login", h.beneficiary);
+        if h.beneficiaries.is_empty() || h.beneficiaries.len() > MAX_BENEFICIARIES {
+            bail!("a grant needs 1 to {MAX_BENEFICIARIES} beneficiaries");
+        }
+        if let Some(bad) = h.beneficiaries.iter().find(|b| !valid_login(b)) {
+            bail!("beneficiary {bad:?} is not a valid GitHub login");
         }
         if h.created_at > now + 300 {
             bail!("grant creation time lies in the future");
@@ -255,9 +281,11 @@ impl Opened {
         if h.expires_at - h.created_at > MAX_VALIDITY_SECS {
             bail!("grant validity exceeds the maximum of {} days", MAX_VALIDITY_SECS / 86400);
         }
-        if !(h.budget.max_llm_usd > 0.0 && h.budget.max_llm_usd.is_finite())
-            || !(h.budget.max_compute_hours > 0.0 && h.budget.max_compute_hours.is_finite())
-        {
+        let compute = match (h.budget.max_compute_usd, h.budget.max_compute_hours) {
+            (Some(limit), None) | (None, Some(limit)) => limit,
+            _ => bail!("the budget needs a maximum compute spend"),
+        };
+        if ![h.budget.max_llm_usd, compute].iter().all(|b| *b > 0.0 && b.is_finite()) {
             bail!("grant budget must be positive");
         }
         if h.grant_id.len() < 16 || h.grant_id.len() > 64 || !h.grant_id.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -277,12 +305,12 @@ mod tests {
             v: 1,
             kid: String::new(),
             epk: String::new(),
-            beneficiary: "alice".into(),
+            beneficiaries: vec!["alice".into()],
             starting_point: Some("https://github.com/ellmender/proposals/issues/7".into()),
             grant_id: "00112233445566778899aabbccddeeff".into(),
             created_at: 1_000,
             expires_at: 2_000,
-            budget: Budget { max_llm_usd: 10.0, max_compute_hours: 2.0 },
+            budget: Budget { max_llm_usd: 10.0, max_compute_usd: Some(2.0), max_compute_hours: None },
             spot: true,
         }
     }
@@ -313,14 +341,34 @@ mod tests {
         let key = SupervisorKey::generate();
         let env = seal(&key.public(), sample_header(), &sample_secret()).unwrap();
         let opened = key.open(&env).unwrap();
-        assert_eq!(opened.header.beneficiary, "alice");
+        assert_eq!(opened.header.beneficiaries, ["alice"]);
         assert_eq!(opened.secret.aws.as_ref().unwrap().access_key_id, "AKIDEXAMPLE");
         opened.check(1_500).unwrap();
         assert!(opened.check(2_500).is_err(), "expired");
         let mut bad = sample_header();
-        bad.beneficiary = "-evil".into();
+        bad.beneficiaries.push("-evil".into());
         let opened = key.open(&seal(&key.public(), bad, &sample_secret()).unwrap()).unwrap();
         assert!(opened.check(1_500).is_err(), "login");
+    }
+
+    #[test]
+    fn older_headers_can_be_read() {
+        let old = r#"{"v":1,"kid":"","epk":"","beneficiary":"alice","grant_id":"00112233445566778899aabbccddeeff","created_at":1000,"expires_at":2000,"budget":{"max_llm_usd":1.0,"max_compute_hours":2.0}}"#;
+        let opened = |header| Opened { header, secret: sample_secret() };
+        let header: Header = serde_json::from_str(old).unwrap();
+        assert_eq!(header.beneficiaries, ["alice"]);
+        opened(header).check(1_500).unwrap();
+
+        let mut many = sample_header();
+        many.beneficiaries = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        opened(many.clone()).check(1_500).unwrap();
+        many.beneficiaries.push("f".into());
+        assert!(opened(many.clone()).check(1_500).is_err());
+        many.beneficiaries.clear();
+        assert!(opened(many).check(1_500).is_err());
+        let mut both = sample_header();
+        both.budget.max_compute_hours = Some(1.0);
+        assert!(opened(both).check(1_500).is_err());
     }
 
     #[test]
@@ -336,7 +384,7 @@ mod tests {
         let env = seal(&key.public(), sample_header(), &sample_secret()).unwrap();
         let (h, n, c) = split(&env).unwrap();
         let mut header: Header = serde_json::from_slice(&b64::dec(h).unwrap()).unwrap();
-        header.beneficiary = "mallory".into();
+        header.beneficiaries = vec!["mallory".into()];
         let forged = format!("{PREFIX}.{}.{n}.{c}", b64::enc(serde_json::to_vec(&header).unwrap()));
         assert!(key.open(&forged).is_err());
     }

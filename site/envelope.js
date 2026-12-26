@@ -33,7 +33,7 @@ function randomHex(n) {
 
 /**
  * @param pubDoc the supervisor key document ({kid, x25519_public})
- * @param grant  {beneficiary, starting_point?, expires_at, budget: {max_llm_usd, max_compute_hours}, spot}
+ * @param grant  {beneficiaries, starting_point?, expires_at, budget: {max_llm_usd, max_compute_usd}, spot}
  * @param secret the credential payload (see policy.rs SecretPayload)
  * @returns {envelope, header}
  */
@@ -49,7 +49,7 @@ export async function sealEnvelope(pubDoc, grant, secret) {
     v: 1,
     kid: pubDoc.kid,
     epk: b64url(epk),
-    beneficiary: grant.beneficiary,
+    beneficiaries: grant.beneficiaries,
     grant_id: randomHex(16),
     created_at: Math.floor(Date.now() / 1000),
     expires_at: grant.expires_at,

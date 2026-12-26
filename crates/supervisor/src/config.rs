@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use ellmender_core::attest::AwsTpmPolicy;
 use ellmender_core::compute::WorkerRelease;
 use ellmender_core::vtpm::GcpTpmPolicy;
-use ellmender_core::policy::LlmConfig;
+use ellmender_core::policy::{ComputeChoice, LlmConfig};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -145,6 +145,12 @@ impl Config {
         let cfg: Config = toml::from_str(text)?;
         anyhow::ensure!(cfg.public_url.starts_with("https://") || cfg.insecure_dev_mode, "public_url must be https");
         cfg.llm.check().context("[llm]")?;
+        for cloud in [ComputeChoice::Aws, ComputeChoice::Gcp] {
+            anyhow::ensure!(
+                !ellmender_core::prices::by_region(&cfg.worker, cloud).is_empty(),
+                "[worker]: a machine type has no list price; add it to scripts/update-prices.py"
+            );
+        }
         if let Some(npm) = &cfg.npm {
             npm.check().context("[npm]")?;
         }

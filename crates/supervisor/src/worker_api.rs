@@ -117,7 +117,7 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         org: state.cfg.org.clone(),
         repo: job.thread.repo.clone(),
         thread: job.thread.thread.clone(),
-        beneficiary: job.header.beneficiary.clone(),
+        beneficiary: job.requester().to_string(),
         prompt: job.prompt.clone(),
         audit_url: job.audit_url.clone(),
         transcripts_repo,
@@ -183,7 +183,7 @@ async fn credentials_for(state: &AppState, gh: &ellmender_core::github::Gh, job:
     };
     let mut live = None;
     if let Some(bucket) = &job.live_bucket {
-        match crate::grants::live_access(state, &job.header.beneficiary, &job.secret, bucket, ellmender_core::live::Access::Write).await {
+        match crate::grants::live_access(state, job.on_behalf(), &job.secret, bucket, ellmender_core::live::Access::Write).await {
             Ok((access, expiry)) => {
                 live = Some(access);
                 expires_at = expires_at.min(expiry);
@@ -253,12 +253,12 @@ async fn llm_credentials(state: &AppState, job: &Job) -> Result<(LlmAccess, Opti
         LlmChoice::Bedrock => {
             // A session can be limited to what the worker needs; a key is handed over as it is.
             let limit = ellmender_core::federation::bedrock_only();
-            let (aws, expiry) = federation::aws_credentials(state, &job.header.beneficiary, s, Some(&limit)).await?.context("aws")?;
+            let (aws, expiry) = federation::aws_credentials(state, job.on_behalf(), s, Some(&limit)).await?.context("aws")?;
             expires_at = expiry;
             LlmCredentials::Bedrock { aws }
         }
         LlmChoice::Vertex => {
-            let token = federation::gcp_token(state, &job.header.beneficiary, s, SCOPE_CLOUD_PLATFORM).await?.context("gcp token")?;
+            let token = federation::gcp_token(state, job.on_behalf(), s, SCOPE_CLOUD_PLATFORM).await?.context("gcp token")?;
             expires_at = Some(token.expires_at);
             LlmCredentials::vertex_from(&token)
         }

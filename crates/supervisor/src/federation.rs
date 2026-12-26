@@ -9,11 +9,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{ensure, Context, Result};
-use axum::extract::{Path as UrlPath, State};
-use axum::http::StatusCode;
-use axum::Json;
-use ellmender_core::envelope::valid_login;
+use anyhow::{Context, Result};
 use ellmender_core::federation as core;
 use ellmender_core::gcp::{self, GcpToken};
 use ellmender_core::policy::{AwsCredentials, SecretPayload};
@@ -74,23 +70,34 @@ impl Federation {
     }
 }
 
-/// The binding that the funder's trust policy must require. Always computed here: from the
-/// beneficiary the grant names and the secret in it, never taken from the grant.
-async fn binding(state: &AppState, beneficiary: &str, secret: &SecretPayload) -> Result<String> {
-    let id = state.gh().await?.user_id(beneficiary).await?;
-    Ok(core::binding(id, secret.funder_secret.as_deref().context("the grant has no funder secret")?))
+/// On whose behalf a grant's access is used.
+#[derive(Clone, Copy)]
+pub struct OnBehalf<'a> {
+    /// GitHub id of the user who submitted the grant, from their sign-in.
+    pub funder_id: Option<u64>,
+    /// The grant's first beneficiary. Older grants, for which it matters, have only one.
+    pub beneficiary: &'a str,
+}
+
+/// The binding that the funder's trust policy must require. Always computed here, never taken from
+/// the grant.
+async fn binding(state: &AppState, who: OnBehalf<'_>, secret: &SecretPayload) -> Result<String> {
+    if let Some(funder_secret) = &secret.funder_secret {
+        return Ok(core::binding_v1(state.gh().await?.user_id(who.beneficiary).await?, funder_secret));
+    }
+    Ok(core::binding(who.funder_id.context("it is not known who submitted the grant")?))
 }
 
 /// The grant's AWS credentials, and when they expire if they were made for this call. `policy`
 /// limits those further.
 pub async fn aws_credentials(
     state: &AppState,
-    beneficiary: &str,
+    who: OnBehalf<'_>,
     secret: &SecretPayload,
     policy: Option<&Value>,
 ) -> Result<Option<(AwsCredentials, Option<i64>)>> {
     let Some(role) = &secret.aws_role else { return Ok(secret.aws.clone().map(|c| (c, None))) };
-    let binding = binding(state, beneficiary, secret).await?;
+    let binding = binding(state, who, secret).await?;
     let (creds, expires_at) = match &state.federation {
         Federation::None => anyhow::bail!("this supervisor cannot assume roles; use an access key"),
         Federation::Google { google, service_account, .. } => {
@@ -107,10 +114,10 @@ pub async fn aws_credentials(
 
 /// An access token for the grant's Google Cloud project. `scope` is ignored for uploaded keys:
 /// their tokens always have `cloud-platform`.
-pub async fn gcp_token(state: &AppState, beneficiary: &str, secret: &SecretPayload, scope: &str) -> Result<Option<GcpToken>> {
+pub async fn gcp_token(state: &AppState, who: OnBehalf<'_>, secret: &SecretPayload, scope: &str) -> Result<Option<GcpToken>> {
     let Some(credentials) = &secret.gcp else { return Ok(None) };
     let Some(to) = &credentials.federation else { return gcp::access_token(&state.http, credentials).await.map(Some) };
-    let binding = binding(state, beneficiary, secret).await?;
+    let binding = binding(state, who, secret).await?;
     let token = match &state.federation {
         Federation::Google { google, service_account, .. } => {
             core::google_id_token(&state.http, &google.token().await?, service_account, &binding).await?
@@ -129,30 +136,6 @@ async fn own_role(state: &AppState, role_arn: &str) -> Result<AwsCredentials> {
     let function = crate::aws::env_credentials()?;
     let (creds, _) = core::assume_role(&state.http, &function, role_arn, &function.region, None, None).await?;
     Ok(creds)
-}
-
-/// `GET /v1/users/{login}`: the numeric id of a GitHub user, which the funding page needs to show
-/// the funder what to trust. The page itself may only talk to the supervisor.
-pub async fn user(
-    State(state): State<Arc<AppState>>,
-    axum::Extension(crate::grants::ClientIp(ip)): axum::Extension<crate::grants::ClientIp>,
-    UrlPath(login): UrlPath<String>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let failed = |e: anyhow::Error| {
-        tracing::info!("user lookup: {e:#}");
-        (StatusCode::BAD_GATEWAY, "could not look up that GitHub user".to_string())
-    };
-    if !valid_login(&login) {
-        return Err((StatusCode::BAD_REQUEST, "not a GitHub login".into()));
-    }
-    if crate::grants::rate_limited(&state, "user", &ip).await.map_err(failed)? {
-        return Err((StatusCode::TOO_MANY_REQUESTS, "too many lookups; try again later".into()));
-    }
-    let lookup = async {
-        ensure!(!matches!(state.federation, Federation::None), "federation is not configured");
-        state.gh().await?.user_id(&login).await
-    };
-    Ok(Json(json!({"id": lookup.await.map_err(failed)?})))
 }
 
 #[cfg(test)]

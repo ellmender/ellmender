@@ -12,7 +12,7 @@ use anyhow::{bail, ensure, Context, Result};
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use ellmender_core::envelope::{Budget, Header, SupervisorKey};
+use ellmender_core::envelope::{self, Budget, Header, SupervisorKey};
 use ellmender_core::github::{parse_starting_point, Gh, StartingPoint};
 use ellmender_core::identity::FundingIdentity;
 use ellmender_core::policy::SecretPayload;
@@ -22,7 +22,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::federation;
+use crate::federation::{self, OnBehalf};
 use crate::signin::Session;
 use crate::state::AppState;
 use crate::store::{Expect, Store};
@@ -35,9 +35,15 @@ pub struct Grant {
     pub identity: FundingIdentity,
     pub audit_url: String,
     /// GitHub id of the user who submitted it and may revoke it.
-    funder_id: Option<u64>,
+    pub funder_id: Option<u64>,
     revocation_hash: Option<String>,
     pub live: Option<LiveView>,
+}
+
+impl Grant {
+    pub fn on_behalf(&self) -> OnBehalf<'_> {
+        OnBehalf { funder_id: self.funder_id, beneficiary: &self.header.beneficiaries[0] }
+    }
 }
 
 /// Where a grant's jobs upload their live transcripts, and who may read them.
@@ -62,7 +68,8 @@ struct StoredGrant {
     identity: FundingIdentity,
     audit_url: String,
     /// Lower-case, for lookups without decrypting every envelope.
-    beneficiary: String,
+    #[serde(alias = "beneficiary", deserialize_with = "envelope::one_or_many")]
+    beneficiaries: Vec<String>,
     created_at: i64,
     #[serde(default)]
     live: Option<LiveView>,
@@ -97,7 +104,7 @@ impl Grants<'_> {
             revocation_hash: grant.revocation_hash.clone(),
             identity: grant.identity.clone(),
             audit_url: grant.audit_url.clone(),
-            beneficiary: grant.header.beneficiary.to_ascii_lowercase(),
+            beneficiaries: grant.header.beneficiaries.iter().map(|b| b.to_ascii_lowercase()).collect(),
             created_at: grant.header.created_at,
             live: grant.live.clone(),
         };
@@ -123,7 +130,7 @@ impl Grants<'_> {
     /// Unexpired grants for a beneficiary, newest first.
     pub async fn for_beneficiary(&self, login: &str) -> Result<Vec<Arc<Grant>>> {
         let login = login.to_ascii_lowercase();
-        self.select(|g| g.beneficiary == login).await
+        self.select(|g| g.beneficiaries.contains(&login)).await
     }
 
     /// Unexpired grants that this GitHub user submitted, newest first.
@@ -186,7 +193,7 @@ pub struct GrantRequest {
 #[derive(Serialize)]
 pub struct GrantResponse {
     pub grant_id: String,
-    pub beneficiary: String,
+    pub beneficiaries: Vec<String>,
     /// For the browser to keep: lets it watch the grant's jobs (`live_access`). None if there is
     /// no bucket for their live transcripts.
     pub live_token: Option<String>,
@@ -300,10 +307,10 @@ const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The bucket for live transcripts in the funder's project. Without one (no Google Cloud
 /// credentials, or not the permission) the grant works all the same.
-async fn live_bucket(state: &AppState, beneficiary: &str, secret: &SecretPayload) -> Option<String> {
+async fn live_bucket(state: &AppState, who: OnBehalf<'_>, secret: &SecretPayload) -> Option<String> {
     let credentials = secret.gcp.as_ref()?;
     let bucket = async {
-        let token = federation::gcp_token(state, beneficiary, secret, gcp::SCOPE_CLOUD_PLATFORM).await?.context("no token")?;
+        let token = federation::gcp_token(state, who, secret, gcp::SCOPE_CLOUD_PLATFORM).await?.context("no token")?;
         live::ensure_bucket(&state.http, &token.access_token, &token.project_id, &credentials.zone).await
     };
     match tokio::time::timeout(LIVE_TIMEOUT, bucket).await.context("timeout").and_then(|r| r) {
@@ -316,9 +323,9 @@ async fn live_bucket(state: &AppState, beneficiary: &str, secret: &SecretPayload
 }
 
 /// Access to the live transcripts in `bucket` and nothing else, and when it expires.
-pub(crate) async fn live_access(state: &AppState, beneficiary: &str, secret: &SecretPayload, bucket: &str, access: live::Access) -> Result<(LiveAccess, i64)> {
+pub(crate) async fn live_access(state: &AppState, who: OnBehalf<'_>, secret: &SecretPayload, bucket: &str, access: live::Access) -> Result<(LiveAccess, i64)> {
     let restricted = async {
-        let token = federation::gcp_token(state, beneficiary, secret, gcp::SCOPE_CLOUD_PLATFORM).await?.context("no Google Cloud credentials")?;
+        let token = federation::gcp_token(state, who, secret, gcp::SCOPE_CLOUD_PLATFORM).await?.context("no Google Cloud credentials")?;
         Ok((live::restrict(&state.http, &token.access_token, bucket, access).await?, token.expires_at))
     };
     tokio::time::timeout(LIVE_TIMEOUT, restricted).await.context("timeout")?
@@ -331,6 +338,9 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
     opened.secret.validate(&cfg.llm)?;
     let header = opened.header;
     let secret = opened.secret;
+    ensure!(header.budget.max_compute_usd.is_some(), "the budget needs a maximum compute spend in USD: reload the funding page");
+    secret.compute_usd_per_hour(&cfg.worker)?; // known for the region
+    let who = OnBehalf { funder_id: Some(funder_id), beneficiary: &header.beneficiaries[0] };
     if let (ellmender_core::policy::LlmChoice::Chatgpt, Some(auth)) = (secret.llm, &secret.codex_auth) {
         // Workers never refresh the login, so every job must end before the access token expires.
         let usable_until = ellmender_core::chatgpt::parse(auth)?.expires_at - cfg.max_job_minutes as i64 * 60;
@@ -354,14 +364,14 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
     };
 
     // Who pays: determined before the credentials are used for anything else, then published.
-    let aws = federation::aws_credentials(state, &header.beneficiary, &secret, None).await.context("AWS credentials")?.map(|(c, _)| c);
-    let gcp_token = federation::gcp_token(state, &header.beneficiary, &secret, gcp::SCOPE_COMPUTE).await.context("GCP credentials")?;
+    let aws = federation::aws_credentials(state, who, &secret, None).await.context("AWS credentials")?.map(|(c, _)| c);
+    let gcp_token = federation::gcp_token(state, who, &secret, gcp::SCOPE_COMPUTE).await.context("GCP credentials")?;
     let model = cfg.llm.resolve(secret.model.as_deref())?;
     let funding = identity::introspect(&state.http, &secret, aws.as_ref(), gcp_token.as_ref(), model.id).await?;
 
     let record = serde_json::json!({
         "grant_id": header.grant_id,
-        "beneficiary": header.beneficiary,
+        "beneficiaries": header.beneficiaries,
         "starting_point": header.starting_point,
         "created_at": header.created_at,
         "expires_at": header.expires_at,
@@ -378,10 +388,10 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
         cfg,
         &format!("grants/{}.md", header.grant_id),
         &format!(
-            "# Grant `{}`\n\nPays for the ellmender's work on @mentions by @{} until it expires, its budget is \
+            "# Grant `{}`\n\nPays for the ellmender's work on @mentions by {} until it expires, its budget is \
              used up or it is revoked.\n\n```json\n{}\n```\n",
             header.grant_id,
-            header.beneficiary,
+            header.beneficiaries.iter().map(|b| format!("@{b}")).collect::<Vec<_>>().join(", "),
             serde_json::to_string_pretty(&record)?
         ),
         &format!("grant {}", header.grant_id),
@@ -389,7 +399,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
     .await?;
 
     let live_token = random_token();
-    let live = live_bucket(state, &header.beneficiary, &secret).await.map(|bucket| LiveView { bucket, token_hash: sha256_hex(&live_token) });
+    let live = live_bucket(state, who, &secret).await.map(|bucket| LiveView { bucket, token_hash: sha256_hex(&live_token) });
     let live_token = live.is_some().then_some(live_token);
     state
         .grants()
@@ -406,7 +416,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
             },
         )
         .await?;
-    tracing::info!(grant = %header.grant_id, beneficiary = %header.beneficiary, "grant accepted");
+    tracing::info!(grant = %header.grant_id, beneficiaries = ?header.beneficiaries, "grant accepted");
 
     let started_on = header.starting_point.clone();
     if start.is_some() {
@@ -414,7 +424,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
     }
     Ok(GrantResponse {
         grant_id: header.grant_id,
-        beneficiary: header.beneficiary,
+        beneficiaries: header.beneficiaries,
         live_token,
         expires_at: header.expires_at,
         funding_identity: funding,
@@ -427,7 +437,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
 #[derive(Debug, Serialize)]
 pub struct GrantSummary {
     pub grant_id: String,
-    pub beneficiary: String,
+    pub beneficiaries: Vec<String>,
     pub created_at: i64,
     pub expires_at: i64,
     pub budget: Budget,
@@ -446,7 +456,7 @@ pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Api
             .iter()
             .map(|g| GrantSummary {
                 grant_id: g.header.grant_id.clone(),
-                beneficiary: g.header.beneficiary.clone(),
+                beneficiaries: g.header.beneficiaries.clone(),
                 created_at: g.header.created_at,
                 expires_at: g.header.expires_at,
                 budget: g.header.budget.clone(),
@@ -506,14 +516,13 @@ pub async fn live(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
     let Some(view) = grant.live.as_ref().filter(|l| has_token(&headers, &l.token_hash)) else {
         return Err((StatusCode::FORBIDDEN, "no access to this grant's live transcripts".into()));
     };
-    let (access, expires_at) = live_access(&state, &grant.header.beneficiary, &grant.secret, &view.bucket, live::Access::Read).await.map_err(unavailable)?;
+    let (access, expires_at) = live_access(&state, grant.on_behalf(), &grant.secret, &view.bucket, live::Access::Read).await.map_err(unavailable)?;
     Ok(Json(LiveResponse { access, expires_at }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ellmender_core::envelope;
     use ellmender_core::identity::ProviderIdentity;
     use ellmender_core::policy::{AwsCredentials, ComputeChoice, LlmChoice};
 
@@ -544,12 +553,12 @@ mod tests {
             v: 1,
             kid: String::new(),
             epk: String::new(),
-            beneficiary: beneficiary.into(),
+            beneficiaries: vec![beneficiary.into(), "Carol".into()],
             starting_point: None,
             grant_id: grant_id.into(),
             created_at,
             expires_at,
-            budget: Budget { max_llm_usd: 5.0, max_compute_hours: 1.0 },
+            budget: Budget { max_llm_usd: 5.0, max_compute_usd: Some(1.0), max_compute_hours: None },
             spot: true,
         };
         let secret = SecretPayload {
@@ -654,6 +663,7 @@ mod tests {
         let stored = r#"{"envelope":"e","revocation_hash":"ab","identity":{"llm":{"provider":"aws","account_id":"1"},"compute":{"provider":"aws","account_id":"1"}},"audit_url":"u","beneficiary":"alice","created_at":1}"#;
         let g: StoredGrant = serde_json::from_str(stored).unwrap();
         assert_eq!((g.funder_id, g.revocation_hash.as_deref()), (None, Some("ab")));
+        assert_eq!(g.beneficiaries, ["alice"]);
     }
 
     #[tokio::test]
@@ -673,6 +683,7 @@ mod tests {
         assert!(grants.insert(&older, grant(&key, &older, "tok")).await.is_err(), "ids are unique");
         let a = grants.for_beneficiary("ALICE").await.unwrap();
         assert_eq!(a.iter().map(|g| g.header.grant_id.chars().next().unwrap()).collect::<String>(), "ba", "newest first");
+        assert_eq!(grants.for_beneficiary("carol").await.unwrap().len(), 3, "every beneficiary is found");
 
         grants.remove(&"a".repeat(32)).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
