@@ -26,7 +26,7 @@ variable "config" {
   EOT
   type        = string
   validation {
-    condition     = !can(regex("(?m)^\\s*(public_url|listen|state_dir|github_app_key_file|github_webhook_secret_file|envelope_key_file|pypi_token_file|testpypi_token_file|npm_token_file)\\s*=", var.config))
+    condition     = !can(regex("(?m)^\\s*(public_url|listen|state_dir|github_app_key_file|github_webhook_secret_file|envelope_key_file|pypi_token_file|testpypi_token_file|npm_token_file|github_oauth_client_secret_file)\\s*=", var.config))
     error_message = "Remove public_url, listen, state_dir and the *_file settings from config."
   }
 }
@@ -65,6 +65,22 @@ variable "npm_token_secret" {
 
 variable "npm_token_ready" {
   description = "False while npm_token_secret has no version: the secret is then created but not mounted."
+  type        = bool
+  default     = true
+}
+
+variable "oauth_client_secret" {
+  description = <<-EOT
+    Secret Manager secret id of the client secret of the OAuth app that funders sign in with,
+    mounted as github_oauth_client_secret_file; `config` must then set github_oauth_client_id.
+    Null: nobody can submit grants. The module creates the secret; add its value out of band.
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "oauth_client_secret_ready" {
+  description = "False while oauth_client_secret has no version: the secret is then created but not mounted."
   type        = bool
   default     = true
 }

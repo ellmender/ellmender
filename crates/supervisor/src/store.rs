@@ -86,6 +86,15 @@ impl Store {
         }
     }
 
+    /// Delete the expired items of a partition where that does not happen by itself: DynamoDB
+    /// has a TTL, and the file is rewritten without them.
+    pub async fn purge(&self, pk: &str) -> Result<()> {
+        match self {
+            Store::File(_) | Store::Dynamo(_) => Ok(()),
+            Store::Gcs(s) => s.purge(pk).await,
+        }
+    }
+
     /// Atomically add one to a counter and return the new count.
     pub async fn incr(&self, pk: &str, sk: &str, expires_at: i64) -> Result<u64> {
         match self {
@@ -328,11 +337,13 @@ impl DynamoStore {
 
 /// Cloud Storage: one object per item, named `<pk>/<hex(sk)>`, holding `{"v": value, "exp": …}`.
 /// The object generation is the version; conditional writes use `ifGenerationMatch` (0: must not
-/// exist). Expired objects count as absent and are overwritten conditionally; a bucket lifecycle
-/// rule deletes old objects.
+/// exist). Expired objects count as absent and are overwritten conditionally. `purge` deletes
+/// them, and a bucket lifecycle rule what it is not used for.
 pub struct GcsStore {
     google: std::sync::Arc<Google>,
     bucket: String,
+    /// `GCS`, except in tests.
+    api: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -361,12 +372,12 @@ impl GcsStore {
             bucket.len() >= 3 && bucket.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c)),
             "bad bucket name"
         );
-        Ok(Self { google, bucket })
+        Ok(Self { google, bucket, api: GCS.into() })
     }
 
     /// The raw object, expired or not: (item, generation).
     async fn read(&self, name: &str) -> Result<Option<(GcsItem, u64)>> {
-        let url = format!("{GCS}/storage/v1/b/{}/o/{}?alt=media", self.bucket, pct(name));
+        let url = format!("{}/storage/v1/b/{}/o/{}?alt=media", self.api, self.bucket, pct(name));
         let resp = self.google.http.get(url).bearer_auth(self.google.token().await?).send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -384,7 +395,8 @@ impl GcsStore {
     /// Upload if the object is at `generation` (0: absent); `Ok(false)` if it was not.
     async fn write(&self, name: &str, item: &GcsItem, generation: u64) -> Result<bool> {
         let url = format!(
-            "{GCS}/upload/storage/v1/b/{}/o?uploadType=media&name={}&ifGenerationMatch={generation}",
+            "{}/upload/storage/v1/b/{}/o?uploadType=media&name={}&ifGenerationMatch={generation}",
+            self.api,
             self.bucket,
             pct(name)
         );
@@ -423,19 +435,40 @@ impl GcsStore {
     }
 
     async fn delete(&self, pk: &str, sk: &str) -> Result<()> {
-        let url = format!("{GCS}/storage/v1/b/{}/o/{}", self.bucket, pct(&gcs_name(pk, sk)));
+        self.delete_object(&gcs_name(pk, sk), None).await
+    }
+
+    /// Delete an object, if it is still at `generation`.
+    async fn delete_object(&self, name: &str, generation: Option<u64>) -> Result<()> {
+        let mut url = format!("{}/storage/v1/b/{}/o/{}", self.api, self.bucket, pct(name));
+        if let Some(g) = generation {
+            url.push_str(&format!("?ifGenerationMatch={g}"));
+        }
         let resp = self.google.http.delete(url).bearer_auth(self.google.token().await?).send().await?;
-        if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
+        // 412: it was replaced in the meantime, so it is not the one to delete.
+        if !resp.status().is_success() && !matches!(resp.status().as_u16(), 404 | 412) {
             return Err(anyhow!("GCS delete {}", resp.status()));
         }
         Ok(())
     }
 
-    async fn query(&self, pk: &str) -> Result<Vec<(String, Item)>> {
+    async fn purge(&self, pk: &str) -> Result<()> {
+        for name in self.names(pk).await? {
+            if let Some((item, generation)) = self.read(&name).await? {
+                if item.exp.is_some_and(|e| e <= now_unix()) {
+                    self.delete_object(&name, Some(generation)).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The names of all objects of a partition, expired or not.
+    async fn names(&self, pk: &str) -> Result<Vec<String>> {
         let mut names = Vec::new();
         let mut page: Option<String> = None;
         loop {
-            let mut url = format!("{GCS}/storage/v1/b/{}/o?prefix={}&fields=items(name),nextPageToken", self.bucket, pct(&format!("{pk}/")));
+            let mut url = format!("{}/storage/v1/b/{}/o?prefix={}&fields=items(name),nextPageToken", self.api, self.bucket, pct(&format!("{pk}/")));
             if let Some(p) = &page {
                 url.push_str(&format!("&pageToken={}", pct(p)));
             }
@@ -450,8 +483,12 @@ impl GcsStore {
                 None => break,
             }
         }
+        Ok(names)
+    }
+
+    async fn query(&self, pk: &str) -> Result<Vec<(String, Item)>> {
         let mut out = Vec::new();
-        for name in names {
+        for name in self.names(pk).await? {
             let Some(sk) = name.strip_prefix(&format!("{pk}/")).and_then(|h| hex::decode(h).ok()).and_then(|b| String::from_utf8(b).ok()) else {
                 continue;
             };
@@ -521,6 +558,41 @@ impl StateCipher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn purge_deletes_only_expired_objects() {
+        use axum::extract::{Path, Query, State};
+        use axum::routing::get;
+        use std::collections::HashMap;
+        type Objects = std::sync::Arc<std::sync::Mutex<BTreeMap<String, String>>>;
+        let now = now_unix();
+        let object = |exp: Option<i64>| serde_json::to_string(&GcsItem { v: "x".into(), exp }).unwrap();
+        let objects: Objects = Default::default();
+        for (pk, sk, exp) in [("grant", "old", Some(now - 1)), ("grant", "new", Some(now + 60)), ("grant", "always", None), ("job", "old", Some(now - 1))] {
+            objects.lock().unwrap().insert(gcs_name(pk, sk), object(exp));
+        }
+        let gcs = axum::Router::new()
+            .route("/storage/v1/b/bucket/o", get(|State(o): State<Objects>, Query(q): Query<HashMap<String, String>>| async move {
+                let items: Vec<_> = o.lock().unwrap().keys().filter(|n| n.starts_with(&q["prefix"])).map(|n| json!({"name": n})).collect();
+                axum::Json(json!({"items": items}))
+            }))
+            .route("/storage/v1/b/bucket/o/:name", get(|State(o): State<Objects>, Path(name): Path<String>| async move {
+                ([("x-goog-generation", "5")], o.lock().unwrap()[&name].clone())
+            }).delete(|State(o): State<Objects>, Path(name): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
+                assert_eq!(q["ifGenerationMatch"], "5");
+                o.lock().unwrap().remove(&name);
+            }))
+            .with_state(objects.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, gcs).await.unwrap() });
+        let google = std::sync::Arc::new(Google::with_token(reqwest::Client::new(), "t"));
+        let store = Store::Gcs(GcsStore { google, bucket: "bucket".into(), api });
+        store.purge("grant").await.unwrap();
+        let mut left = vec![gcs_name("grant", "new"), gcs_name("grant", "always"), gcs_name("job", "old")];
+        left.sort();
+        assert_eq!(objects.lock().unwrap().keys().cloned().collect::<Vec<_>>(), left);
+    }
 
     #[tokio::test]
     async fn file_store_semantics() {

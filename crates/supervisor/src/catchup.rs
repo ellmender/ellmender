@@ -117,6 +117,12 @@ pub async fn run_if_due(state: &Arc<AppState>) -> Result<()> {
     if !state.store.put("catchup", "state", &serde_json::to_string(&cs)?, expect, None).await? {
         return Ok(()); // another instance is on it
     }
+    // Not webhooks, but due as often: ended grants, and counters with IP addresses in their names.
+    for pk in ["grant", "rate"] {
+        if let Err(e) = state.store.purge(pk).await {
+            tracing::warn!("deleting expired items ({pk}): {e:#}");
+        }
+    }
     run_once(state, since, &mut cs.attempts).await?;
     // Remember our redelivery requests; losing this update only means a possible extra retry.
     if let Some(i) = state.store.get("catchup", "state").await? {

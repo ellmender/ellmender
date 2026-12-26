@@ -80,6 +80,10 @@ module "supervisor" {
   testpypi_token_secret = "ellmender-pypi-test"
   # The npm access token (docs/OPERATOR_GUIDE.md, 3b).
   npm_token_secret = "ellmender-npm-token"
+  # The OAuth app that funders sign in with (docs/OPERATOR_GUIDE.md, 1). Once the secret has a value
+  # and config.toml has github_oauth_client_id, remove the second line.
+  oauth_client_secret       = "ellmender-oauth-client-secret"
+  oauth_client_secret_ready = false
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1

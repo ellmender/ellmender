@@ -5,8 +5,8 @@
 # * Cloud Tasks queue: the http service enqueues tasks for the tasks service.
 # * Cloud Scheduler: {"kind":"tick"} to the tasks service every minute.
 # * Cloud Storage bucket: the state store (grants, encrypted job records, locks, counters).
-# * Secret Manager: the three secrets (values added out of band), the optional PyPI,
-#   TestPyPI and npm tokens, and the configuration, mounted into the containers as files.
+# * Secret Manager: the three secrets (values added out of band), the secret of the OAuth app that
+#   funders sign in with, the optional PyPI, TestPyPI and npm tokens, and the configuration, mounted into the containers as files.
 #
 # The public URL is Cloud Run's deterministic service URL, so the configuration can contain it
 # without a dependency cycle.
@@ -50,13 +50,18 @@ locals {
   npm_files = var.npm_token_secret == null ? {} : {
     npm_token = { secret = var.npm_token_secret, dir = "/secrets/npm", file = "token" }
   }
-  secret_files = merge(local.base_secret_files, local.pypi_files, local.testpypi_files, local.npm_files)
+  # Likewise the client secret of the OAuth app.
+  oauth_files = var.oauth_client_secret == null ? {} : {
+    oauth_client_secret = { secret = var.oauth_client_secret, dir = "/secrets/oauth", file = "secret" }
+  }
+  secret_files = merge(local.base_secret_files, local.pypi_files, local.testpypi_files, local.npm_files, local.oauth_files)
   # Cloud Run cannot mount a secret that has no version yet.
   mounted_files = merge(
     local.base_secret_files,
     var.pypi_token_ready ? local.pypi_files : {},
     local.testpypi_files,
     var.npm_token_ready ? local.npm_files : {},
+    var.oauth_client_secret_ready ? local.oauth_files : {},
   )
 
   config = join("\n", [
@@ -67,6 +72,7 @@ locals {
     !contains(keys(local.mounted_files), "pypi_org_token") ? "" : "pypi_token_file = \"${local.pypi_files.pypi_org_token.dir}/${local.pypi_files.pypi_org_token.file}\"",
     var.testpypi_token_secret == null ? "" : "testpypi_token_file = \"${local.testpypi_files.testpypi_token.dir}/${local.testpypi_files.testpypi_token.file}\"",
     !contains(keys(local.mounted_files), "npm_token") ? "" : "npm_token_file = \"${local.npm_files.npm_token.dir}/${local.npm_files.npm_token.file}\"",
+    !contains(keys(local.mounted_files), "oauth_client_secret") ? "" : "github_oauth_client_secret_file = \"${local.oauth_files.oauth_client_secret.dir}/${local.oauth_files.oauth_client_secret.file}\"",
     var.config,
   ])
 }

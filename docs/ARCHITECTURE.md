@@ -42,8 +42,7 @@
      `openai-organization` header of a minimal Responses API request for OpenAI. This is the first use of the
      credentials;
    * publishes `grants/<id>.md` in the audit repository, stores the still-encrypted envelope in
-     the state store and returns the grant id and a random revocation token, of
-     which only the SHA-256 is stored;
+     the state store together with the funder's GitHub id, and returns the grant id;
    * starts a job at the starting point, if there is one.
 2. **Request.** The beneficiary mentions the ellmender (`@ellmender` as a whole word) in an issue,
    PR or discussion of a public repository of the organization. A mention by someone without a
@@ -266,7 +265,7 @@ future worker token. The requester gets an acknowledgement and the operator is m
   choice (GCP Confidential Space needs N2D / C2D / C3 and a container launcher), so they are not
   used.
 * **Small supervisor state.** The store holds only active grants (envelopes still encrypted to
-  its key, deleted at expiry or revocation), in-flight jobs and short-lived bookkeeping. Losing it
+  its key, deleted at expiry or revocation, with the funder's GitHub id), in-flight jobs and short-lived bookkeeping. Losing it
   loses in-flight jobs (their VMs time out by themselves) and active grants (funders submit them
   again). Everything else is on GitHub and in the keys.
 * **Lambda instead of a server.** Workers need a cloud with attested VMs (GCP Shielded VM, AWS
@@ -274,6 +273,14 @@ future worker token. The requester gets an acknowledgement and the operator is m
   clouds anyway. The supervisor only receives webhooks and makes API calls, so a function URL
   removes the server, the domain and the TLS certificate from the operator's work, and costs
   next to nothing at idle. Server mode remains for local development.
+* **Sign-in without accounts** (`signin.rs`). Funders sign in with GitHub so that they can revoke a grant
+  without having kept anything. The supervisor stores no users and no sessions, only the funder's numeric
+  id (a login can pass to somebody else) in each grant. It is not in the public record. The session is
+  a token encrypted with a key derived from the envelope key; the browser tab keeps it, and it
+  ends after 8 hours. GitHub has no public OAuth clients: its token endpoint requires the client
+  secret and sends no CORS headers. So the page takes the code (with PKCE) and the supervisor exchanges
+  it, which works from any origin and needs no cookies. The OAuth app is separate from the GitHub App and
+  requests no scopes.
 * **Grants for a beneficiary instead of accounts or envelopes in comments.** There is no sign-up
   and no payment processing. Binding a grant to a GitHub login makes the check on each mention
   trivial ("does the author hold a grant?"), keeps encrypted credentials out of public threads,

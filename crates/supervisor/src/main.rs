@@ -21,6 +21,7 @@ mod jobs;
 mod npm;
 mod org_actions;
 mod pypi;
+mod signin;
 mod state;
 mod store;
 mod takedown;
@@ -68,7 +69,8 @@ enum Cmd {
         endpoint: Option<String>,
     },
     /// Encrypt a grant envelope from the command line (alternative to the funding page). Submit
-    /// it with `curl -X POST <public_url>/v1/grants -H 'content-type: application/json' -d '{"envelope":"…"}'`.
+    /// it with `curl -X POST <public_url>/v1/grants -H 'authorization: Bearer <session>' -H 'content-type: application/json'
+    /// -d '{"envelope":"…"}'`. The session is `token` in what `POST /v1/session` answers when you sign in on the funding page.
     Seal {
         /// Public key document (site/supervisor-key.json).
         #[arg(long)]
@@ -285,6 +287,10 @@ fn build_state(
     let app = ellmender_core::github::App::new(http.clone(), cfg.github_app_id, cfg.org.clone(), &secrets.github_app_key)?;
     tracing::info!(kid = %key.kid(), constitution = %ellmender_core::prompt::constitution_sha256(), "supervisor starting");
     let cipher = store::StateCipher::new(key.state_key());
+    let sign_in = signin::SignIn::new(cfg.github_oauth_client_id.as_deref(), secrets.oauth_client_secret)?;
+    if sign_in.is_none() {
+        tracing::warn!("no OAuth app configured: funders cannot sign in, so no grants can be submitted");
+    }
     Ok(Arc::new(state::AppState {
         cfg,
         key,
@@ -292,6 +298,7 @@ fn build_state(
         pypi_token: secrets.pypi_token,
         testpypi_token: secrets.testpypi_token,
         npm_token: secrets.npm_token,
+        sign_in,
         app,
         http,
         store,
@@ -309,7 +316,8 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
     let public_key = key_document(&state.key, Some(&state.cfg.public_url));
     // What the funding page offers: the pinned model and the accepted billing paths.
     let models: Vec<_> = state.cfg.llm.models.iter().map(|m| serde_json::json!({"id": m, "providers": state.cfg.llm.allowed(m)})).collect();
-    let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "federation": state.federation.describe()});
+    let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "federation": state.federation.describe(),
+        "sign_in": state.sign_in.as_ref().map(|s| s.describe(&state.cfg.funding_page))});
     let funding_key = public_key.clone();
     let funding_html = include_str!("../../../site/index.html").replace(" __SUPERVISOR_ORIGIN__", "");
     let funding_page = axum::Router::new()
@@ -322,11 +330,13 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
         .route("/fund/style.css", get(|| async { ([("content-type", "text/css; charset=utf-8")], include_str!("../../../site/style.css")) }))
         .route("/fund/app.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/app.js")) }))
         .route("/fund/envelope.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/envelope.js")) }))
+        .route("/fund/signin.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/signin.js")) }))
         .route("/fund/federation.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/federation.js")) }));
     let grant_api = axum::Router::new()
         .route("/v1/policy", get(move || async move { axum::Json(policy) }))
         .route("/v1/users/:login", get(federation::user))
-        .route("/v1/grants", post(grants::create))
+        .route("/v1/session", post(signin::create))
+        .route("/v1/grants", post(grants::create).get(grants::list))
         .route("/v1/grants/:id", axum::routing::delete(grants::revoke))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(grants::client_ip_layer))

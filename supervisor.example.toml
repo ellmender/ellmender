@@ -24,6 +24,10 @@ github_app_id = 123456
 github_app_key_file = "secrets/github-app.pem"
 github_webhook_secret_file = "secrets/webhook-secret"
 envelope_key_file = "secrets/envelope.key"
+# The OAuth app that funders sign in with (docs/OPERATOR_GUIDE.md, 1). Without it, nobody can
+# submit grants. Its callback URL is funding_page.
+# github_oauth_client_id = "Ov23…"
+# github_oauth_client_secret_file = "secrets/oauth-client-secret"
 
 takedown_action = "make_private"   # make_private | archive | notify_operator
 max_job_minutes = 180

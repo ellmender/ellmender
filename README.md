@@ -63,8 +63,9 @@ sequenceDiagram
   a static page encrypts the funder's credentials in the browser (X25519 + HKDF-SHA256 +
   AES-256-GCM, WebCrypto only) and sends them to the supervisor's single funding endpoint. The
   authenticated header names the **beneficiary** (a GitHub login), an optional starting point, an
-  expiry and a budget. Every @mention by the beneficiary starts work. Grants can be revoked with a
-  token shown once.
+  expiry and a budget. Every @mention by the beneficiary starts work. Funders sign in with
+  GitHub, so that they can list and revoke their grants. There are no accounts: a grant holds its
+  funder's numeric GitHub id, unpublished, and is deleted when it ends.
 * **Hard rules in code** (`crates/core/src/policy.rs`): the operator lists the models jobs may use
   (`[llm] models`, from a catalog of frontier models compiled into supervisor and worker:
   currently `claude-opus-5-5` and `gpt-6.2-sol`) and which billing paths funders may pay
