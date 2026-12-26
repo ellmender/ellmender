@@ -233,6 +233,9 @@ pub struct Credentials {
     pub github_repos: Vec<String>,
     /// Installation token that can only write to the transcripts repository.
     pub transcripts_token: String,
+    /// For proposing changes to the ellmender itself, if this instance allows that.
+    #[serde(default)]
+    pub source: Option<SourceAccess>,
     /// Only for LLM access that expires within a job (Vertex); replaces [`JobSpec::llm`].
     #[serde(default)]
     pub llm: Option<LlmAccess>,
@@ -241,6 +244,16 @@ pub struct Credentials {
     pub live: Option<crate::live::LiveAccess>,
     /// UNIX time at which the first of them expires.
     pub expires_at: i64,
+}
+
+/// The ellmender's own source: jobs push to a fork of it, and open pull requests that a human merges.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SourceAccess {
+    /// Installation token for `repo` only, with `App::source_permissions`.
+    pub token: String,
+    /// Names within the organization. `fork` is one of the job's `github_repos`.
+    pub repo: String,
+    pub fork: String,
 }
 
 /// Envelope used on the wire for sealed worker requests.

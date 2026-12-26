@@ -7,7 +7,9 @@ mention = "@ellmender"
 audit_repo = "audit"
 transcripts_repo = "transcripts"
 legal_repo = "legal"
-source_repo = "ellmender"             # ellmender's source and worker releases (never writable by jobs)
+source_repo = "ellmender"             # ellmender's source and worker releases (jobs can never push to it)
+# Fork of source_repo from which jobs may open pull requests to it (docs/OPERATOR_GUIDE.md, "Working on itself").
+# source_fork = "ellmender-fork"
 operator_login = "your-github-login"
 funding_page = "https://ellmender-supervisor.github.io/"
 # Origin allowed to call /v1/grants from the browser; defaults to the origin of funding_page.

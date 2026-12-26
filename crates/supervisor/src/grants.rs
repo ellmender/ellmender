@@ -288,7 +288,7 @@ pub async fn create(
 async fn validate_starting_point(state: &AppState, gh: &Gh, url: &str) -> Result<StartingPoint> {
     let sp = parse_starting_point(url, &state.cfg.org)?;
     let name = sp.repo.split('/').nth(1).unwrap_or_default();
-    ensure!(!state.cfg.reserved_repos().iter().any(|r| r.eq_ignore_ascii_case(name)), "that repository cannot be a starting point");
+    ensure!(state.cfg.may_start_in(name), "that repository cannot be a starting point");
     let repo = gh.repo(&sp.repo).await.context("starting point repository not found")?;
     ensure!(repo["private"] == false, "the starting point must be in a public repository");
     gh.thread(&sp.repo, &sp.thread).await.context("starting point thread not found")?;

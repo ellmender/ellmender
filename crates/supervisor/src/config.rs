@@ -44,9 +44,13 @@ pub struct Config {
     #[serde(default = "default_legal_repo")]
     pub legal_repo: String,
     /// Repository (inside `org`) holding ellmender's own source and the worker releases that
-    /// worker VMs download. Jobs never get write access to it.
+    /// worker VMs download. Jobs can never push to it, merge or release.
     #[serde(default = "default_source_repo")]
     pub source_repo: String,
+    /// Fork of `source_repo` (inside `org`) that jobs may push to. If set, jobs can open pull requests
+    /// from it to `source_repo` and comment there, and grants can start there.
+    #[serde(default)]
+    pub source_fork: Option<String>,
     /// GitHub login of the human operator, notified on legal requests.
     pub operator_login: String,
     /// Where funders create grants.
@@ -203,7 +207,13 @@ impl Config {
         self.viewer_url.as_ref().map(|u| format!("{}/?job={dir}", u.trim_end_matches('/')))
     }
 
-    /// Repositories that the agent must never receive write access to.
+    /// Whether a grant's starting point may be in this repository of the organization.
+    pub fn may_start_in(&self, name: &str) -> bool {
+        (self.source_fork.is_some() && name.eq_ignore_ascii_case(&self.source_repo))
+            || !self.reserved_repos().iter().any(|r| r.eq_ignore_ascii_case(name))
+    }
+
+    /// Repositories whose contents the agent must never be able to write.
     pub fn reserved_repos(&self) -> Vec<String> {
         let mut repos = vec![self.audit_repo.clone(), self.transcripts_repo.clone(), self.legal_repo.clone(), self.source_repo.clone(), ".github".into()];
         // It builds whatever it is asked to; only the supervisor may change its workflows.
@@ -292,6 +302,11 @@ mod tests {
         assert_eq!(cfg.viewer_job_url("jobs/d").unwrap(), "https://ellmender.github.io/ellmender/?job=jobs/d");
         // Jobs must never be able to publish the worker that later jobs download.
         assert!(cfg.reserved_repos().contains(&"ellmender".to_string()));
+        // They change it only through pull requests from a fork.
+        assert!(!cfg.reserved_repos().contains(cfg.source_fork.as_ref().unwrap()));
+        assert!(cfg.may_start_in("Ellmender") && cfg.may_start_in("proposals") && !cfg.may_start_in("audit"));
+        let without = super::Config::parse(&rendered.replace("source_fork", "# source_fork")).unwrap();
+        assert!(!without.may_start_in("ellmender"));
         // Nor rewrite transcripts with the agent's tools.
         assert!(cfg.reserved_repos().contains(&"transcripts".to_string()));
         // Nor change what the dists workflow builds.

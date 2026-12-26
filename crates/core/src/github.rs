@@ -136,6 +136,19 @@ impl App {
         })
     }
 
+    /// For the ellmender's own source, where jobs only propose changes. `contents: write` would
+    /// also allow merging, and publishing releases, which every worker VM runs.
+    pub fn source_permissions() -> Value {
+        json!({
+            "contents": "read",
+            "issues": "write",
+            "pull_requests": "write",
+            "metadata": "read",
+            "checks": "read",
+            "actions": "read",
+        })
+    }
+
     /// For writing a job's transcript.
     pub fn transcript_permissions() -> Value {
         json!({"contents": "write", "metadata": "read"})

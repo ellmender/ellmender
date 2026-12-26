@@ -157,6 +157,20 @@ account-level trusted publishing as the replacement.
 the same checks to a local `npm pack` tarball and publishes it. npm has no test registry, but
 `--registry` accepts a local one such as Verdaccio.
 
+## 3c. Working on itself (optional)
+
+With `source_fork`, jobs can propose changes to the ellmender itself:
+
+1. Fork the source repository into the same organization under another name, e.g. `ellmender-fork`
+   (`POST /repos/<org>/<source_repo>/forks` with `organization` and `name`), and set `source_fork` to that name.
+2. Ask for changes in issues and pull requests of the source repository, or anywhere else. Jobs push to
+   the fork and open pull requests to the source repository, but cannot merge them.
+3. Review these pull requests as you would a stranger's, because this review is all that protects the
+   ellmender from a manipulated job. Look hardest at workflows, `deploy/`, attestation, token permissions
+   and `reserved_repos`. Never add a workflow with `pull_request_target`. To ask for changes, mention the
+   ellmender in an ordinary comment on the pull request: comments of a review do not start jobs.
+4. Merging deploys neither the worker nor the supervisor, but it does publish `viewer/`.
+
 ## 4. Constitution changes
 
 The constitution is compiled into both binaries, and its hash is published with every job.

@@ -26,6 +26,8 @@ struct GitHub {
     files: HashMap<String, String>,
     comments: Vec<String>,
     archived: usize,
+    /// The bodies of the requests for tokens.
+    tokens: Vec<Value>,
     /// The next request with this method whose path contains this text fails; if the flag is set,
     /// after it took effect.
     fail: Option<(&'static str, &'static str, bool)>,
@@ -49,7 +51,10 @@ async fn answer(State(gh): State<Shared>, req: Request) -> (StatusCode, Json<Val
     let b64 = base64::engine::general_purpose::STANDARD;
     let (status, reply) = match (method.as_str(), path.as_str()) {
         (_, p) if p.ends_with("/installation") => (200, json!({"id": 1})),
-        (_, p) if p.ends_with("/access_tokens") => (201, json!({"token": "t", "expires_at": "2099-01-01T00:00:00Z"})),
+        (_, p) if p.ends_with("/access_tokens") => {
+            gh.tokens.push(body);
+            (201, json!({"token": "t", "expires_at": "2099-01-01T00:00:00Z"}))
+        }
         ("GET", p) if p.ends_with("/repos") => (200, json!([{"name": "foo", "archived": false}])),
         ("GET", p) if p.ends_with("/comments") => {
             let list = gh.comments.iter().enumerate();
@@ -235,6 +240,30 @@ async fn only_the_same_proxy_can_attest_again() {
     // When something else fails, the worker is asked to try again.
     s.github.lock().unwrap().fail = Some(("GET", "/repos", false));
     assert_eq!(hello(&s, &id, &key).await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn jobs_can_only_propose_changes_to_the_source() {
+    for (fork, offered) in [(None, false), (Some("missing"), false), (Some("Foo"), true)] {
+        let mut s = setup().await;
+        Arc::get_mut(&mut s.state).unwrap().cfg.source_fork = fork.map(str::to_owned);
+        run_queued(&s.state, mention(&s.state), None).await.unwrap();
+        let id = jobs::list(&s.state).await.unwrap()[0].id.clone();
+        let (_, spec) = hello(&s, &id, &WorkerKey::generate()).await.unwrap();
+        let source = spec.credentials.source.map(|a| (a.repo, a.fork));
+        assert_eq!(source, offered.then(|| ("ellmender".into(), "foo".into())), "{fork:?}");
+        let gh = s.github.lock().unwrap();
+        // Tokens without restrictions are the supervisor's own.
+        let tokens: Vec<_> = gh.tokens.iter().filter(|t| t["repositories"].as_array().is_some_and(|r| r.contains(&json!("ellmender")))).collect();
+        assert_eq!(tokens.len(), offered as usize, "{fork:?}");
+        for t in tokens {
+            assert_eq!(t["repositories"], json!(["ellmender"]));
+            assert_eq!(t["permissions"]["contents"], "read");
+            for absent in ["workflows", "administration"] {
+                assert!(t["permissions"][absent].is_null(), "{absent}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

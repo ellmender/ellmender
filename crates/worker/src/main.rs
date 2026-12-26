@@ -23,7 +23,7 @@ use base64::Engine;
 use clap::Parser;
 use ellmender_core::compute::Role;
 use ellmender_core::llm::{LlmClient, LlmCredentials, Message};
-use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, OrgAction, Report, ReportAck, ReportKind, SandboxSpec};
+use ellmender_core::protocol::{Hello, HelloResponse, JobSpec, OrgAction, Report, ReportAck, ReportKind, SandboxSpec, SourceAccess};
 use ellmender_core::seal::{binding_nonce, Direction, Session, WorkerKey};
 use ellmender_core::{now_unix, prompt, transcript};
 use serde_json::{json, Value};
@@ -198,7 +198,8 @@ async fn run(
         spec.thread.kind,
         spec.thread.number,
         spec.repo,
-    ) + &resume;
+    ) + &spec.credentials.source.as_ref().map(|s| own_source(&spec.org, s)).unwrap_or_default()
+        + &resume;
     if matches!(spec.llm.creds, LlmCredentials::Chatgpt { .. }) {
         let exe = std::env::current_exe()?;
         let out = codex::run(&exe, sup, &spec, &system, &kickoff, &cli.workdir, &mut tb, journal).await?;
@@ -316,6 +317,22 @@ fn say(messages: &mut Vec<Message>, journal: &mut Journal, role: &str, content: 
     let index = journal.push(json!({"role": role, "content": content.clone()}));
     messages.push(Message { role: role.into(), content });
     index
+}
+
+/// How a job changes the ellmender itself. The token for the source repository enforces it.
+fn own_source(org: &str, s: &SourceAccess) -> String {
+    let SourceAccess { repo, fork, .. } = s;
+    format!(
+        "\n\n`{org}/{repo}` is your own source code. There you can only open and update pull requests, review, and \
+         comment on issues; you cannot push, merge or release. If this job is to change it, work in its fork `{org}/{fork}`: \
+         first bring the fork up to date (POST /repos/{org}/{fork}/merge-upstream with body {{\"branch\": \"<default branch>\"}}), \
+         then clone the fork, push a new branch to it, and open the pull request with POST /repos/{org}/{repo}/pulls and \
+         \"head\": \"{org}:<branch>\", \"head_repo\": \"{org}/{fork}\", \"maintainer_can_modify\": false (GitHub refuses it \
+         otherwise). Never merge anything into the fork's default branch; it only \
+         follows `{org}/{repo}`. A human reviews and merges these pull requests, so finish when yours is ready and its \
+         checks pass; do not wait for the merge. Point out changes to permissions, attestation, deployment or workflows \
+         in its description."
+    )
 }
 
 /// Publish the rest of the transcript, as far as the model acknowledged it, and report. Without a

@@ -123,6 +123,9 @@
      never to repository settings. Direct writes to the default branch of a maintained repository
      (contents, git refs, merges) are allowed on the same terms, including merging pull requests
      the ellmender did not author: maintaining the project includes merging contributors' work.
+     For the ellmender's own source these calls use a separate token (`App::source_permissions`) that
+     can write issues and pull requests, but not contents. Changes are pushed to a fork
+     (`source_fork`) and proposed from there; a human merges them.
    * Commit messages end with `Ellmender-Transcript: <URL of the job's transcript folder>`, which
      leads from a commit to the session that made it. In clones, a `prepare-commit-msg` hook adds
      the line; to calls of `github` that create a commit (merges, file changes), the proxy adds it.
@@ -172,8 +175,8 @@
       There is none yet for funders with only AWS credentials.
     * **Reports** carry org actions with the usage so far, and the final result. The supervisor
       executes the actions and enforces the budget.
-    * **Short-lived credentials** (two GitHub tokens, for the job's repositories and for
-      `transcripts`, and the access token of Vertex-funded jobs): the proxy asks for new ones
+    * **Short-lived credentials** (GitHub tokens for the job's repositories, for
+      `transcripts` and, with `source_fork`, for the ellmender's source, and the access token of Vertex-funded jobs): the proxy asks for new ones
       (`/v1/worker/credentials`) when it is about to use credentials with less than 10 minutes
       left, and after an org action, which may have changed the job's repositories.
 11. **Org actions** (`org_actions.rs`) are checked in code. A fork needs a public upstream with a

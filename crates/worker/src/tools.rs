@@ -18,7 +18,7 @@ use crate::journal::REDACT;
 use crate::push;
 use crate::sandbox::client::{CallError, Client};
 use crate::sandbox::{truncate, Call, Output};
-use crate::supervisor::Supervisor;
+use crate::supervisor::{is_source, Supervisor};
 
 const GITHUB: &str = "https://github.com";
 
@@ -270,10 +270,17 @@ impl Toolbox {
                 "bad repo name"
             );
         }
-        let writable = self.org_repo(repo, &self.sup.credentials().await?.github_repos).is_some();
+        let creds = self.sup.credentials().await?;
+        let access = match &creds.source {
+            _ if self.org_repo(repo, &creds.github_repos).is_some() => "you can push to it".to_owned(),
+            Some(s) if is_source(s, repo, &self.org) => {
+                format!("read-only: to change it, clone and push to {}/{}, and open a pull request from there", self.org, s.fork)
+            }
+            _ => "read-only".to_owned(),
+        };
         self.sandbox_call(Call::GitClone { repo: repo.into(), commit_trailer: Some(self.commit_trailer.clone()) }).await?;
         self.clones.insert(name.into(), repo.into());
-        Ok(format!("cloned {repo} into ~/{name} ({})", if writable { "you can push to it" } else { "read-only" }))
+        Ok(format!("cloned {repo} into ~/{name} ({access})"))
     }
 
     async fn git_push(&mut self, input: &Value) -> Result<String> {
@@ -311,11 +318,15 @@ impl Toolbox {
         let method = input["method"].as_str().context("method")?;
         let path = input["path"].as_str().context("path")?;
         ensure!(path.starts_with('/') && !path.contains("..") && !path.contains("://"), "invalid path");
+        // owner/name, if the call is about a repository.
+        let mut parts = path.strip_prefix("/repos/").unwrap_or_default().splitn(3, '/');
+        let repo = format!("{}/{}", parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
         if method != "GET" {
-            let rest = path.strip_prefix("/repos/").context("write calls must target /repos/<org>/<repo>/…")?;
-            let mut parts = rest.splitn(3, '/');
-            let (owner, name) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-            ensure!(self.org_repo(&format!("{owner}/{name}"), &self.sup.credentials().await?.github_repos).is_some(), "repository is outside this job's scope");
+            ensure!(path.starts_with("/repos/"), "write calls must target /repos/<org>/<repo>/…");
+            let creds = self.sup.credentials().await?;
+            // What is possible in the source repository is limited by its token.
+            let source = creds.source.as_ref().is_some_and(|s| is_source(s, &repo, &self.org));
+            ensure!(source || self.org_repo(&repo, &creds.github_repos).is_some(), "repository is outside this job's scope");
             ensure!(parts.next().is_some_and(|r| !r.is_empty()), "repository-level settings cannot be changed");
         }
         let body = input.get("body").filter(|b| !b.is_null());
@@ -332,7 +343,7 @@ impl Toolbox {
             body.as_mut().expect("has a message")[field] = message.into();
         }
         let m = reqwest::Method::from_bytes(method.as_bytes())?;
-        let v = self.sup.gh().await?.api(m, path, body.as_ref()).await?;
+        let v = self.sup.gh_for(&repo, &self.org).await?.api(m, path, body.as_ref()).await?;
         Ok(truncate(serde_json::to_string_pretty(&v)?))
     }
 }
@@ -490,6 +501,45 @@ mod tests {
             let r = t.github(&json!({"method": m, "path": p})).await;
             assert!(r.is_err(), "{m} {p}");
         }
+    }
+
+    /// The ellmender's own source: calls use a token that cannot push, merge or release.
+    #[tokio::test]
+    async fn the_source_repository_has_its_own_token() {
+        use crate::supervisor::tests::{at, credentials};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut creds = credentials(&["foo", "ellmender-fork"], 3600);
+        creds.source = Some(ellmender_core::protocol::SourceAccess { token: "source".into(), repo: "ellmender".into(), fork: "ellmender-fork".into() });
+        let mut t = tb();
+        t.sup = Arc::new(at(format!("http://{}", listener.local_addr().unwrap()), creds).0);
+        for (method, path, token) in [
+            ("POST", "/repos/ellmender/ellmender/pulls", "source"),
+            ("POST", "/repos/Ellmender/Ellmender/issues/1/comments", "source"),
+            ("GET", "/repos/ellmender/ellmender/actions/jobs/1/logs", "source"),
+            ("POST", "/repos/ellmender/ellmender-fork/merge-upstream", "t"),
+            ("POST", "/repos/ellmender/foo/pulls", "t"),
+            ("GET", "/repos/other/ellmender/pulls", "t"),
+            ("GET", "/rate_limit", "t"),
+        ] {
+            let served = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0; 65536];
+                let n = stream.read(&mut buf).await.unwrap();
+                stream.write_all(b"HTTP/1.1 200 x\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").await.unwrap();
+                String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase()
+            };
+            let input = json!({"method": method, "path": path, "body": {}});
+            let (request, result) = tokio::join!(served, t.github(&input));
+            result.unwrap();
+            assert!(request.contains(&format!("authorization: bearer {token}\r\n")), "{method} {path}: {request}");
+        }
+        for path in ["/repos/ellmender/ellmender", "/repos/ellmender/ellmender/", "/repos/ellmender/audit/issues", "/repos/other/ellmender/issues"] {
+            assert!(t.github(&json!({"method": "PATCH", "path": path, "body": {}})).await.is_err(), "{path}");
+        }
+        t.clones.insert("ellmender".into(), "ellmender/ellmender".into());
+        let e = t.call("git_push", &json!({"dir": "ellmender", "branch": "fix"})).await.unwrap_err().to_string();
+        assert!(e.contains("only allowed"), "{e}");
     }
 
     #[tokio::test]

@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use ellmender_core::github::Gh;
 use ellmender_core::now_unix;
-use ellmender_core::protocol::{Credentials, Report, ReportAck, ReportKind, SandboxRequest, SandboxStatus, SealedRequest};
+use ellmender_core::protocol::{Credentials, Report, ReportAck, ReportKind, SandboxRequest, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{Direction, Session};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -69,6 +69,11 @@ pub async fn post<Q: Serialize, A: DeserializeOwned>(http: &reqwest::Client, url
         tokio::time::sleep(*pause).await;
         retried = true;
     }
+}
+
+/// Whether `full` (owner/name) is the ellmender's own source.
+pub fn is_source(source: &SourceAccess, full: &str, org: &str) -> bool {
+    full.split_once('/').is_some_and(|(owner, name)| owner.eq_ignore_ascii_case(org) && name.eq_ignore_ascii_case(&source.repo))
 }
 
 pub struct Supervisor {
@@ -137,6 +142,16 @@ impl Supervisor {
         Ok(Gh::at(self.github_api.clone(), self.http.clone(), self.credentials().await?.github_token))
     }
 
+    /// For calls about the repository `full`: the ellmender's own source has a token of its own.
+    pub async fn gh_for(&self, full: &str, org: &str) -> Result<Gh> {
+        let creds = self.credentials().await?;
+        let token = match creds.source {
+            Some(s) if is_source(&s, full, org) => s.token,
+            _ => creds.github_token,
+        };
+        Ok(Gh::at(self.github_api.clone(), self.http.clone(), token))
+    }
+
     /// For the transcripts repository only.
     pub async fn transcripts(&self) -> Result<Gh> {
         Ok(Gh::at(self.github_api.clone(), self.http.clone(), self.credentials().await?.transcripts_token))
@@ -153,6 +168,7 @@ pub mod tests {
             github_token: "t".into(),
             transcripts_token: "transcripts".into(),
             github_repos: repos.iter().map(|r| r.to_string()).collect(),
+            source: None,
             llm: None,
             live: None,
             expires_at: now_unix() + expires_in,

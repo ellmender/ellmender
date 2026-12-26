@@ -12,7 +12,7 @@ use ellmender_core::gcp::SCOPE_CLOUD_PLATFORM;
 use ellmender_core::github::App;
 use ellmender_core::llm::{LlmAccess, LlmCredentials};
 use ellmender_core::policy::{ComputeChoice, LlmChoice};
-use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest};
+use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt, transcript};
 
@@ -209,7 +209,15 @@ async fn credentials_for(state: &AppState, gh: &ellmender_core::github::Gh, job:
     let (github_token, github_expiry) = state.app.token(Some(&github_repos), Some(App::worker_permissions())).await?;
     let transcripts = [state.cfg.transcripts_repo.clone()];
     let (transcripts_token, expiry) = state.app.token(Some(&transcripts), Some(App::transcript_permissions())).await?;
-    let github_expiry = github_expiry.min(expiry);
+    let mut github_expiry = github_expiry.min(expiry);
+    let mut source = None;
+    // Not while the fork is missing, archived or under legal hold.
+    if let Some(fork) = state.cfg.source_fork.as_ref().and_then(|f| github_repos.iter().find(|r| r.eq_ignore_ascii_case(f))) {
+        let repo = state.cfg.source_repo.clone();
+        let (token, expiry) = state.app.token(Some(std::slice::from_ref(&repo)), Some(App::source_permissions())).await?;
+        github_expiry = github_expiry.min(expiry);
+        source = Some(SourceAccess { token, repo, fork: fork.clone() });
+    }
     let (llm, mut expires_at) = match llm_credentials(state, job).await? {
         (llm, Some(expiry)) => (Some(llm), expiry.min(github_expiry)),
         (_, None) => (None, github_expiry),
@@ -224,7 +232,7 @@ async fn credentials_for(state: &AppState, gh: &ellmender_core::github::Gh, job:
             Err(e) => tracing::warn!(job = %job.id, "no access for the live transcript: {e:#}"),
         }
     }
-    Ok(Credentials { github_token, github_repos, transcripts_token, llm, live, expires_at })
+    Ok(Credentials { github_token, github_repos, transcripts_token, source, llm, live, expires_at })
 }
 
 pub async fn credentials(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {
