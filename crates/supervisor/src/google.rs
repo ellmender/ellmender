@@ -21,6 +21,11 @@ impl Google {
         Self { http, token: Mutex::new(None) }
     }
 
+    #[cfg(test)]
+    pub fn with_token(http: reqwest::Client, token: &str) -> Self {
+        Self { http, token: Mutex::new(Some((token.into(), i64::MAX))) }
+    }
+
     /// An access token of the service account the service runs as, cached until shortly before
     /// it expires.
     pub async fn token(&self) -> Result<String> {
