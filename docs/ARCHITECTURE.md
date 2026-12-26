@@ -121,7 +121,8 @@
      ellmender cannot change.
    * `github`: REST calls. Writes are allowed only under `/repos/<org>/<repo-in-scope>/…`, and
      never to repository settings. Direct writes to the default branch of a maintained repository
-     (contents, git refs, merges) are allowed on the same terms.
+     (contents, git refs, merges) are allowed on the same terms, including merging pull requests
+     the ellmender did not author: maintaining the project includes merging contributors' work.
    * Commit messages end with `Ellmender-Transcript: <URL of the job's transcript folder>`, which
      leads from a commit to the session that made it. In clones, a `prepare-commit-msg` hook adds
      the line; to calls of `github` that create a commit (merges, file changes), the proxy adds it.
