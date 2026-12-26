@@ -13,7 +13,7 @@ funding_page = "https://ellmender-http-844372224211.us-central1.run.app/fund/"
 viewer_url = "https://ellmender.github.io/ellmender/"   # viewer/, published by .github/workflows/viewer.yml
 
 github_app_id = 6090608
-# github_oauth_client_id = "…"   # together with oauth_client_secret in main.tf
+github_oauth_client_id = "Ov23liRrCPm0wTLy5WNW"   # its secret: oauth_client_secret in main.tf
 
 takedown_action = "make_private"
 max_job_minutes = 180

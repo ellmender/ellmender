@@ -30,7 +30,7 @@ locals {
   region     = "us-central1"
   config     = file("${path.module}/config.toml")
   # The supervisor image digest (scripts/build-image.sh prints it).
-  image_digest = "sha256:1aebe8f939af8cd7c718266ae525e8cb64958ce648aea72c424a3b63f929adf2"
+  image_digest = "sha256:e00f3aa4c065700d72192ff9e75d20e3c03c606c9e6d92dc610f3d443037864e"
 }
 
 provider "google" {
@@ -80,10 +80,8 @@ module "supervisor" {
   testpypi_token_secret = "ellmender-pypi-test"
   # The npm access token (docs/OPERATOR_GUIDE.md, 3b).
   npm_token_secret = "ellmender-npm-token"
-  # The OAuth app that funders sign in with (docs/OPERATOR_GUIDE.md, 1). Once the secret has a value
-  # and config.toml has github_oauth_client_id, remove the second line.
-  oauth_client_secret       = "ellmender-oauth-client-secret"
-  oauth_client_secret_ready = false
+  # The OAuth app that funders sign in with (docs/OPERATOR_GUIDE.md, 1).
+  oauth_client_secret = "ellmender-oauth-client-secret"
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1
