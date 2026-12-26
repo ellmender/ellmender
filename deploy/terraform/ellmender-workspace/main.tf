@@ -27,13 +27,14 @@ locals {
   project_id = "ellmender-workspace"
   # Where the worker VMs run. Only passed on to the form: nothing here is regional.
   region = "us-central1"
-  # Who may submit grants that use this project: numeric GitHub ids (https://api.github.com/users/<login>), at most 10.
+  # Who may submit grants that use this project, at most 10. https://api.github.com/users/<login> has the id,
+  # https://api.github.com/user/<id> the login.
   funder_github_ids = {
     felixhuttmann = 39497806
   }
-  # The supervisor's identity: `federation.gcp` in https://ellmender-http-844372224211.us-central1.run.app/v1/policy
-  supervisor_issuer  = "https://accounts.google.com"
-  supervisor_subject = "109296450201359200893"
+  # The ellmender's identity: `federation.gcp` in https://ellmender-http-844372224211.us-central1.run.app/v1/policy
+  ellmender_issuer   = "https://accounts.google.com"
+  ellmender_identity = "ellmender-federation@ellmender.iam.gserviceaccount.com"
   roles = [
     "roles/compute.instanceAdmin.v1", # create and delete the worker VMs
     "roles/storage.admin",            # the bucket for watching jobs live
@@ -48,7 +49,7 @@ provider "google" {
   billing_project       = local.project_id
 }
 
-resource "google_project_service" "apis" {
+resource "google_project_service" "this" {
   for_each = toset([
     "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
@@ -60,42 +61,42 @@ resource "google_project_service" "apis" {
   disable_on_destroy = false
 }
 
-resource "google_iam_workload_identity_pool" "ellmender" {
+resource "google_iam_workload_identity_pool" "this" {
   workload_identity_pool_id = "ellmender"
-  depends_on                = [google_project_service.apis]
+  depends_on                = [google_project_service.this]
 }
 
-# Both conditions of the trust are needed. The subject is who asks (the ellmender), the audience on whose
+# Both conditions of the trust are needed. The email is who asks (the ellmender), the audience on whose
 # behalf (a grant submitted by one of the funders). Without the audience, anybody could spend our money.
-resource "google_iam_workload_identity_pool_provider" "supervisor" {
-  workload_identity_pool_id          = google_iam_workload_identity_pool.ellmender.workload_identity_pool_id
+resource "google_iam_workload_identity_pool_provider" "this" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.this.workload_identity_pool_id
   workload_identity_pool_provider_id = "supervisor"
-  attribute_mapping                  = { "google.subject" = "assertion.sub" }
-  attribute_condition                = "assertion.sub == \"${local.supervisor_subject}\""
+  attribute_mapping                  = { "google.subject" = "assertion.email" }
+  attribute_condition                = "assertion.email == '${local.ellmender_identity}'"
   oidc {
-    issuer_uri        = local.supervisor_issuer
+    issuer_uri        = local.ellmender_issuer
     allowed_audiences = [for id in values(local.funder_github_ids) : "ellmender:v2:funder:${id}"]
   }
 }
 
-resource "google_service_account" "worker" {
+resource "google_service_account" "this" {
   account_id   = "ellmender-worker"
   display_name = "Used by the ellmender to run worker VMs"
-  depends_on   = [google_project_service.apis]
+  depends_on   = [google_project_service.this]
 }
 
-resource "google_service_account_iam_member" "supervisor" {
-  service_account_id = google_service_account.worker.name
+resource "google_service_account_iam_member" "this" {
+  service_account_id = google_service_account.this.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.ellmender.name}/subject/${local.supervisor_subject}"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.this.name}/subject/${local.ellmender_identity}"
 }
 
-resource "google_project_iam_member" "worker" {
+resource "google_project_iam_member" "this" {
   for_each   = toset(local.roles)
   project    = local.project_id
   role       = each.value
-  member     = google_service_account.worker.member
-  depends_on = [google_project_service.apis]
+  member     = google_service_account.this.member
+  depends_on = [google_project_service.this]
 }
 
 # Nothing in it is secret. After the first apply, allow about two minutes for the permissions to take effect.
@@ -106,7 +107,7 @@ output "funding_form" {
     "Where do the worker VMs run?"    = "Google Cloud"
     "Region for the worker VMs"       = local.region
     "Access"                          = "Workload identity federation"
-    "Workload identity pool provider" = google_iam_workload_identity_pool_provider.supervisor.name
-    "Service account"                 = google_service_account.worker.email
+    "Workload identity pool provider" = google_iam_workload_identity_pool_provider.this.name
+    "Service account"                 = google_service_account.this.email
   }
 }
