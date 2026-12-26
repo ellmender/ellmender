@@ -123,16 +123,15 @@ Your spot quota must allow the instance type.
 
 ## 3. Submit the grant
 
-Open the funding page (linked in the ellmender's reply, or directly). Enter the beneficiary, the
+Open the funding page (linked in the ellmender's reply, or directly) and sign in with GitHub. This only
+tells the ellmender who you are; it gets no access to your account. Enter the beneficiary, the
 optional starting point, the budget, the validity, the credentials, and confirm the publication
 notice. The page encrypts the credentials in your browser to the supervisor's public key and sends
 the result only to the supervisor (its Content-Security-Policy allows no other destination).
 
 The supervisor checks the credentials, determines the accounts behind them, publishes the grant
-record (`grants/<id>.md` in the audit repository) and answers with:
-
-* the **grant id** and the link to its public record,
-* a **revocation token**, shown only once. Store it like a password.
+record (`grants/<id>.md` in the audit repository) and answers with
+the **grant id** and the link to its public record.
 
 ## 4. While the grant runs
 
@@ -157,8 +156,9 @@ upload their transcripts to it. If that fails, there is no live view, and the gr
 
 ## 5. Ending a grant
 
-A grant ends when it expires or its budget is used up. To end it earlier, use "Revoke a grant" on
-the funding page with the grant id and revocation token. That deletes the stored credentials from
+A grant ends when it expires or its budget is used up. To end it earlier, sign in on
+the funding page and press "Revoke" under "Your grants". Grants submitted before funders signed in with
+GitHub are revoked with the grant id and the revocation token shown at the time. Revoking deletes the stored credentials from
 the supervisor and stops running jobs paid for by the grant. Revoking the credentials at your
 cloud and LLM providers also works, and you should do it anyway once the grant is over.
 
@@ -173,7 +173,10 @@ cloud and LLM providers also works, and you should do it anyway once the grant i
 * the budget and what was spent.
 
 Your credentials themselves are never published. The supervisor stores them, encrypted to its
-key, only until the grant expires or is revoked.
+key, only until the grant expires or is revoked. The same goes for your numeric GitHub user id, which
+shows whose grant it is. You have no account with the ellmender: it stores nothing else about you, and
+nothing about people who sign in without submitting a grant. To limit abuse, it counts requests per
+IP address and keeps the counts for a few hours; the request logs of its hosting contain IP addresses too.
 
 ## What you do not get
 

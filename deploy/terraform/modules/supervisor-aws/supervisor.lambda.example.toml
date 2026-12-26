@@ -16,6 +16,9 @@ funding_page = "https://ellmender-supervisor.github.io/"
 # viewer_url = "https://your-org.github.io/ellmender/"
 
 github_app_id = 123456
+# The OAuth app that funders sign in with; its secret is "oauth_client_secret" in the Secrets Manager
+# document. Without it, nobody can submit grants. Set both at the same time.
+# github_oauth_client_id = "Ov23…"
 
 takedown_action = "make_private"   # make_private | archive | notify_operator
 max_job_minutes = 180

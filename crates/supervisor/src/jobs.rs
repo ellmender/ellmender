@@ -709,6 +709,7 @@ pub(crate) mod store_tests {
             pypi_token: None,
             testpypi_token: None,
             npm_token: None,
+            sign_in: None,
             http,
             store: crate::store::Store::File(crate::store::FileStore::open(path).unwrap()),
             dispatcher: crate::tasks::Dispatcher::Local,

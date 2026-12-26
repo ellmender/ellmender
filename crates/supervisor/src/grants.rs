@@ -1,10 +1,10 @@
-//! Funding grants: `POST /v1/grants`, `DELETE /v1/grants/{id}` and their storage.
+//! Funding grants: `POST /v1/grants`, `GET /v1/grants`, `DELETE /v1/grants/{id}` and their storage.
 //!
 //! A grant pays for the ellmender's work on every @mention by its beneficiary, until it expires,
 //! its budget is used up, or the funder revokes it. Grants are kept in the state store as the
 //! envelope the browser produced, i.e. still encrypted to the supervisor key, and deleted when they
 //! expire or are revoked. Their non-secret facts (beneficiary, budget, funding identities) are published in
-//! the audit repository before they are used.
+//! the audit repository before they are used. Who submitted a grant (`signin.rs`) is only stored with it.
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use anyhow::{bail, ensure, Context, Result};
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use ellmender_core::envelope::{Header, SupervisorKey};
+use ellmender_core::envelope::{Budget, Header, SupervisorKey};
 use ellmender_core::github::{parse_starting_point, Gh, StartingPoint};
 use ellmender_core::identity::FundingIdentity;
 use ellmender_core::policy::SecretPayload;
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::federation;
+use crate::signin::Session;
 use crate::state::AppState;
 use crate::store::{Expect, Store};
 
@@ -33,7 +34,9 @@ pub struct Grant {
     pub secret: SecretPayload,
     pub identity: FundingIdentity,
     pub audit_url: String,
-    revocation_hash: String,
+    /// GitHub id of the user who submitted it and may revoke it.
+    funder_id: Option<u64>,
+    revocation_hash: Option<String>,
     pub live: Option<LiveView>,
 }
 
@@ -42,8 +45,7 @@ pub struct Grant {
 pub struct LiveView {
     /// In the funder's Google Cloud project.
     pub bucket: String,
-    /// SHA-256 of the token that the funder's browser keeps. Unlike the revocation token, it only
-    /// allows reading.
+    /// SHA-256 of the token that the funder's browser keeps. It only allows reading.
     token_hash: String,
 }
 
@@ -51,7 +53,12 @@ pub struct LiveView {
 struct StoredGrant {
     /// Still encrypted to the supervisor key.
     envelope: String,
-    revocation_hash: String,
+    #[serde(default)]
+    funder_id: Option<u64>,
+    /// SHA-256 of the revocation token of grants from before funders signed in (until 2026-12). The
+    /// last of them expire by the end of March 2027.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revocation_hash: Option<String>,
     identity: FundingIdentity,
     audit_url: String,
     /// Lower-case, for lookups without decrypting every envelope.
@@ -76,6 +83,7 @@ impl Grants<'_> {
             secret: o.secret,
             identity: stored.identity,
             audit_url: stored.audit_url,
+            funder_id: stored.funder_id,
             revocation_hash: stored.revocation_hash,
             live: stored.live,
         })
@@ -85,6 +93,7 @@ impl Grants<'_> {
     async fn insert(&self, envelope: &str, grant: Grant) -> Result<Arc<Grant>> {
         let stored = StoredGrant {
             envelope: envelope.to_string(),
+            funder_id: grant.funder_id,
             revocation_hash: grant.revocation_hash.clone(),
             identity: grant.identity.clone(),
             audit_url: grant.audit_url.clone(),
@@ -111,10 +120,19 @@ impl Grants<'_> {
         self.store.delete(PK, id).await
     }
 
-    /// Unexpired grants for a beneficiary, newest first. Unreadable ones (e.g. after a key
-    /// change) are skipped and kept.
+    /// Unexpired grants for a beneficiary, newest first.
     pub async fn for_beneficiary(&self, login: &str) -> Result<Vec<Arc<Grant>>> {
         let login = login.to_ascii_lowercase();
+        self.select(|g| g.beneficiary == login).await
+    }
+
+    /// Unexpired grants that this GitHub user submitted, newest first.
+    async fn by_funder(&self, id: u64) -> Result<Vec<Arc<Grant>>> {
+        self.select(|g| g.funder_id == Some(id)).await
+    }
+
+    /// Unreadable grants (e.g. after a key change) are skipped and kept.
+    async fn select(&self, wanted: impl Fn(&StoredGrant) -> bool) -> Result<Vec<Arc<Grant>>> {
         let mut out = Vec::new();
         for (id, item) in self.store.query(PK).await? {
             let stored: StoredGrant = match serde_json::from_str(&item.value) {
@@ -124,7 +142,7 @@ impl Grants<'_> {
                     continue;
                 }
             };
-            if stored.beneficiary != login {
+            if !wanted(&stored) {
                 continue;
             }
             match self.open(stored) {
@@ -147,10 +165,14 @@ fn random_token() -> String {
     hex::encode(token)
 }
 
+/// The request's bearer token, or "".
+pub(crate) fn bearer(headers: &HeaderMap) -> &str {
+    headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()
+}
+
 /// Whether the request carries the bearer token with this SHA-256 (compared in constant time).
 fn has_token(headers: &HeaderMap, hash: &str) -> bool {
-    let token = headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
-    let given = Sha256::digest(token.as_bytes());
+    let given = Sha256::digest(bearer(headers).as_bytes());
     let stored = hex::decode(hash).unwrap_or_default();
     given.len() == stored.len() && given.iter().zip(&stored).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
@@ -165,8 +187,6 @@ pub struct GrantRequest {
 pub struct GrantResponse {
     pub grant_id: String,
     pub beneficiary: String,
-    /// Shown once; needed to revoke the grant. Only its hash is stored.
-    pub revocation_token: String,
     /// For the browser to keep: lets it watch the grant's jobs (`live_access`). None if there is
     /// no bucket for their live transcripts.
     pub live_token: Option<String>,
@@ -176,7 +196,7 @@ pub struct GrantResponse {
     pub started_on: Option<String>,
 }
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
+pub(crate) type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
 /// The address the request came from, as seen by the platform: the source IP Lambda reports
 /// for a function URL request; behind a proxy that appends the address it saw to
@@ -228,20 +248,30 @@ fn client_ip(ext: &axum::http::Extensions) -> String {
 
 /// At most `PER_IP` requests of this `kind` per client and `GLOBAL` in total per hour.
 pub(crate) async fn rate_limited(state: &AppState, kind: &str, ip: &str) -> Result<bool> {
-    const PER_IP: u64 = 10;
     const GLOBAL: u64 = 200;
+    let mine = rate_limited_by_ip(state, kind, ip).await?;
+    Ok(count(state, kind, "all").await? > GLOBAL || mine)
+}
+
+/// At most `PER_IP` requests of this `kind` per client and hour.
+pub(crate) async fn rate_limited_by_ip(state: &AppState, kind: &str, ip: &str) -> Result<bool> {
+    const PER_IP: u64 = 10;
+    Ok(count(state, kind, ip).await? > PER_IP)
+}
+
+/// Count a request; returns how many there were this hour.
+async fn count(state: &AppState, kind: &str, who: &str) -> Result<u64> {
     let hour = now_unix() / 3600;
-    let expires = (hour + 2) * 3600;
-    let mine = state.store.incr("rate", &format!("{kind}#{hour}#{ip}"), expires).await?;
-    let total = state.store.incr("rate", &format!("{kind}#{hour}#all"), expires).await?;
-    Ok(mine > PER_IP || total > GLOBAL)
+    state.store.incr("rate", &format!("{kind}#{hour}#{who}"), (hour + 2) * 3600).await
 }
 
 pub async fn create(
     State(state): State<Arc<AppState>>,
     axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
+    headers: HeaderMap,
     Json(req): Json<GrantRequest>,
 ) -> ApiResult<GrantResponse> {
+    let funder = Session::require(&state, &headers)?;
     let limited = rate_limited(&state, "grant", &ip).await.map_err(|e| {
         tracing::warn!("rate limiter: {e:#}");
         (StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable".to_string())
@@ -249,7 +279,7 @@ pub async fn create(
     if limited {
         return Err((StatusCode::TOO_MANY_REQUESTS, "too many grant submissions; try again later".into()));
     }
-    accept(&state, &req.envelope).await.map(Json).map_err(|e| {
+    accept(&state, &req.envelope, funder.id).await.map(Json).map_err(|e| {
         tracing::info!("grant rejected: {e:#}");
         (StatusCode::BAD_REQUEST, format!("{e:#}"))
     })
@@ -294,7 +324,7 @@ pub(crate) async fn live_access(state: &AppState, beneficiary: &str, secret: &Se
     tokio::time::timeout(LIVE_TIMEOUT, restricted).await.context("timeout")?
 }
 
-async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> {
+async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result<GrantResponse> {
     let cfg = &state.cfg;
     let opened = state.key.open(envelope.trim())?;
     opened.check(now_unix())?;
@@ -358,7 +388,6 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
     )
     .await?;
 
-    let revocation_token = random_token();
     let live_token = random_token();
     let live = live_bucket(state, &header.beneficiary, &secret).await.map(|bucket| LiveView { bucket, token_hash: sha256_hex(&live_token) });
     let live_token = live.is_some().then_some(live_token);
@@ -371,7 +400,8 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
                 secret,
                 identity: funding.clone(),
                 audit_url: audit_url.clone(),
-                revocation_hash: sha256_hex(&revocation_token),
+                funder_id: Some(funder_id),
+                revocation_hash: None,
                 live,
             },
         )
@@ -385,13 +415,51 @@ async fn accept(state: &Arc<AppState>, envelope: &str) -> Result<GrantResponse> 
     Ok(GrantResponse {
         grant_id: header.grant_id,
         beneficiary: header.beneficiary,
-        revocation_token,
         live_token,
         expires_at: header.expires_at,
         funding_identity: funding,
         audit_url,
         started_on,
     })
+}
+
+/// One of the funder's own grants.
+#[derive(Debug, Serialize)]
+pub struct GrantSummary {
+    pub grant_id: String,
+    pub beneficiary: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub budget: Budget,
+    pub audit_url: String,
+}
+
+/// `GET /v1/grants`: the active grants of whoever is signed in.
+pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Vec<GrantSummary>> {
+    let funder = Session::require(&state, &headers)?;
+    let grants = state.grants().by_funder(funder.id).await.map_err(|e| {
+        tracing::warn!("listing grants: {e:#}");
+        (StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable".to_string())
+    })?;
+    Ok(Json(
+        grants
+            .iter()
+            .map(|g| GrantSummary {
+                grant_id: g.header.grant_id.clone(),
+                beneficiary: g.header.beneficiary.clone(),
+                created_at: g.header.created_at,
+                expires_at: g.header.expires_at,
+                budget: g.header.budget.clone(),
+                audit_url: g.audit_url.clone(),
+            })
+            .collect(),
+    ))
+}
+
+/// Whether the request comes from the grant's funder.
+fn may_revoke(state: &AppState, grant: &Grant, headers: &HeaderMap) -> bool {
+    let is_funder = grant.funder_id.is_some_and(|id| Session::of(state, headers).is_some_and(|s| s.id == id));
+    is_funder || grant.revocation_hash.as_ref().is_some_and(|hash| has_token(headers, hash))
 }
 
 #[derive(Serialize)]
@@ -403,8 +471,8 @@ pub async fn revoke(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Str
     let internal = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     let grant = state.grants().get(&id).await.map_err(internal)?;
     let Some(grant) = grant else { return Err((StatusCode::NOT_FOUND, "unknown grant".into())) };
-    if !has_token(&headers, &grant.revocation_hash) {
-        return Err((StatusCode::FORBIDDEN, "wrong revocation token".into()));
+    if !may_revoke(&state, &grant, &headers) {
+        return Err((StatusCode::FORBIDDEN, "only the funder can revoke this grant: sign in as the GitHub user who submitted it".into()));
     }
     state.grants().remove(&id).await.map_err(internal)?;
     crate::jobs::stop_grant_jobs(&state, &id, "The grant funding this job was revoked.").await;
@@ -445,7 +513,7 @@ pub async fn live(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ellmender_core::envelope::{self, Budget};
+    use ellmender_core::envelope;
     use ellmender_core::identity::ProviderIdentity;
     use ellmender_core::policy::{AwsCredentials, ComputeChoice, LlmChoice};
 
@@ -513,7 +581,8 @@ mod tests {
             secret: o.secret,
             identity: FundingIdentity { llm: id.clone(), compute: id },
             audit_url: "https://example.invalid".into(),
-            revocation_hash: sha256_hex(token),
+            funder_id: None,
+            revocation_hash: Some(sha256_hex(token)),
             live: None,
         }
     }
@@ -542,6 +611,49 @@ mod tests {
         // The right token gets as far as the credentials, which this grant (AWS) does not have.
         assert_eq!(ask(&with, "watch").await.err().unwrap().0, StatusCode::BAD_GATEWAY);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn funders_see_and_revoke_only_their_own_grants() {
+        use crate::signin::tests::signed_in;
+        let path = std::env::temp_dir().join(format!("ellmender-funders-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let state = crate::jobs::store_tests::test_state(path.clone());
+        let now = now_unix();
+        let (mine, theirs, old) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        for (id, funder) in [(&mine, Some(1)), (&theirs, Some(2)), (&old, None)] {
+            let env = envelope_for(&state.key, "alice", id, now - 10, now + 3600);
+            let g = Grant { funder_id: funder, revocation_hash: funder.is_none().then(|| sha256_hex("tok")), ..grant(&state.key, &env, "") };
+            state.grants().insert(&env, g).await.unwrap();
+        }
+        let me = signed_in(&state, 1);
+        let mut token = HeaderMap::new();
+        token.insert("authorization", "Bearer tok".parse().unwrap());
+
+        assert_eq!(list(State(state.clone()), HeaderMap::new()).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert_eq!(list(State(state.clone()), token.clone()).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        let Json(listed) = list(State(state.clone()), me.clone()).await.unwrap();
+        assert_eq!(listed.iter().map(|g| &g.grant_id).collect::<Vec<_>>(), [&mine]);
+
+        let may = |id: String, headers: HeaderMap| {
+            let state = state.clone();
+            async move { may_revoke(&state, &state.grants().get(&id).await.unwrap().unwrap(), &headers) }
+        };
+        assert!(may(mine.clone(), me.clone()).await);
+        assert!(!may(theirs, me.clone()).await);
+        assert!(!may(mine.clone(), HeaderMap::new()).await);
+        assert!(!may(mine, token.clone()).await);
+        // Grants from before sign-in: only their token.
+        assert!(may(old.clone(), token).await);
+        assert!(!may(old, me).await);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn grants_stored_before_sign_in_can_be_read() {
+        let stored = r#"{"envelope":"e","revocation_hash":"ab","identity":{"llm":{"provider":"aws","account_id":"1"},"compute":{"provider":"aws","account_id":"1"}},"audit_url":"u","beneficiary":"alice","created_at":1}"#;
+        let g: StoredGrant = serde_json::from_str(stored).unwrap();
+        assert_eq!((g.funder_id, g.revocation_hash.as_deref()), (None, Some("ab")));
     }
 
     #[tokio::test]

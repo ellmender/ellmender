@@ -17,6 +17,7 @@ use crate::aws::Aws;
 use crate::config::Config;
 use crate::federation::Federation;
 use crate::grants::Grants;
+use crate::signin::SignIn;
 use crate::store::{StateCipher, Store};
 use crate::tasks::Dispatcher;
 
@@ -30,6 +31,8 @@ pub struct AppState {
     pub testpypi_token: Option<String>,
     /// npm access token (`npm_token_file`), if npm publishing is configured.
     pub npm_token: Option<String>,
+    /// Without it, nobody can submit grants.
+    pub sign_in: Option<SignIn>,
     pub app: App,
     pub http: reqwest::Client,
     /// Grants, jobs, locks, delivery ids, counters. A file in server mode, DynamoDB on Lambda.

@@ -90,6 +90,13 @@ pub struct Config {
     #[serde(default)]
     pub npm: Option<crate::npm::NpmConfig>,
 
+    /// The OAuth app with which funders sign in (`signin.rs`): not the GitHub App. Without it, no
+    /// grants can be submitted.
+    #[serde(default)]
+    pub github_oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub github_oauth_client_secret_file: Option<PathBuf>,
+
     #[serde(default)]
     pub takedown_action: TakedownAction,
     /// Hard cap on a single job's VM lifetime.
@@ -163,6 +170,7 @@ impl Config {
             pypi_token: optional(&self.pypi_token_file, "pypi_token")?,
             testpypi_token: optional(&self.testpypi_token_file, "testpypi_token")?,
             npm_token: optional(&self.npm_token_file, "npm_token")?,
+            oauth_client_secret: optional(&self.github_oauth_client_secret_file, "github_oauth_client_secret")?,
         })
     }
 
@@ -199,7 +207,8 @@ impl Config {
     }
 }
 
-/// The supervisor's three secrets, and the optional PyPI, TestPyPI and npm tokens.
+/// The supervisor's three secrets, the secret of the OAuth app, and the optional PyPI, TestPyPI and
+/// npm tokens.
 pub struct Secrets {
     pub github_app_key: Vec<u8>,
     pub webhook_secret: Vec<u8>,
@@ -207,11 +216,12 @@ pub struct Secrets {
     pub pypi_token: Option<String>,
     pub testpypi_token: Option<String>,
     pub npm_token: Option<String>,
+    pub oauth_client_secret: Option<String>,
 }
 
 impl Secrets {
     /// From the Secrets Manager JSON document `{"github_app_key", "webhook_secret", "envelope_key"}`
-    /// (plus `"pypi_token"`, `"testpypi_token"` and `"npm_token"`, optional).
+    /// (plus `"oauth_client_secret"`, `"pypi_token"`, `"testpypi_token"` and `"npm_token"`, optional).
     pub fn from_json(text: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct Doc {
@@ -224,6 +234,8 @@ impl Secrets {
             testpypi_token: Option<String>,
             #[serde(default)]
             npm_token: Option<String>,
+            #[serde(default)]
+            oauth_client_secret: Option<String>,
         }
         let optional = |t: Option<String>| t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let d: Doc = serde_json::from_str(text).context("secret must be JSON with github_app_key, webhook_secret, envelope_key")?;
@@ -234,6 +246,7 @@ impl Secrets {
             pypi_token: optional(d.pypi_token),
             testpypi_token: optional(d.testpypi_token),
             npm_token: optional(d.npm_token),
+            oauth_client_secret: optional(d.oauth_client_secret),
         })
     }
 }

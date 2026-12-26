@@ -23,10 +23,8 @@ pre { overflow-x: auto; font-size: .85rem; }
 a { color: var(--accent); }
 footer { margin-top: 3rem; color: var(--muted); font-size: .85rem; }
 [hidden] { display: none !important; }
-.secret-box { display: flex; gap: .5rem; align-items: stretch; }
-.secret-box input { margin-top: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
-.secret-box button { white-space: nowrap; }
-.warn { border-left: 3px solid var(--accent); padding: .25rem .75rem; }
+#grants { list-style: none; padding: 0; }
+#grants li { display: flex; gap: 1rem; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: .6rem 0; }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }

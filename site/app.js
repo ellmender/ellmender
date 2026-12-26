@@ -1,5 +1,6 @@
 import { sealEnvelope } from "./envelope.js";
 import { awsSetup, binding, gcpSetup, newFunderSecret } from "./federation.js";
+import { authorizeUrl, currentSession, endSession, saveSession, signInReturn } from "./signin.js";
 
 // Must match AWS_STANDARD_REGIONS in crates/core/src/policy.rs.
 const AWS_REGIONS = [
@@ -14,6 +15,12 @@ const form = document.getElementById("form");
 const $ = (id) => document.getElementById(id);
 const regionSelect = $("aws_region");
 for (const r of AWS_REGIONS) regionSelect.add(new Option(r, r, r === "us-east-1", r === "us-east-1"));
+
+const showError = (e) => ($("page-error").textContent = e.message || String(e));
+
+// Coming back from GitHub: take the code out of the address, and restore what was there before.
+const returned = signInReturn(location.search, sessionStorage);
+if (returned) history.replaceState(null, "", location.pathname + returned.search);
 
 // Prefill from the link the ellmender posts: ?beneficiary=…&starting_point=…
 const params = new URLSearchParams(location.search);
@@ -58,7 +65,7 @@ const pubDoc = fetch("supervisor-key.json").then((r) => {
   return d;
 });
 pubDoc.then((d) => { $("kid").textContent = d.kid; $("endpoint").textContent = d.endpoint; })
-  .catch((e) => ($("error").textContent = e.message));
+  .catch(showError);
 
 // Offer only the billing paths this supervisor accepts for its pinned model. (The supervisor
 // enforces this anyway; this only saves funders a rejected submission.)
@@ -96,7 +103,74 @@ pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
     form.elements[`${cloud}_access`].value = value;
   }
   offerProviders();
-}).catch((e) => ($("error").textContent = e.message));
+  return startSession();
+}).catch(showError);
+
+// ---- who is signed in, and their grants
+
+async function startSession() {
+  if (!policy.sign_in) throw new Error("This supervisor does not accept grants yet: its operator has not set up signing in with GitHub.");
+  if (returned?.body) {
+    try {
+      saveSession(await call("POST", "/v1/session", { body: returned.body }), sessionStorage);
+    } catch (e) {
+      showError(e);
+    }
+  } else if (returned) {
+    showError(new Error(returned.error));
+  }
+  const session = currentSession(sessionStorage);
+  $("signed-out").hidden = Boolean(session);
+  $("signed-in").hidden = form.hidden = !session;
+  if (!session) return;
+  $("who").textContent = "@" + session.login;
+  await showGrants();
+}
+
+$("sign-in").addEventListener("click", async () => {
+  try {
+    location.assign(await authorizeUrl(policy.sign_in, location.search, sessionStorage));
+  } catch (e) {
+    showError(e);
+  }
+});
+$("sign-out").addEventListener("click", () => {
+  endSession(sessionStorage);
+  location.reload();
+});
+
+// A request on behalf of whoever is signed in.
+async function callSignedIn(method, path, options) {
+  const session = currentSession(sessionStorage);
+  if (!session) throw new Error("Your sign-in has expired. Reload the page to sign in again (this clears the form).");
+  return call(method, path, { ...options, token: session.token });
+}
+
+async function showGrants() {
+  const grants = await callSignedIn("GET", "/v1/grants");
+  $("no-grants").hidden = grants.length > 0;
+  $("grants").replaceChildren(...grants.map((g) => {
+    const about = document.createElement("span");
+    const record = Object.assign(document.createElement("a"), { href: g.audit_url, target: "_blank", rel: "noopener", textContent: g.grant_id.slice(0, 12) });
+    about.append(`For @${g.beneficiary}, up to $${g.budget.max_llm_usd} and ${g.budget.max_compute_hours} compute hours, until ${new Date(g.expires_at * 1000).toUTCString()} (`, record, ")");
+    const revoke = Object.assign(document.createElement("button"), { type: "button", className: "secondary", textContent: "Revoke" });
+    revoke.addEventListener("click", async () => {
+      if (!confirm(`Revoke the grant for @${g.beneficiary}? Running jobs it pays for are stopped.`)) return;
+      revoke.disabled = true;
+      try {
+        await callSignedIn("DELETE", `/v1/grants/${encodeURIComponent(g.grant_id)}`);
+        $("revoke-status").textContent = `Grant ${g.grant_id} revoked. Running jobs it paid for are being stopped.`;
+        await showGrants();
+      } catch (e) {
+        $("revoke-status").textContent = e.message || String(e);
+        revoke.disabled = false;
+      }
+    });
+    const item = document.createElement("li");
+    item.append(about, revoke);
+    return item;
+  }));
+}
 
 const beneficiary = () => form.elements.beneficiary.value.trim().replace(/^@/, "");
 form.elements.beneficiary.addEventListener("input", () => ($("setup-box").hidden = true));
@@ -129,8 +203,7 @@ const liveKey = (grant) => `ellmender-live-${grant}`;
 if (params.get("watch")) {
   const token = localStorage.getItem(liveKey(params.get("watch")));
   if (!token) {
-    $("error").textContent = "This browser has no live access to that grant: it was submitted in another browser, or without a Google Cloud account in which a bucket could be created.";
-    $("error").scrollIntoView();
+    showError(new Error("This browser has no live access to that grant: it was submitted in another browser, or without a Google Cloud account in which a bucket could be created."));
   } else {
     pubDoc.then(() => call("GET", "/v1/policy")).then((p) => {
       if (!p.viewer_url) throw new Error("this supervisor has no viewer");
@@ -138,7 +211,7 @@ if (params.get("watch")) {
       to.searchParams.set("job", params.get("job") ?? "");
       to.hash = `live=${params.get("watch")}.${token}`;
       location.replace(to);
-    }).catch((e) => ($("error").textContent = e.message));
+    }).catch(showError);
   }
 }
 
@@ -237,7 +310,7 @@ form.addEventListener("submit", async (ev) => {
     };
     const secret = buildSecret(f, codexAuth);
     const { envelope } = await sealEnvelope(await pubDoc, grant, secret);
-    const res = await call("POST", "/v1/grants", { body: { envelope } });
+    const res = await callSignedIn("POST", "/v1/grants", { body: { envelope } });
     if (secret.funder_secret) localStorage.setItem(FUNDER_SECRET, secret.funder_secret);
     // Forget the plaintext credentials as far as a page can.
     for (const el of f.querySelectorAll('input[type="password"], input[type="file"], textarea')) el.value = "";
@@ -254,10 +327,9 @@ form.addEventListener("submit", async (ev) => {
     $("r-live").textContent = res.live_token
       ? "Yes, in this browser: open a job in the viewer (linked in the ellmender's reply) and choose “Watch it live”."
       : "Not available: no bucket could be created in a Google Cloud project of yours. The grant works all the same.";
-    $("r-token").value = res.revocation_token;
-    $("revoke").elements.grant_id.value = res.grant_id;
     $("result").hidden = false;
     $("result").scrollIntoView({ behavior: "smooth" });
+    await showGrants().catch(showError);
   } catch (e) {
     $("error").textContent = e.message || String(e);
   } finally {
@@ -265,21 +337,16 @@ form.addEventListener("submit", async (ev) => {
   }
 });
 
-$("copy").addEventListener("click", async () => {
-  await navigator.clipboard.writeText(`grant ${$("r-grant").textContent}\nrevocation token ${$("r-token").value}`);
-  $("copy").textContent = "Copied";
-});
-
 $("revoke").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  $("revoke-status").textContent = "";
+  $("revoke-token-status").textContent = "";
   try {
     const id = f.elements.grant_id.value.trim();
     await call("DELETE", `/v1/grants/${encodeURIComponent(id)}`, { token: f.elements.token.value.trim() });
     f.elements.token.value = "";
-    $("revoke-status").textContent = `Grant ${id} revoked. Running jobs it paid for are being stopped.`;
+    $("revoke-token-status").textContent = `Grant ${id} revoked. Running jobs it paid for are being stopped.`;
   } catch (e) {
-    $("revoke-status").textContent = e.message || String(e);
+    $("revoke-token-status").textContent = e.message || String(e);
   }
 });

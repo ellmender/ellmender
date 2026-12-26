@@ -102,6 +102,33 @@ run "npm_token_without_a_version" {
   }
 }
 
+run "oauth_client_secret" {
+  command = apply
+  variables {
+    oauth_client_secret = "ellmender-oauth-client-secret"
+  }
+  assert {
+    condition     = strcontains(google_secret_manager_secret_version.config.secret_data, "\ngithub_oauth_client_secret_file = \"/secrets/oauth/secret\"\n")
+    error_message = "the config points at the mounted client secret"
+  }
+}
+
+run "oauth_client_secret_without_a_version" {
+  command = apply
+  variables {
+    oauth_client_secret       = "ellmender-oauth-client-secret"
+    oauth_client_secret_ready = false
+  }
+  assert {
+    condition     = google_secret_manager_secret.secrets["oauth_client_secret"].secret_id == "ellmender-oauth-client-secret"
+    error_message = "the secret exists, so that a version can be added"
+  }
+  assert {
+    condition     = !strcontains(google_secret_manager_secret_version.config.secret_data, "github_oauth_client_secret_file") && !contains([for v in google_cloud_run_v2_service.http.template[0].volumes : v.name], "oauth_client_secret")
+    error_message = "the services do not refer to a secret without a version"
+  }
+}
+
 run "config_with_public_url_is_rejected" {
   command = plan
   variables {

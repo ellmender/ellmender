@@ -19,7 +19,17 @@ and builds run in funders' clouds. There is no server, domain or certificate to 
    * Install it on the organization for **all repositories**.
    [`deploy/terraform/github`](../deploy/terraform/github) records these App settings as a
    manifest (`github-app.json`) and creates the repositories with Terraform.
-3. Make the App the organization's operator. Keep your own account for emergencies and
+3. Create an **OAuth app** owned by the organization (Settings → Developer settings → OAuth Apps), with
+   which funders sign in. GitHub does not review it, and it can only be created on the website.
+   * Authorization callback URL: exactly `funding_page`. Leave the device flow off.
+   * Generate a client secret. Set `github_oauth_client_id` in the configuration, and store the secret:
+     in Secret Manager with `oauth_client_secret` in the GCP module (first apply with
+     `oauth_client_secret_ready = false`, which only creates the secret; add the value, set the
+     client id, remove that line and apply again), as `"oauth_client_secret"` in the Secrets Manager
+     document on AWS, or with `github_oauth_client_secret_file` in server mode.
+   Until this is done, nobody can submit grants. Do not use the GitHub App for this: signing in needs none
+   of its permissions.
+4. Make the App the organization's operator. Keep your own account for emergencies and
    counter-notices only.
 
 ## 2. Supervisor on AWS Lambda
@@ -33,7 +43,9 @@ Commit the output of `terraform output -raw key_document_command` as
 `site/` with GitHub Pages (`.github/workflows/pages.yml`), for example as the
 `ellmender-supervisor.github.io` repository. The workflow puts the endpoint's origin into the
 page's Content-Security-Policy. If the page is not served from the origin of `funding_page`, set
-`funding_origin` so that the browser may call `/v1/grants`.
+`funding_origin` so that the browser may call `/v1/grants`. Publish nothing else on the page's
+origin: every Pages site of an organization shares one, and could read what funders enter. So use an
+organization (or a domain) that serves only this page, not the one the ellmender works in.
 
 `viewer/` is a page that shows jobs and their transcripts. It is static and reads the public
 repositories from the visitor's browser. To publish it, set the source repository's Pages source to

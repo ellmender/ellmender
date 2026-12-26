@@ -21,7 +21,25 @@
       to the supervisor's key and sent only to the supervisor.</p>
   </header>
 
-  <form id="form" autocomplete="off">
+  <p id="page-error" class="error" role="alert"></p>
+
+  <section id="signed-out" hidden>
+    <p>Sign in to submit a grant, and to see or revoke the ones you submitted. The ellmender learns who you are on GitHub and
+      gets no access to your account.</p>
+    <button type="button" id="sign-in">Sign in with GitHub</button>
+    <p class="hint">There is no account here. With each grant, the supervisor stores your numeric GitHub user id, not
+      your name, and deletes it with the grant. It is not published.</p>
+  </section>
+
+  <section id="signed-in" hidden>
+    <p>Signed in as <strong id="who"></strong>. <button type="button" id="sign-out" class="secondary">Sign out</button></p>
+    <h2>Your grants</h2>
+    <p id="no-grants" class="hint" hidden>You have no active grants.</p>
+    <ul id="grants"></ul>
+    <p id="revoke-status" role="status"></p>
+  </section>
+
+  <form id="form" autocomplete="off" hidden>
     <fieldset>
       <legend>1. Who you fund</legend>
       <label>GitHub login of the beneficiary (may be you) <input name="beneficiary" required pattern="[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}" placeholder="octocat"></label>
@@ -119,7 +137,7 @@
       <label class="check"><input type="checkbox" name="consent" required> I understand that every prompt the ellmender receives,
         the beneficiary, the budget, and the account / organization ids behind these credentials (AWS account and organization,
         GCP project and organization, OpenAI / Anthropic organization) are published in the public audit log. This makes
-        misuse traceable.</label>
+        misuse traceable. My GitHub user id is stored with the grant until it ends and is not published.</label>
     </fieldset>
 
     <button type="submit" id="submit">Encrypt and submit grant</button>
@@ -137,24 +155,23 @@
       <dt>Started on</dt><dd id="r-start"></dd>
       <dt>Watch jobs live</dt><dd id="r-live"></dd>
     </dl>
-    <p class="warn"><strong>Save the revocation token now.</strong> It is shown only once and is the only way to
-      revoke this grant before it expires (apart from revoking the credentials themselves).</p>
-    <div class="secret-box"><input id="r-token" readonly><button id="copy" type="button">Copy</button></div>
+    <p>To end the grant early, come back to this page, sign in and revoke it under “Your grants”.</p>
     <p>From now on, @<span id="r-who"></span> can mention the ellmender in any public issue or discussion of its
       organization to request work.</p>
   </section>
 
-  <section>
-    <h2>Revoke a grant</h2>
+  <details>
+    <summary>Revoke an older grant with its revocation token</summary>
+    <p class="hint">Only for grants submitted before funders signed in with GitHub.</p>
     <form id="revoke" autocomplete="off">
       <div class="row">
         <label>Grant id <input name="grant_id" required pattern="[0-9a-f]{16,64}"></label>
         <label>Revocation token <input name="token" type="password" required></label>
       </div>
       <button type="submit" class="secondary">Revoke</button>
-      <p id="revoke-status" role="status"></p>
+      <p id="revoke-token-status" role="status"></p>
     </form>
-  </section>
+  </details>
 
   <footer>Supervisor <code id="endpoint">…</code>, key <code id="kid">…</code>. Source: <a href="https://github.com/ellmender/ellmender">ellmender</a>.</footer>
 </main>
