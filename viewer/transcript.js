@@ -32,6 +32,18 @@ export function describeDir(dir) {
   return m ? { at: m[1] * 1000 } : {};
 }
 
+/// The repository of a job. Folders name it without its owner, which is always the organization.
+export const repoUrl = (repo) => (repo ? `https://github.com/${AUDIT.split("/")[0]}/${repo}` : null);
+
+/// The post that started a job, from the fields of its folder. Null for folders without them.
+/// GitHub redirects issue addresses to the pull request if the number is one's.
+export function triggerUrl({ repo, trigger }) {
+  const m = repo && trigger?.match(/^(issue|discussion)-(\d+)(?:-comment-(\d+))?$/);
+  if (!m) return null;
+  const [, kind, number, comment] = m;
+  return `${repoUrl(repo)}/${kind}s/${number}${comment ? `#${kind}comment-${comment}` : ""}`;
+}
+
 /// Job folders, newest first, from a recursive git tree of the audit repository.
 export function jobsInTree(tree) {
   const paths = new Set(tree.map((f) => f.path));

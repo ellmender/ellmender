@@ -1,4 +1,4 @@
-import { AUDIT, LiveBucket, TRANSCRIPTS, Parts, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, rawUrl, resultText, summarize, watchUrl } from "./transcript.js";
+import { AUDIT, LiveBucket, TRANSCRIPTS, Parts, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, rawUrl, repoUrl, resultText, summarize, triggerUrl, watchUrl } from "./transcript.js";
 import { code, el, link, markdown } from "./markdown.js";
 
 const POLL_MS = 60_000; // GitHub caches files for five minutes, so more often is of no use
@@ -31,8 +31,8 @@ async function showJobs() {
   $("status").textContent = `${jobs.length} jobs${truncated ? " (GitHub's list is incomplete)" : ""}`;
   const rows = jobs.map((j) => el("tr", {},
     el("td", {}, el("a", { href: `?job=${j.dir}` }, j.at ? utc(j.at) : j.dir)),
-    el("td", {}, j.repo ?? "–"),
-    el("td", {}, j.trigger?.replaceAll("-", " ") ?? j.dir.split("/").pop()),
+    el("td", {}, link(repoUrl(j.repo), j.repo ?? "–")),
+    el("td", {}, link(triggerUrl(j), j.trigger?.replaceAll("-", " ") ?? j.dir.split("/").pop())),
     el("td", {}, j.who ?? "–"),
     el("td", {}, j.finished ? "finished" : el("span.badge.live", {}, "no result yet"))));
   const filter = el("input", { type: "search", placeholder: "Filter by repository, person, date…" });

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { AUDIT, LiveBucket, Parts, SUPERVISOR, TRANSCRIPTS, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, summarize, watchUrl } from "../../viewer/transcript.js";
+import { AUDIT, LiveBucket, Parts, SUPERVISOR, TRANSCRIPTS, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, repoUrl, summarize, triggerUrl, watchUrl } from "../../viewer/transcript.js";
 
 const DIR = "jobs/2026/12/25/00-34Z/alice/hello-world/issue-2";
 const OLD = "jobs/2026/12/1798158893-97b5fb484843";
@@ -20,6 +20,18 @@ test("job folders are described and listed newest first", () => {
   assert.deepEqual(describeDir(OLD), { at: 1798158893000 });
   const tree = ["README.md", "jobs/2026/12/1797789310-ed00d67a8228/record.md", `${DIR}/record.md`, `${DIR}/result.md`].map((path) => ({ path }));
   assert.deepEqual(jobsInTree(tree).map((j) => [j.repo, j.finished]), [["hello-world", true], [undefined, false]]);
+});
+
+test("the list links to the repository and to the post that started the job", () => {
+  assert.equal(repoUrl(describeDir(DIR).repo), "https://github.com/ellmender/hello-world");
+  assert.equal(repoUrl(describeDir(OLD).repo), null);
+  const url = (trigger) => triggerUrl(describeDir(DIR.replace("issue-2", trigger)));
+  assert.equal(url("issue-2"), "https://github.com/ellmender/hello-world/issues/2");
+  assert.equal(url("issue-2-comment-80"), "https://github.com/ellmender/hello-world/issues/2#issuecomment-80");
+  assert.equal(url("discussion-7"), "https://github.com/ellmender/hello-world/discussions/7");
+  assert.equal(url("discussion-7-comment-80"), "https://github.com/ellmender/hello-world/discussions/7#discussioncomment-80");
+  assert.equal(url("something-else"), null);
+  assert.equal(triggerUrl(describeDir(OLD)), null);
 });
 
 /// A repository with these files, and a log of what was read from it.
