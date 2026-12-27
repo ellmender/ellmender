@@ -32,7 +32,8 @@ the grant ends. Best is access without a key (see below), then temporary credent
 together with the grant.
 
 **Pick the model and its provider.** The funding page lists the models this supervisor runs
-(every job of your grant uses the one you pick) and offers only the billing paths the operator
+(every job of your grant uses the one you pick, or a newer version of it once the supervisor has moved on; the
+budget stays the same, and the record of each job names the model) and offers only the billing paths the operator
 accepts for it.
 
 * *Amazon Bedrock*: uses the AWS credentials below. Enable access to the model. Requests go to

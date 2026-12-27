@@ -113,6 +113,11 @@ Compute budgets are counted at the list prices in `crates/core/src/prices.json`.
 `scripts/update-prices.py`. Add a machine type there before you configure it: the supervisor does not
 start with one whose price it does not know.
 
+To upgrade a model (`[llm] models`), release the worker first, then deploy the supervisor with the new id: a
+worker refuses a model it does not know. Grants for the old version continue with the new one, and running jobs
+keep theirs. If the new version needs something from funders (as `claude-opus-5-6` needs data retention), list
+both versions until they have done it: grants for the old one then stay on it.
+
 Publish the recipe, the image ids and the measurements, so that anyone can rebuild and compare.
 
 ## 3a. PyPI releases (optional)

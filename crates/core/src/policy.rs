@@ -19,6 +19,9 @@ pub enum ModelApi {
 
 /// A model the operator may pin. The catalog is compiled into supervisor and worker: a worker
 /// refuses a model its release does not know.
+///
+/// To upgrade, add the new version, name it as the `successor` of the old one, and keep the old one:
+/// grants and running jobs refer to it.
 #[derive(Debug)]
 pub struct Model {
     pub id: &'static str,
@@ -33,6 +36,9 @@ pub struct Model {
     pub price_input: f64,
     pub price_output: f64,
     pub price_cache_read: f64,
+    /// The next version of this model. Grants for this one continue with it once the operator no
+    /// longer runs this one.
+    pub successor: Option<&'static str>,
 }
 
 pub const MODELS: &[Model] = &[
@@ -44,6 +50,17 @@ pub const MODELS: &[Model] = &[
         price_input: 4.0,
         price_output: 20.0,
         price_cache_read: 0.4,
+        successor: None,
+    },
+    Model {
+        id: "claude-opus-5-5",
+        api: ModelApi::AnthropicMessages,
+        providers: &[LlmChoice::Anthropic, LlmChoice::Bedrock, LlmChoice::Vertex],
+        bedrock_id: "global.anthropic.claude-opus-5-5",
+        price_input: 4.0,
+        price_output: 20.0,
+        price_cache_read: 0.4,
+        successor: Some("claude-opus-5-6"),
     },
     Model {
         id: "gpt-6.2-sol",
@@ -54,6 +71,7 @@ pub const MODELS: &[Model] = &[
         price_input: 2.2,
         price_output: 11.0,
         price_cache_read: 0.22,
+        successor: None,
     },
 ];
 
@@ -250,13 +268,13 @@ impl LlmConfig {
         Ok(())
     }
 
-    /// The model a grant asked for (`None`: the operator's first model), if the operator allows it.
+    /// The model a grant asked for (`None`: the operator's first model), or else the first of its
+    /// successors that the operator runs.
     pub fn resolve(&self, requested: Option<&str>) -> Result<&'static Model> {
         let id = requested.unwrap_or_else(|| self.models.first().map(String::as_str).unwrap_or_default());
-        if !self.models.iter().any(|m| m == id) {
-            bail!("this supervisor does not run {id:?}; it runs {}", self.models.join(", "));
-        }
-        model(id)
+        std::iter::successors(model(id).ok(), |m| model(m.successor?).ok())
+            .find(|m| self.models.iter().any(|run| run == m.id))
+            .with_context(|| format!("this supervisor does not run {id:?}; it runs {}", self.models.join(", ")))
     }
 
     /// The billing paths funders may use for model `id`.
@@ -584,6 +602,25 @@ mod tests {
         assert!(MODELS.iter().all(|m| m.bedrock_id.starts_with("global.")));
         for url in [endpoints::BEDROCK_MESSAGES, endpoints::BEDROCK_RESPONSES] {
             assert!(url.starts_with(&format!("https://bedrock-runtime.{}.amazonaws.com/", endpoints::BEDROCK_REGION)));
+        }
+    }
+
+    #[test]
+    fn grants_outlive_a_model_upgrade() {
+        let runs = |models: &[&str]| LlmConfig { models: models.iter().map(|m| m.to_string()).collect(), providers: None };
+        let mut p = payload();
+        p.model = Some("claude-opus-5-5".into());
+        let resolved = |llm: &LlmConfig| llm.resolve(p.model.as_deref()).map(|m| m.id);
+        assert_eq!(resolved(&runs(&["claude-opus-5-6", "gpt-6.2-sol"])).unwrap(), "claude-opus-5-6");
+        assert_eq!(resolved(&runs(&["claude-opus-5-6", "claude-opus-5-5"])).unwrap(), "claude-opus-5-5", "as long as it is run");
+        assert!(resolved(&runs(&["gpt-6.2-sol"])).is_err(), "never another model");
+        assert!(runs(&["claude-opus-5-5"]).resolve(Some("claude-opus-5-6")).is_err(), "never an older version");
+        p.validate(&runs(&["claude-opus-5-6"])).unwrap();
+        for old in MODELS {
+            let Some(id) = old.successor else { continue };
+            let new = model(id).unwrap();
+            assert!(MODELS.iter().position(|m| m.id == id) < MODELS.iter().position(|m| m.id == old.id), "newest first: no cycles");
+            assert!(old.providers.iter().all(|p| new.providers.contains(p)), "{id} must be served through every provider of {}", old.id);
         }
     }
 
