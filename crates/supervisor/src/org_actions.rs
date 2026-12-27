@@ -56,14 +56,8 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
             if gh.repo(&full).await.is_ok() {
                 bail!("{full} already exists");
             }
-            let fork = gh.fork_into(upstream, &cfg.org).await?;
-            let created = fork["full_name"].as_str().unwrap_or_default().to_string();
-            if !created.eq_ignore_ascii_case(&full) && !created.is_empty() {
-                // GitHub forks keep the upstream name; rename to the requested one.
-                // Fork creation is asynchronous; a short wait avoids racing it.
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                gh.patch_repo(&created, json!({"name": target})).await?;
-            }
+            let fork = gh.fork_into(upstream, &cfg.org, &target).await?;
+            ensure_fork_name(&fork, upstream, &full)?;
             gh.patch_repo(&full, json!({"has_issues": true, "has_discussions": true})).await.ok();
             format!("forked {upstream} ({spdx}) to {full}. Rationale: {rationale}")
         }
@@ -185,6 +179,17 @@ pub async fn execute(state: &Arc<AppState>, gh: &Gh, job: &Job, action: &OrgActi
     };
     tracing::info!(job = %job.id, "org action: {detail}");
     Ok(detail)
+}
+
+/// Refuse a fork that has another name than the requested one: it is one that the organization
+/// already had, and people depend on its name, so it must not be renamed.
+fn ensure_fork_name(fork: &serde_json::Value, upstream: &str, full: &str) -> Result<()> {
+    let got = fork["full_name"].as_str().context("GitHub did not name the fork")?;
+    ensure!(
+        got.eq_ignore_ascii_case(full),
+        "GitHub returned {got} instead of creating {full}: the organization probably has a fork of {upstream} already. Nothing was renamed"
+    );
+    Ok(())
 }
 
 /// The commit that a branch, tag or commit id of a repository names.
@@ -329,6 +334,15 @@ pub async fn publish_npm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_existing_fork_is_not_taken_for_the_new_one() {
+        let check = |fork| ensure_fork_name(&fork, "torvalds/linux", "ellmender/linux-alice");
+        assert!(check(json!({"full_name": "Ellmender/linux-alice"})).is_ok());
+        let e = check(json!({"full_name": "ellmender/linux"})).unwrap_err().to_string();
+        assert!(e.contains("ellmender/linux instead of"), "{e}");
+        assert!(check(json!({})).is_err());
+    }
 
     #[test]
     fn names() {

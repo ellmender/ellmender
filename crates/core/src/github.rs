@@ -421,8 +421,10 @@ impl Gh {
         Err(last)
     }
 
-    pub async fn fork_into(&self, upstream: &str, org: &str) -> Result<Value> {
-        self.api(reqwest::Method::POST, &format!("/repos/{upstream}/forks"), Some(&json!({"organization": org}))).await
+    /// Fork a repository into the organization as `name`. The result can be a fork that the
+    /// organization already had, under another name.
+    pub async fn fork_into(&self, upstream: &str, org: &str, name: &str) -> Result<Value> {
+        self.api(reqwest::Method::POST, &format!("/repos/{upstream}/forks"), Some(&json!({"organization": org, "name": name}))).await
     }
 
     pub async fn create_repo(&self, org: &str, name: &str, description: &str) -> Result<Value> {
