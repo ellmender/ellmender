@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelApi {
-    /// Anthropic Messages API (Anthropic, Bedrock Mantle, Vertex AI rawPredict).
+    /// Anthropic Messages API (Anthropic, Bedrock `bedrock-runtime` /anthropic/v1, Vertex AI rawPredict).
     AnthropicMessages,
     /// OpenAI Responses API (OpenAI, Bedrock `bedrock-runtime` /openai/v1).
     OpenaiResponses,
@@ -25,7 +25,8 @@ pub struct Model {
     pub api: ModelApi,
     /// The billing paths this model can be used through.
     pub providers: &'static [LlmChoice],
-    /// Model or inference profile id on Amazon Bedrock.
+    /// The global inference profile on Amazon Bedrock (`bedrock-runtime`): requests go to whichever
+    /// region has capacity.
     pub bedrock_id: &'static str,
     /// USD per million tokens, for budget enforcement only. Use the highest list price of the
     /// supported providers, so that budgets are enforced conservatively.
@@ -36,10 +37,10 @@ pub struct Model {
 
 pub const MODELS: &[Model] = &[
     Model {
-        id: "claude-opus-5-5",
+        id: "claude-opus-5-6",
         api: ModelApi::AnthropicMessages,
         providers: &[LlmChoice::Anthropic, LlmChoice::Bedrock, LlmChoice::Vertex],
-        bedrock_id: "anthropic.claude-opus-5-5",
+        bedrock_id: "global.anthropic.claude-opus-5-6",
         price_input: 4.0,
         price_output: 20.0,
         price_cache_read: 0.4,
@@ -49,7 +50,6 @@ pub const MODELS: &[Model] = &[
         api: ModelApi::OpenaiResponses,
         // Vertex AI lists it as a private preview without a documented endpoint (2026-12).
         providers: &[LlmChoice::Openai, LlmChoice::Bedrock, LlmChoice::Chatgpt],
-        // Bedrock serves it only through geo / global inference profiles on bedrock-runtime.
         bedrock_id: "global.openai.gpt-6.2-sol",
         price_input: 2.2,
         price_output: 11.0,
@@ -460,16 +460,13 @@ pub mod endpoints {
     pub const OPENAI_RESPONSES: &str = "https://api.openai.com/v1/responses";
     pub const GITHUB_API: &str = "https://api.github.com";
 
-    pub fn bedrock_mantle_messages(region: &str) -> Result<String> {
-        validate_aws_region(region)?;
-        Ok(format!("https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages"))
-    }
-
+    /// Where requests to Bedrock enter, whatever region the VMs run in. The global inference profiles
+    /// route them from there.
+    pub const BEDROCK_REGION: &str = "us-east-1";
+    /// Claude on Bedrock (Messages API, SigV4 service `bedrock`).
+    pub const BEDROCK_MESSAGES: &str = "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1/messages";
     /// OpenAI models on Bedrock (Responses API, SigV4 service `bedrock`).
-    pub fn bedrock_runtime_openai_responses(region: &str) -> Result<String> {
-        validate_aws_region(region)?;
-        Ok(format!("https://bedrock-runtime.{region}.amazonaws.com/openai/v1/responses"))
-    }
+    pub const BEDROCK_RESPONSES: &str = "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/responses";
 
     pub fn vertex_raw_predict(project: &str, model: &str) -> Result<String> {
         validate_gcp_project(project)?;
@@ -554,11 +551,11 @@ mod tests {
 
     #[test]
     fn models_and_providers_follow_the_operator() {
-        let both = LlmConfig { models: vec!["claude-opus-5-5".into(), "gpt-6.2-sol".into()], providers: None };
+        let both = LlmConfig { models: vec!["claude-opus-5-6".into(), "gpt-6.2-sol".into()], providers: None };
         both.check().unwrap();
         let mut p = payload();
         // No model named: the operator's first.
-        assert_eq!(both.resolve(p.model.as_deref()).unwrap().id, "claude-opus-5-5");
+        assert_eq!(both.resolve(p.model.as_deref()).unwrap().id, "claude-opus-5-6");
         p.validate(&both).unwrap();
         // OpenAI serves Sol, not Opus.
         p.llm = LlmChoice::Openai;
@@ -584,6 +581,10 @@ mod tests {
         assert!(cfg(&["gpt-6.2-sol", "gpt-6.2-sol"], None).check().is_err());
         assert!(cfg(&["weaker-model"], None).check().is_err());
         assert_eq!(model("gpt-6.2-sol").unwrap().id_for(LlmChoice::Bedrock), "global.openai.gpt-6.2-sol");
+        assert!(MODELS.iter().all(|m| m.bedrock_id.starts_with("global.")));
+        for url in [endpoints::BEDROCK_MESSAGES, endpoints::BEDROCK_RESPONSES] {
+            assert!(url.starts_with(&format!("https://bedrock-runtime.{}.amazonaws.com/", endpoints::BEDROCK_REGION)));
+        }
     }
 
     #[test]

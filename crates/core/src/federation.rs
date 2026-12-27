@@ -40,7 +40,7 @@ pub fn binding_v1(beneficiary_id: u64, funder_secret: &str) -> String {
 /// nothing else.
 pub fn bedrock_only() -> Value {
     json!({"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": ["bedrock:*", "bedrock-mantle:*"], "Resource": "*"},
+        {"Effect": "Allow", "Action": ["bedrock:*"], "Resource": "*"},
     ]})
 }
 

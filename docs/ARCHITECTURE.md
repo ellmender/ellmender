@@ -331,8 +331,9 @@ Not yet done or not yet verified:
   holds it, but no other funder has used it yet.
   The AWS image can be built and published (`deploy/terraform/worker-image-aws`), but no AMI is published yet, so jobs
   cannot run on AWS.
-* **Bedrock Mantle signing name** (`BEDROCK_MANTLE_SIGNING_NAME`): check it against current AWS
-  documentation.
+* **Claude on Bedrock** has not been called live. The route (Messages API on `bedrock-runtime` with SigV4
+  service `bedrock` and the `global.` inference profile) follows the AWS documentation, whose example
+  for this path uses a bearer token.
 * **Workers on AWS** have not run live.
 * **Other ways to pay for the model** (Anthropic API, OpenAI API, Bedrock, Vertex AI) have not been
   used in a live job.

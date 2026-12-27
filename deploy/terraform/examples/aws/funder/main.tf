@@ -76,7 +76,7 @@ resource "aws_iam_role_policy" "this" {
       ],
       local.bedrock ? [{
         Effect   = "Allow"
-        Action   = ["bedrock:InvokeModel*", "bedrock-mantle:*"]
+        Action   = ["bedrock:InvokeModel*"]
         Resource = "*"
       }] : [],
     )

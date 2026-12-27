@@ -35,13 +35,19 @@ together with the grant.
 (every job of your grant uses the one you pick) and offers only the billing paths the operator
 accepts for it.
 
-* *Amazon Bedrock*: uses the AWS credentials below. Enable access to the model in the chosen
-  region. For `claude-opus-5-5`: invoke `anthropic.claude-opus-5-5` (Bedrock Mantle). For
-  `gpt-6.2-sol`: invoke the `global.openai.gpt-6.2-sol` inference profile (`bedrock-runtime`).
-* *Google Vertex AI* (`claude-opus-5-5` only): uses the GCP service account below. Enable the
-  Vertex AI API and the model in Model Garden. Role: `roles/aiplatform.user`.
-* *Anthropic API key* (`claude-opus-5-5` only): from the Claude Console. Use a workspace with a
-  spend limit.
+* *Amazon Bedrock*: uses the AWS credentials below. Enable access to the model. Requests go to
+  `bedrock-runtime` in `us-east-1` with the global inference profile (`global.anthropic.claude-opus-5-6`
+  or `global.openai.gpt-6.2-sol`), so AWS may process them in any commercial region. Permission:
+  `bedrock:InvokeModel*`. `claude-opus-5-6` also requires that AWS may keep prompts and responses for up to
+  30 days and review them. Allow it once, or every job fails:
+  `aws bedrock put-account-data-retention --mode aws_review --region us-east-1`. If your organization blocks regions with a service control policy, it must
+  allow this ([AWS documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)).
+* *Google Vertex AI* (`claude-opus-5-6` only): uses the GCP service account below. Enable the
+  Vertex AI API and the model in Model Garden, and
+  [turn on data sharing](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing)
+  for the location `global`: the model requires that Anthropic gets prompts and responses and keeps them for 30 days. Role: `roles/aiplatform.user`.
+* *Anthropic API key* (`claude-opus-5-6` only): from the Claude Console. Use a workspace with a
+  spend limit. The model requires 30-day data retention, so zero data retention must be off.
 * *OpenAI API key* (`gpt-6.2-sol` only): a Platform API key, billed at API prices (not a
   ChatGPT plan). Use a project with a budget limit.
 * *ChatGPT plan* (`gpt-6.2-sol` only): upload Codex CLI's `~/.codex/auth.json` after
@@ -70,7 +76,7 @@ accepts for it.
   NitroTPM). An IAM user or role with `ec2:RunInstances`, `ec2:TerminateInstances`,
   `ec2:CreateTags`, `ec2:Describe*` and, for spot VMs, `iam:CreateServiceLinkedRole` for `spot.amazonaws.com`, plus
   `sts:GetCallerIdentity` (always allowed) and optionally `organizations:DescribeOrganization`.
-  Standard partition regions only (no GovCloud, no China, no sovereign clouds).
+  The VMs can run in the regions where the operator has published the AMI; the page offers those.
 
 ### Give access without a key
 

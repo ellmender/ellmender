@@ -1,22 +1,11 @@
 import { sealEnvelope } from "./envelope.js";
 import { parseBeneficiaries } from "./beneficiaries.js";
 import { awsSetup, awsTerraform, gcpSetup, gcpTerraform } from "./federation.js";
-import { DEFAULT_GCP_REGION, gcpRegions, gcpZone } from "./regions.js";
+import { DEFAULT_AWS_REGION, DEFAULT_GCP_REGION, gcpRegions, gcpZone } from "./regions.js";
 import { authorizeUrl, currentSession, endSession, saveSession, signInReturn } from "./signin.js";
-
-// Must match AWS_STANDARD_REGIONS in crates/core/src/policy.rs.
-const AWS_REGIONS = [
-  "us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1", "ca-west-1", "mx-central-1", "sa-east-1",
-  "eu-central-1", "eu-central-2", "eu-west-1", "eu-west-2", "eu-west-3", "eu-south-1", "eu-south-2", "eu-north-1",
-  "il-central-1", "me-south-1", "me-central-1", "af-south-1", "ap-east-1", "ap-east-2", "ap-south-1", "ap-south-2",
-  "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3",
-  "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", "ap-southeast-7",
-];
 
 const form = document.getElementById("form");
 const $ = (id) => document.getElementById(id);
-const regionSelect = $("aws_region");
-for (const r of AWS_REGIONS) regionSelect.add(new Option(r, r, r === "us-east-1", r === "us-east-1"));
 
 // "2026-12-26 15:19", in UTC: sorts by time.
 const utc = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ");
@@ -45,16 +34,20 @@ let policy = null;
 function refresh() {
   const llm = form.elements.llm.value;
   const compute = form.elements.compute.value;
-  for (const el of document.querySelectorAll("[data-llm]")) el.hidden = el.dataset.llm !== llm;
-  for (const [cloud, needed, model] of [["aws", needsAws(), llm === "bedrock"], ["gcp", needsGcp(), llm === "vertex"]]) {
+  const model = form.elements.model?.value;
+  for (const el of document.querySelectorAll("[data-llm]")) {
+    el.hidden = el.dataset.llm !== llm || (el.dataset.model !== undefined && el.dataset.model !== model);
+  }
+  for (const [cloud, needed, forModel] of [["aws", needsAws(), llm === "bedrock"], ["gcp", needsGcp(), llm === "vertex"]]) {
     const block = document.querySelector(`[data-cloud="${cloud}"]`);
     block.hidden = !needed;
-    block.querySelector(".used-for").textContent = [model && "the model", compute === cloud && "the worker VMs"].filter(Boolean).join(" and ");
+    block.querySelector(".used-for").textContent = [forModel && "the model", compute === cloud && "the worker VMs"].filter(Boolean).join(" and ");
   }
   $("aws-role").hidden = !usesAwsRole();
   $("aws-key").hidden = usesAwsRole();
   $("gcp-federation").hidden = !usesGcpFederation();
   $("gcp-key").hidden = usesGcpFederation();
+  for (const cloud of ["aws", "gcp"]) form.elements[`${cloud}_region`].closest("label").hidden = compute !== cloud;
   showPrice();
   showSetup("aws");
   showSetup("gcp");
@@ -163,6 +156,18 @@ function offer(p) {
   for (const r of gcpRegions(p.compute_usd_per_hour.gcp)) {
     const preset = r === DEFAULT_GCP_REGION;
     form.elements.gcp_region.add(new Option(r, r, preset, preset));
+  }
+  // The supervisor has prices only for the regions with a worker image.
+  const awsRegions = Object.keys(p.compute_usd_per_hour.aws).sort();
+  for (const r of awsRegions) {
+    const preset = r === DEFAULT_AWS_REGION;
+    form.elements.aws_region.add(new Option(r, r, preset, preset));
+  }
+  if (awsRegions.length === 0) {
+    const aws = document.querySelector('input[name="compute"][value="aws"]');
+    aws.disabled = true;
+    aws.parentElement.append(": not available yet");
+    form.elements.compute.value = "gcp";
   }
   // Offer (and prefer) access without keys where the supervisor has an identity for it.
   for (const [cloud, value] of [["aws", "role"], ["gcp", "federation"]]) {
@@ -311,13 +316,15 @@ function buildSecret(f, codexAuth) {
   const v = (n) => f.elements[n].value.trim();
   const llm = f.elements.llm.value;
   const compute = f.elements.compute.value;
+  // Only for the VMs.
+  const awsRegion = compute === "aws" ? v("aws_region") : DEFAULT_AWS_REGION;
   const secret = { llm, model: f.elements.model.value, compute, consent_publish_identity: f.elements.consent.checked };
   if (usesAwsRole()) {
     if (!v("aws_role_arn")) throw new Error("the ARN of the AWS role is required");
-    secret.aws_role = { role_arn: v("aws_role_arn"), region: v("aws_region") };
+    secret.aws_role = { role_arn: v("aws_role_arn"), region: awsRegion };
   } else if (needsAws()) {
     if (!v("aws_access_key_id") || !v("aws_secret_access_key")) throw new Error("AWS credentials are required");
-    secret.aws = { access_key_id: v("aws_access_key_id"), secret_access_key: v("aws_secret_access_key"), region: v("aws_region") };
+    secret.aws = { access_key_id: v("aws_access_key_id"), secret_access_key: v("aws_secret_access_key"), region: awsRegion };
     if (v("aws_session_token")) secret.aws.session_token = v("aws_session_token");
   }
   if (usesGcpFederation()) {

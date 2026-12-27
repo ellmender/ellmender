@@ -14,6 +14,7 @@ echo "webhook-secret" > "$tmp/webhook-secret"
 sed -e "s#^github_app_key_file = .*#github_app_key_file = \"$tmp/app.pem\"#" \
     -e "s#^github_webhook_secret_file = .*#github_webhook_secret_file = \"$tmp/webhook-secret\"#" \
     -e "s#^envelope_key_file = .*#envelope_key_file = \"$tmp/envelope.key\"#" \
+    -e 's/^# "us-east-1" = "ami-/"us-east-1" = "ami-/' \
     -e "s#^state_dir = .*#state_dir = \"$tmp/state\"#" supervisor.example.toml > "$tmp/supervisor.toml"
 
 url_event() { # method path body headers-json
@@ -66,8 +67,8 @@ assert r[2]["statusCode"] == 401, r[2]
 assert r[3]["statusCode"] == 204 and r[3]["headers"].get("access-control-allow-origin") == origin, r[3]
 policy = json.loads(r[4]["body"])
 prices = policy.pop("compute_usd_per_hour")
-assert 0.1 < prices["aws"]["us-east-1"] < 1 and 0.1 < prices["gcp"]["europe-west4"] < 1, prices
-assert r[4]["statusCode"] == 200 and policy == {"federation": {"aws": None, "gcp": None}, "max_job_minutes": 180, "sign_in": None, "viewer_url": None, "models": [{"id": "claude-opus-5-5", "providers": ["anthropic", "bedrock", "vertex"]}]}, r[4]
+assert list(prices["aws"]) == ["us-east-1"] and 0.1 < prices["aws"]["us-east-1"] < 1 and 0.1 < prices["gcp"]["europe-west4"] < 1, prices
+assert r[4]["statusCode"] == 200 and policy == {"federation": {"aws": None, "gcp": None}, "max_job_minutes": 180, "sign_in": None, "viewer_url": None, "models": [{"id": "claude-opus-5-6", "providers": ["anthropic", "bedrock", "vertex"]}]}, r[4]
 assert r[4]["headers"].get("access-control-allow-origin") == origin, r[4]
 assert tasks["req-0"]["kind"] == "error", tasks
 print("lambda contract ok: function URL events routed (healthz, public key, webhook auth, CORS, policy); bad task rejected")

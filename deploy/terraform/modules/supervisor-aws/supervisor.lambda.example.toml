@@ -52,8 +52,8 @@ aws_proxy_instance_type = "t3.small"
 
 # The models jobs may use (a funder picks one of these in the grant; the first is the default) and
 # the billing paths funders may pay through. Models this release knows, with their paths:
-#   claude-opus-5-5   anthropic, bedrock, vertex
+#   claude-opus-5-6   anthropic, bedrock, vertex
 #   gpt-6.2-sol       openai, bedrock
 [llm]
-models = ["claude-opus-5-5"]
+models = ["claude-opus-5-6"]
 # providers = ["bedrock", "vertex"]   # default: every path each model is served through

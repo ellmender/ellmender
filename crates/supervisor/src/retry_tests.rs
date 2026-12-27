@@ -113,6 +113,7 @@ async fn setup() -> Setup {
     let s = Arc::get_mut(&mut state).unwrap();
     s.app.api = api;
     s.cfg.insecure_dev_mode = true;
+    s.cfg.worker.aws_amis.insert("us-east-1".into(), "ami-1".into());
     let env = grants::tests::envelope_for(&state.key, "alice", &"a".repeat(32), now_unix() - 10, now_unix() + 86_400);
     let mut grant = grants::tests::grant(&state.key, &env);
     let aws = grant.secret.aws.as_mut().unwrap();

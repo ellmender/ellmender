@@ -149,11 +149,12 @@ impl Config {
         let cfg: Config = toml::from_str(text)?;
         anyhow::ensure!(cfg.public_url.starts_with("https://") || cfg.insecure_dev_mode, "public_url must be https");
         cfg.llm.check().context("[llm]")?;
-        for cloud in [ComputeChoice::Aws, ComputeChoice::Gcp] {
-            anyhow::ensure!(
-                !ellmender_core::prices::by_region(&cfg.worker, cloud).is_empty(),
-                "[worker]: a machine type has no list price; add it to scripts/update-prices.py"
-            );
+        anyhow::ensure!(
+            !ellmender_core::prices::by_region(&cfg.worker, ComputeChoice::Gcp).is_empty(),
+            "[worker]: a Google Cloud machine type has no list price; add it to scripts/update-prices.py"
+        );
+        for region in cfg.worker.aws_amis.keys() {
+            ellmender_core::prices::job_usd_per_hour(&cfg.worker, ComputeChoice::Aws, region).context("[worker.aws_amis]")?;
         }
         if let Some(npm) = &cfg.npm {
             npm.check().context("[npm]")?;
@@ -296,7 +297,7 @@ mod tests {
              testpypi_token_file = \"/secrets/testpypi/token\"\n{text}"
         );
         let cfg = super::Config::parse(&rendered).unwrap();
-        assert_eq!(cfg.llm.models, ["claude-opus-5-5", "gpt-6.2-sol"]);
+        assert_eq!(cfg.llm.models, ["claude-opus-5-6", "gpt-6.2-sol"]);
         assert!(cfg.envelope_key_file.is_some());
         assert_eq!(cfg.viewer_origin().unwrap(), "https://ellmender.github.io");
         assert_eq!(cfg.viewer_job_url("jobs/d").unwrap(), "https://ellmender.github.io/ellmender/?job=jobs/d");
@@ -336,5 +337,8 @@ mod tests {
         let cfg = super::Config::parse(&rendered).unwrap();
         assert_eq!(cfg.public_url, "https://abc.lambda-url.us-east-1.on.aws");
         assert!(cfg.github_app_key_file.is_none() && cfg.envelope_key_file.is_none());
+        let with_ami = |region: &str| super::Config::parse(&rendered.replace("[worker.aws_amis]", &format!("[worker.aws_amis]\n\"{region}\" = \"ami-1\"")));
+        with_ami("us-east-1").unwrap();
+        assert!(with_ami("us-esat-1").is_err(), "no such region");
     }
 }

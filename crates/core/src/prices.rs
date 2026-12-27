@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 use crate::compute::{Role, WorkerRelease};
@@ -38,8 +38,17 @@ fn regions(cloud: ComputeChoice) -> &'static BTreeMap<String, Region> {
     }
 }
 
-/// What both VMs of a job cost per hour in an AWS region or a Google Cloud region or zone.
+/// What both VMs of a job cost per hour in an AWS region or a Google Cloud region or zone. An error if
+/// they cannot run there: an AMI exists only in the regions it is published in, while Google Cloud
+/// images are global.
 pub fn job_usd_per_hour(release: &WorkerRelease, cloud: ComputeChoice, place: &str) -> Result<f64> {
+    if cloud == ComputeChoice::Aws && !release.aws_amis.contains_key(place) {
+        let published: Vec<_> = release.aws_amis.keys().map(String::as_str).collect();
+        match published[..] {
+            [] => bail!("the worker VMs cannot run on AWS yet: no worker image is published there"),
+            _ => bail!("the worker VMs cannot run in {place}, only in {}: the worker image is published there", published.join(", ")),
+        }
+    }
     let table = regions(cloud);
     let region = table
         .get(place)
@@ -71,8 +80,18 @@ mod tests {
         assert_eq!(price("us-central1").unwrap(), price("us-central1-a").unwrap());
         assert!((0.1..0.5).contains(&expected), "{expected}");
         assert!(price("mars-north1-a").is_err() && price("").is_err());
+    }
+
+    #[test]
+    fn aws_vms_run_only_where_the_image_is_published() {
+        let none: WorkerRelease = serde_json::from_str(r#"{"gcp_image": "i"}"#).unwrap();
+        assert!(by_region(&none, ComputeChoice::Aws).is_empty());
+        assert!(job_usd_per_hour(&none, ComputeChoice::Aws, "us-east-1").is_err());
+        let release = WorkerRelease { aws_amis: [("us-east-1".into(), "ami-1".into())].into(), ..none };
         assert!(job_usd_per_hour(&release, ComputeChoice::Aws, "us-east-1").unwrap() > 0.2);
-        assert!(by_region(&release, ComputeChoice::Aws).contains_key("us-east-1"));
+        assert_eq!(by_region(&release, ComputeChoice::Aws).into_keys().collect::<Vec<_>>(), ["us-east-1"]);
+        let e = job_usd_per_hour(&release, ComputeChoice::Aws, "us-east-2").unwrap_err().to_string();
+        assert!(e.contains("us-east-2, only in us-east-1"), "{e}");
         let unknown = WorkerRelease { aws_instance_type: "x9.huge".into(), ..release };
         assert!(by_region(&unknown, ComputeChoice::Aws).is_empty());
     }

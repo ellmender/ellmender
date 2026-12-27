@@ -2,7 +2,7 @@
 //!
 //! The canonical conversation format is the Anthropic Messages API format: content blocks are
 //! kept as raw JSON so that thinking blocks are passed back byte-for-byte unchanged. Models
-//! served with the Anthropic Messages API (Anthropic, Bedrock Mantle, Vertex AI) take it as is;
+//! served with the Anthropic Messages API (Anthropic, Bedrock, Vertex AI) take it as is;
 //! for models served with the OpenAI Responses API (OpenAI, Bedrock) `openai.rs` translates, and
 //! keeps their encrypted reasoning items in the canonical history as opaque blocks.
 //!
@@ -21,9 +21,6 @@ use crate::gcp::GcpToken;
 use crate::policy::{endpoints, AwsCredentials, LlmChoice, Model, ModelApi};
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
-/// SigV4 signing name of the Bedrock Mantle (Messages API) endpoint.
-/// NOTE: verify against current AWS documentation before production use.
-pub const BEDROCK_MANTLE_SIGNING_NAME: &str = "bedrock-mantle";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
@@ -175,12 +172,12 @@ impl LlmClient {
                         crate::sigv4::send(
                             &self.http,
                             reqwest::Method::POST,
-                            &endpoints::bedrock_runtime_openai_responses(&aws.region)?,
+                            endpoints::BEDROCK_RESPONSES,
                             "application/json",
                             &[],
                             serde_json::to_vec(&body)?,
                             aws,
-                            &aws.region,
+                            endpoints::BEDROCK_REGION,
                             "bedrock",
                         )
                         .await?
@@ -219,18 +216,17 @@ impl LlmClient {
             }
             LlmCredentials::Bedrock { aws } => {
                 body["model"] = json!(self.model.bedrock_id);
-                let url = endpoints::bedrock_mantle_messages(&aws.region)?;
                 let bytes = serde_json::to_vec(&body)?;
                 crate::sigv4::send(
                     &self.http,
                     reqwest::Method::POST,
-                    &url,
+                    endpoints::BEDROCK_MESSAGES,
                     "application/json",
                     &[("anthropic-version", ANTHROPIC_VERSION)],
                     bytes,
                     aws,
-                    &aws.region,
-                    BEDROCK_MANTLE_SIGNING_NAME,
+                    endpoints::BEDROCK_REGION,
+                    "bedrock",
                 )
                 .await?
             }
@@ -278,7 +274,7 @@ mod tests {
         // Unknown model, or a provider that does not serve it.
         let unknown = LlmAccess { model: "weaker-model".into(), creds: LlmCredentials::Openai { api_key: "k".into() } };
         assert!(LlmClient::new(http.clone(), unknown).is_err());
-        let mismatch = LlmAccess { model: "claude-opus-5-5".into(), creds: LlmCredentials::Openai { api_key: "k".into() } };
+        let mismatch = LlmAccess { model: "claude-opus-5-6".into(), creds: LlmCredentials::Openai { api_key: "k".into() } };
         assert!(LlmClient::new(http, mismatch).is_err());
     }
 }

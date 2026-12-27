@@ -1,4 +1,9 @@
-// Google Cloud regions. The supervisor takes a zone; which one makes no difference to funders.
+// The regions that the funding page offers for the worker VMs. The model needs none: requests to
+// Bedrock and Vertex AI are routed globally.
+
+export const DEFAULT_AWS_REGION = "us-east-1";
+
+// Google Cloud. The supervisor takes a zone; which one makes no difference to funders.
 
 // Regions without a zone "a".
 const FIRST_ZONE = { "europe-west1": "b", "us-east1": "b" };

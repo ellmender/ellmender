@@ -32,7 +32,7 @@ export function awsPermissions({ compute, bedrock }) {
     // AWS creates this role by itself when an account first uses spot VMs.
     Statement.push({ ...allow("iam:CreateServiceLinkedRole"), Condition: { StringEquals: { "iam:AWSServiceName": "spot.amazonaws.com" } } });
   }
-  if (bedrock) Statement.push(allow("bedrock:InvokeModel*", "bedrock-mantle:*"));
+  if (bedrock) Statement.push(allow("bedrock:InvokeModel*"));
   return { Version: "2012-10-17", Statement };
 }
 
