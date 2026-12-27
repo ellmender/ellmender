@@ -1,6 +1,7 @@
 import { sealEnvelope } from "./envelope.js";
 import { parseBeneficiaries } from "./beneficiaries.js";
 import { awsSetup, awsTerraform, gcpSetup, gcpTerraform } from "./federation.js";
+import { prefill } from "./prefill.js";
 import { DEFAULT_AWS_REGION, DEFAULT_GCP_REGION, gcpRegions, gcpZone } from "./regions.js";
 import { authorizeUrl, currentSession, endSession, saveSession, signInReturn } from "./signin.js";
 
@@ -16,10 +17,7 @@ const showError = (e) => ($("page-error").textContent = e.message || String(e));
 const returned = signInReturn(location.search, sessionStorage);
 if (returned) history.replaceState(null, "", location.pathname + returned.search);
 
-// Prefill from the link the ellmender posts: ?beneficiary=…&starting_point=…
 const params = new URLSearchParams(location.search);
-form.elements.beneficiaries.value = params.get("beneficiary") ?? "";
-form.elements.starting_point.value = params.get("starting_point") ?? "";
 
 $("mac-hidden-files").hidden = !/^mac/i.test(navigator.userAgentData?.platform || navigator.platform);
 
@@ -377,15 +375,36 @@ form.addEventListener("submit", async (ev) => {
   }
 });
 
+// Whoever made the link chose what is in the form: say so before the funder relies on it.
+let prefilled = { filled: [], ignored: [] };
+function warnOfPrefill() {
+  const { filled, ignored } = prefilled;
+  if ($("signed-in").hidden || filled.length + ignored.length === 0) return;
+  $("prefill-some").hidden = filled.length === 0;
+  $("prefill-none").hidden = filled.length > 0;
+  $("prefill-values").replaceChildren(...filled.flatMap(([label, value]) => [
+    Object.assign(document.createElement("dt"), { textContent: label }),
+    Object.assign(document.createElement("dd"), { textContent: value }),
+  ]));
+  $("prefill-ignored").hidden = ignored.length === 0;
+  $("prefill-ignored-names").textContent = ignored.join(", ");
+  $("prefill").showModal();
+}
+$("prefill-ok").addEventListener("click", () => $("prefill").close());
+$("prefill-clear").addEventListener("click", () => location.replace(location.pathname));
+
 async function start() {
   const key = await pubDoc;
   $("kid").textContent = key.kid;
   $("endpoint").textContent = key.endpoint;
   offer(boot ? boot.policy : await call("GET", "/v1/policy"));
+  prefilled = prefill(form, params);
+  refresh();
   if (params.get("watch")) await handOver(params.get("watch")).catch(showError);
   await startSession();
 }
 start().catch(showError).finally(() => {
   $("loading").hidden = true;
   $("page").hidden = false;
+  warnOfPrefill();
 });

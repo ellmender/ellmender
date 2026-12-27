@@ -12,6 +12,7 @@
 <link rel="modulepreload" href="envelope.js">
 <link rel="modulepreload" href="beneficiaries.js">
 <link rel="modulepreload" href="federation.js">
+<link rel="modulepreload" href="prefill.js">
 <link rel="modulepreload" href="regions.js">
 <link rel="modulepreload" href="signin.js">
 <!-- The supervisor puts the key document and /v1/policy here (funding_html in main.rs). Without them, app.js requests them. -->
@@ -203,6 +204,23 @@
 
   <footer>Supervisor <code id="endpoint">…</code>, key <code id="kid">…</code>. Source: <a href="https://github.com/ellmender/ellmender">ellmender</a>.</footer>
   </div>
+  <!-- Outside of #page, which is hidden at first. -->
+  <dialog id="prefill" aria-labelledby="prefill-title">
+    <h2 id="prefill-title">Check this form before you submit it</h2>
+    <div id="prefill-some">
+      <p>The link that brought you here has filled in parts of the form. If it came from a page or person you do not
+        trust, check <strong>everything</strong> in the form, above all who may spend your money, how much, and on what.</p>
+      <p>Filled in by the link:</p>
+      <dl class="facts" id="prefill-values"></dl>
+    </div>
+    <p id="prefill-none">The link that brought you here was meant to fill in parts of the form, but none of it could be used.</p>
+    <p id="prefill-ignored" class="hint">Ignored, because the form does not take these from a link or does not accept their
+      values: <span id="prefill-ignored-names"></span></p>
+    <div class="buttons">
+      <button type="button" id="prefill-ok">Check the form</button>
+      <button type="button" id="prefill-clear" class="secondary">Discard the link's values</button>
+    </div>
+  </dialog>
 </main>
 </body>
 </html>

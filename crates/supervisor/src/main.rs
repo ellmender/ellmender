@@ -350,6 +350,7 @@ fn router(state: Arc<state::AppState>) -> axum::Router {
         .route("/fund/app.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/app.js")) }))
         .route("/fund/envelope.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/envelope.js")) }))
         .route("/fund/beneficiaries.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/beneficiaries.js")) }))
+        .route("/fund/prefill.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/prefill.js")) }))
         .route("/fund/regions.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/regions.js")) }))
         .route("/fund/signin.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/signin.js")) }))
         .route("/fund/federation.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8")], include_str!("../../../site/federation.js")) }));

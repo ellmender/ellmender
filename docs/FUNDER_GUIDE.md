@@ -165,6 +165,28 @@ optional starting point, the budget, the validity, the credentials, and confirm 
 notice. The page encrypts the credentials in your browser to the supervisor's public key and sends
 the result only to the supervisor (its Content-Security-Policy allows no other destination).
 
+**Links that fill in the form.** The page takes values from its address, for example
+`…/fund/?beneficiaries=octocat,hubot&max_llm_usd=10&days=7&llm=openai-chatgpt&compute=aws&aws_region=us-east-1`.
+It then lists them and asks you to check the form, because whoever made the link chose them: they decide who may
+spend your money, and how much. The parameters are:
+
+| Parameter | Value |
+|---|---|
+| `beneficiaries` | GitHub logins, separated by commas |
+| `starting_point` | URL of an issue, pull request, discussion or comment |
+| `max_llm_usd`, `max_compute_usd`, `days` | Numbers |
+| `spot` | `true` or `false` |
+| `llm` | `anthropic-api`, `anthropic-bedrock`, `anthropic-vertex`, `openai-api`, `openai-bedrock` or `openai-chatgpt` |
+| `compute` | `aws` or `gcp` |
+| `aws_region`, `gcp_region` | A region the page offers |
+| `aws_access` | `role` or `key` |
+| `aws_role_arn` | ARN of the role |
+| `gcp_access` | `federation` or `key` |
+| `gcp_provider`, `gcp_service_account` | Workload identity pool provider and service account |
+
+Keys, logins and the consent are never taken from a link. Do not put credentials in one: addresses end up in logs
+and in the browser history.
+
 The supervisor checks the credentials, determines the accounts behind them, publishes the grant
 record (`grants/<id>.md` in the audit repository) and answers with
 the **grant id** and the link to its public record.
