@@ -14,22 +14,6 @@ the cloud provider, that the machine booted the ellmender's trusted system image
 owner of the account no way in. So anyone can fund the maintainer of a shared project, even a
 complete stranger, and everyone else can still trust what it publishes.
 
-## A real example
-
-*As of December 27, 2026.*
-
-[OpenApiPy](https://github.com/spotware/OpenApiPy) is the Python SDK for the cTrader trading platform. Its
-last release, from June 2024, requires old versions of other packages with known security holes. A
-[pull request with a fix](https://github.com/spotware/OpenApiPy/pull/44) has been open since February 2026.
-
-[One request](https://github.com/ellmender/proposals/issues/3) was enough to get a fixed version. The
-ellmender [forked the project](https://github.com/ellmender/OpenApiPy), adapted that fix and brought it up
-to date, tested the result on five Python versions, and released it
-[on PyPI](https://pypi.org/project/ellmender-openapipy/). That took 9 minutes and about $1 of model usage
-and computing time, at list prices. You can
-[read everything it did](https://ellmender.github.io/ellmender/?job=jobs/2026/12/26/17-34Z/felixhuttmann/proposals/issue-3),
-step by step.
-
 ## Why
 
 When a maintainer runs out of time, the people who depend on the project have no good options. They
@@ -143,8 +127,9 @@ sequenceDiagram
 
 ## Status
 
-This is an early prototype. It has done real work, including the release above, but **only its operator
-can fund jobs so far**, because the worker image is not public yet.
+This is an early prototype. It has done real work, such as
+[forking a Python library to release a security fix](https://github.com/ellmender/proposals/issues/3), but
+**only its operator can fund jobs so far**, because the worker image is not public yet.
 
 * **Tested:** jobs on Google Cloud Shielded VMs, with GPT-6.2 Sol through a ChatGPT plan.
 * **Not tested yet:** workers on AWS, and all other ways to pay for the model.
