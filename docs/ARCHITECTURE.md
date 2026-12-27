@@ -329,7 +329,8 @@ Not yet done or not yet verified:
 * **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
   scratch storage, and is public since 2026-12-27. Jobs boot it from another project than the one that
   holds it, but no other funder has used it yet.
-  The AWS attestable AMI remains pending, so jobs cannot run on AWS.
+  The AWS image can be built and published (`deploy/terraform/worker-image-aws`), but no AMI is published yet, so jobs
+  cannot run on AWS.
 * **Bedrock Mantle signing name** (`BEDROCK_MANTLE_SIGNING_NAME`): check it against current AWS
   documentation.
 * **Workers on AWS** have not run live.

@@ -104,8 +104,9 @@ produces both outputs:
   works (`worker.gcp_machine_type` for the sandbox VM, default `e2-standard-4`;
   `worker.gcp_proxy_machine_type` for the proxy VM, default `e2-small`).
 * **AWS**: a public attestable AMI per supported region (`worker.aws_amis`), plus its reference
-  measurements (PCR4 + PCR12, or PCR7 with a custom Secure Boot database) in `aws_attestation`.
-  The AWS Nitro root fingerprint is built in.
+  measurements (PCR4, PCR12 and PCR13) in `aws_attestation`. The AWS Nitro root fingerprint is built in.
+  [`deploy/terraform/worker-image-aws`](../deploy/terraform/worker-image-aws/main.tf) publishes the image from an
+  AWS account of its own, and prints both settings.
 
 Compute budgets are counted at the list prices in `crates/core/src/prices.json`. Refresh them from time to time with
 `scripts/update-prices.py`. Add a machine type there before you configure it: the supervisor does not

@@ -68,7 +68,7 @@ accepts for it.
   unless you changed it), because the two VMs of a job talk to each other.
 * *AWS* (**not available yet**: there is no public worker AMI; an EC2 instance booted from the published attestable worker AMI and attested via
   NitroTPM). An IAM user or role with `ec2:RunInstances`, `ec2:TerminateInstances`,
-  `ec2:CreateTags`, plus
+  `ec2:CreateTags`, `ec2:Describe*` and, for spot VMs, `iam:CreateServiceLinkedRole` for `spot.amazonaws.com`, plus
   `sts:GetCallerIdentity` (always allowed) and optionally `organizations:DescribeOrganization`.
   Standard partition regions only (no GovCloud, no China, no sovereign clouds).
 
@@ -96,7 +96,8 @@ trust**:
   on it.
 
 For a complete Terraform configuration for Google Cloud, with state in a bucket, see the one of our own project:
-[`deploy/terraform/ellmender-workspace`](../deploy/terraform/ellmender-workspace/main.tf).
+[`deploy/terraform/ellmender-workspace`](../deploy/terraform/ellmender-workspace/main.tf). For AWS, see
+[`deploy/terraform/examples/aws/funder`](../deploy/terraform/examples/aws/funder/main.tf).
 
 Nothing in the setup is secret, and it works for all your later grants, whoever the beneficiaries are. To let another
 GitHub user submit grants for the same account, add their value to the condition (on Google Cloud:

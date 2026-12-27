@@ -10,6 +10,7 @@ supervisor.toml
 *.tfstate.*
 *.tfvars
 /state/
-# The bootstrap state is committed on purpose (it holds no secrets).
+# These states are committed on purpose (they hold no secrets).
 !/deploy/terraform/examples/aws/bootstrap/terraform.tfstate
+!/deploy/terraform/worker-image-aws/terraform.tfstate
 **/target/

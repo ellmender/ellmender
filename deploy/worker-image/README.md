@@ -18,8 +18,14 @@ requirements below are what the security rests on.
 
 ## One recipe, two outputs
 
-Build one image description (for example with mkosi, NixOS or KIWI) for both clouds. Per cloud
-only the platform file and the attestation tool differ. The image must:
+`Dockerfile` and `build-disk.sh` build the image for either cloud; only the attestation tool, the disk
+drivers and the platform file differ:
+
+```sh
+scripts/build-worker-image.sh aws <name>     # or gcp; needs Docker. The result is in target/worker-image/
+```
+
+The image must:
 
 * boot in UEFI mode from a **unified kernel image** (UKI: kernel, initrd and command line in one
   signed PE binary) whose command line carries the dm-verity root hash. The firmware measures the
@@ -38,7 +44,8 @@ only the platform file and the attestation tool differ. The image must:
   `ELLMENDER_PLATFORM=gcp-shielded-vm`, and enable `ellmender-worker.service` (this directory),
 * provide **no interactive access**: no sshd, no guest agents (no SSM agent, no EC2 Instance
   Connect, no Google guest agent or OS Login), no getty on any console, no cloud-init /
-  startup-script handling. Instance metadata and user data are read only by the worker, as boot
+  startup-script handling, and no emergency shell in the initrd (`rd.shell=0 rd.emergency=poweroff`): the funder has the
+  serial console, and can make the boot fail by damaging the root disk. Instance metadata and user data are read only by the worker, as boot
   information (job id, supervisor URL and role),
 * make **every writable location** either memory or the encrypted scratch disk. The funder can
   snapshot every disk of the running VM, and tools and the agent may write anything anywhere, so
@@ -71,18 +78,17 @@ Builds must be reproducible. Publish the recipe, the reference measurements and 
 
 ## AWS
 
-Register the AMI with `--tpm-support v2.0 --boot-mode uefi`, copy it to the supported regions and
-make it public. Starting points: the NixOS builder in
-[aws/nitrotpm-attestation-samples](https://github.com/aws/nitrotpm-attestation-samples) or the
-Amazon Linux 2023 KIWI description.
+[`deploy/terraform/worker-image-aws`](../terraform/worker-image-aws/main.tf) publishes the image from an AWS
+account used only for that: it imports the disk, registers an AMI with UEFI and NitroTPM in each
+region, and makes it public. The steps are at the top of `main.tf`. `terraform output -raw supervisor_config`
+prints the AMI ids and measurements for the supervisor's configuration.
 
-```toml
-[worker.aws_amis]
-"us-east-1" = "ami-0123456789abcdef0"
+The image boots without Secure Boot. The measurements to pin are computed when it is built (by AWS's
+`nitro-tpm-pcr-compute`), and `scripts/test-aws-worker-image.sh` compares them with those of a real boot:
 
-[aws_attestation]
-reference_measurements = [ { "4" = "<sha384 hex>", "12" = "<sha384 hex>" } ]
-```
+* **PCR4**: the unified kernel image, and through it the initrd, the command line and the root file system.
+* **PCR12 and PCR13**: zero. The funder can boot a changed copy of the disk. systemd-stub would load extra command line
+  options, credentials and system extensions from its EFI partition, and measures them there.
 
 ## GCP
 
@@ -99,19 +105,13 @@ proves that the image booted; the image trusts GitHub's release for the binary.
 
 ### Prototype with Codex
 
-On an amd64 Docker builder, run these from the repository root:
+Run `scripts/build-worker-image.sh gcp <name>`.
 
-```sh
-docker build -f deploy/worker-image/gcp.Dockerfile -t ellmender-worker-image-builder .
-mkdir -p worker-artifacts
-docker run --rm -v "$(pwd)/worker-artifacts:/out" ellmender-worker-image-builder
-```
-
-The output is a private image archive (`worker-disk.tar.gz`) and the public certificate
-(`secure-boot.der`) for its signed unified kernel image. Upload the archive to a private
+The output is a private image archive (`<name>.tar.gz`) and the public certificate
+(`<name>.der`) for its signed unified kernel image. Upload the archive to a private
 Cloud Storage location and register it with `gcloud compute images create`, using
 `--source-uri`, `--guest-os-features=UEFI_COMPATIBLE`, and
-`--signature-database-file=secure-boot.der`. Each prototype build generates its own signing
+`--signature-database-file=<name>.der`. Each prototype build generates its own signing
 key and root hash. Validate the boot with Secure Boot enabled and a blank disk named
 `ellmender-scratch` before using it. The image includes the Codex binary and contains no
 authentication files. The kernel command line disables EFI runtime services to keep firmware

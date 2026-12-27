@@ -24,8 +24,8 @@ test("trust policies always require identity and binding", () => {
 });
 
 test("permissions follow what the grant pays for", () => {
-  assert.equal(awsPermissions({ compute: true, bedrock: false }).Statement.length, 1);
-  assert.ok(!JSON.stringify(awsPermissions({ compute: false, bedrock: true })).includes("ec2"));
+  assert.ok(!JSON.stringify(awsPermissions({ compute: true, bedrock: false })).includes("bedrock"));
+  assert.ok(!JSON.stringify(awsPermissions({ compute: false, bedrock: true })).match(/ec2|iam/));
   const vertexOnly = gcpSetup(gcpTrusts[0], funder, { compute: false, vertex: true });
   assert.ok(vertexOnly.includes("roles/aiplatform.user") && !vertexOnly.includes("compute.instanceAdmin"));
 });

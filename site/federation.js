@@ -27,7 +27,11 @@ export function awsTrustPolicy(trust, bound) {
 export function awsPermissions({ compute, bedrock }) {
   const allow = (...Action) => ({ Effect: "Allow", Action, Resource: "*" });
   const Statement = [];
-  if (compute) Statement.push(allow("ec2:RunInstances", "ec2:TerminateInstances", "ec2:CreateTags", "ec2:Describe*"));
+  if (compute) {
+    Statement.push(allow("ec2:RunInstances", "ec2:TerminateInstances", "ec2:CreateTags", "ec2:Describe*"));
+    // AWS creates this role by itself when an account first uses spot VMs.
+    Statement.push({ ...allow("iam:CreateServiceLinkedRole"), Condition: { StringEquals: { "iam:AWSServiceName": "spot.amazonaws.com" } } });
+  }
   if (bedrock) Statement.push(allow("bedrock:InvokeModel*", "bedrock-mantle:*"));
   return { Version: "2012-10-17", Statement };
 }
