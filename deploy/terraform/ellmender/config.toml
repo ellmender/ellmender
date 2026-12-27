@@ -28,8 +28,7 @@ gcp_image = "projects/ellmender/global/images/ellmender-codex-worker-prototype-v
 gcp_machine_type = "e2-standard-4"
 scratch_disk_gb = 100
 aws_instance_type = "m7i.xlarge"
-# t8i.small, the default, once the deployed supervisor knows it. Not t3: its NitroTPM cannot attest.
-aws_proxy_instance_type = "m7i.large"
+aws_proxy_instance_type = "t8i.small"
 # ellmender-worker-1, published by ../worker-image-aws
 [worker.aws_amis]
 "us-east-1" = "ami-0d73dbb37a40153e6"
