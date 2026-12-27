@@ -68,8 +68,9 @@ locals {
   image_repository = "${local.region}-docker.pkg.dev/${local.project_id}/${google_artifact_registry_repository.images.repository_id}"
 }
 
-# The worker image, which funders' projects boot (`worker.gcp_image` in config.toml). It is a copy of the
-# image built in our own funder project, with the same contents and so the same PCR4. No VMs run in this project.
+# The worker image, which funders' projects boot (`worker.gcp_image` in config.toml). It was copied from
+# our own funder project, whose original is deleted: `source_image` only records that, and this is the only copy.
+# No VMs run in this project.
 resource "google_compute_image" "worker" {
   name              = "ellmender-codex-worker-prototype-v8"
   description       = "Ellmender worker (deploy/worker-image). Contains no credentials."

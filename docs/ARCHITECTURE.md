@@ -327,7 +327,8 @@ Not yet done or not yet verified:
 
 * **Live transcripts** have not been tried with a real bucket and a real job.
 * **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
-  scratch storage, and is public since 2026-12-27. It has not yet run in another funder's project.
+  scratch storage, and is public since 2026-12-27. Jobs boot it from another project than the one that
+  holds it, but no other funder has used it yet.
   The AWS attestable AMI remains pending, so jobs cannot run on AWS.
 * **Bedrock Mantle signing name** (`BEDROCK_MANTLE_SIGNING_NAME`): check it against current AWS
   documentation.
