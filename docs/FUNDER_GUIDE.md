@@ -188,4 +188,4 @@ GitHub id of whoever submitted it, so that they can revoke it.
 ## What you do not get
 
 A yes. Neither you nor the beneficiary get one. The ellmender decides on the merits, may ask questions, may do part of the work, and may
-decline. Paying for its work does not buy its judgement.
+decline. Paying for its work does not buy its judgment.

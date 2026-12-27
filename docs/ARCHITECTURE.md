@@ -180,7 +180,7 @@
       (`/v1/worker/credentials`) when it is about to use credentials with less than 10 minutes
       left, and after an org action, which may have changed the job's repositories.
 11. **Org actions** (`org_actions.rs`) are checked in code. A fork needs a public upstream with a
-    licence on the allow-list. Repository names are validated. Reserved repositories and names
+    license on the allow-list. Repository names are validated. Reserved repositories and names
     under legal hold are refused. The limit is 3 actions per job (configurable).
 12. **PyPI releases** (`pypi.rs`) are two org actions, and the worker never sees the PyPI tokens.
     `build_python_dists` resolves a ref of a repository in the job's scope to a commit and sends
