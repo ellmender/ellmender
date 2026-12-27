@@ -49,7 +49,7 @@ pub const MODELS: &[Model] = &[
         bedrock_id: "global.anthropic.claude-opus-5-6",
         price_input: 4.0,
         price_output: 20.0,
-        price_cache_read: 0.4,
+        price_cache_read: 0.2,
         successor: None,
     },
     Model {
@@ -59,7 +59,7 @@ pub const MODELS: &[Model] = &[
         bedrock_id: "global.anthropic.claude-opus-5-5",
         price_input: 4.0,
         price_output: 20.0,
-        price_cache_read: 0.4,
+        price_cache_read: 0.2,
         successor: Some("claude-opus-5-6"),
     },
     Model {
