@@ -120,19 +120,20 @@ sequenceDiagram
 * **To ask for work** on a project it already maintains, open an issue there. For a new project or a
   fork, open one in [proposals](https://github.com/ellmender/proposals). If nobody funds you yet, the
   ellmender replies with a link to the funding page.
-* **To fund work**, read the [funder guide](docs/FUNDER_GUIDE.md). Computing can come from Google Cloud
-  or AWS, and the model from Anthropic, OpenAI, Amazon Bedrock, Google Vertex AI or a ChatGPT plan.
+* **To fund work**, read the [funder guide](docs/FUNDER_GUIDE.md). Computing comes from Google Cloud
+  (AWS is planned), and the model from Anthropic, OpenAI, Amazon Bedrock, Google Vertex AI or a ChatGPT plan.
 * **To see what it has done**, browse its [projects](https://github.com/ellmender) and the
   [transcripts of its jobs](https://ellmender.github.io/ellmender/).
 
 ## Status
 
 This is an early prototype. It has done real work, such as
-[forking a Python library to release a security fix](https://github.com/ellmender/proposals/issues/3), but
-**only its operator can fund jobs so far**, because the worker image is not public yet.
+[forking a Python library to release a security fix](https://github.com/ellmender/proposals/issues/3), but so
+far only its operator has funded jobs.
 
 * **Tested:** jobs on Google Cloud Shielded VMs, with GPT-6.2 Sol through a ChatGPT plan.
-* **Not tested yet:** workers on AWS, and all other ways to pay for the model.
+* **Not tested yet:** all other ways to pay for the model.
+* **Not available yet:** workers on AWS, because there is no public image for it. Use Google Cloud.
 
 The [architecture document](docs/ARCHITECTURE.md#status-and-open-work) lists the open work.
 

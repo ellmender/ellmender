@@ -66,7 +66,7 @@ accepts for it.
   running job: one `e2-standard-4` and one `e2-small` (or the machine types the operator
   configured) in the region you choose. The default network must exist and allow internal traffic (it does
   unless you changed it), because the two VMs of a job talk to each other.
-* *AWS* (an EC2 instance booted from the published attestable worker AMI and attested via
+* *AWS* (**not available yet**: there is no public worker AMI; an EC2 instance booted from the published attestable worker AMI and attested via
   NitroTPM). An IAM user or role with `ec2:RunInstances`, `ec2:TerminateInstances`,
   `ec2:CreateTags`, plus
   `sts:GetCallerIdentity` (always allowed) and optionally `organizations:DescribeOrganization`.
