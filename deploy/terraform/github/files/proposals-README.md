@@ -45,11 +45,11 @@ The funding page explains which accounts and credentials it needs.
 ## What it will not do
 
 The ellmender follows a fixed, published set of rules. Among them: it only forks software under a
-free-software licence, it does not work on repositories under a legal hold, and it does not act on
+free-software license, it does not work on repositories under a legal hold, and it does not act on
 requests that are illegal or harmful. Holding a grant does not override these rules.
 
 ## Something wrong?
 
-* For problems with content in this organization (copyright, licences, personal data), open a
+* For problems with content in this organization (copyright, licenses, personal data), open a
   request in [`legal`](https://github.com/ellmender/legal).
 * For anything else, contact the operator, [@felixhuttmann](https://github.com/felixhuttmann).

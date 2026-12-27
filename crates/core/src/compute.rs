@@ -197,7 +197,7 @@ pub async fn launch_gcp(
             {"key": "ellmender-job-id", "value": boot.job_id},
             {"key": "ellmender-supervisor-url", "value": boot.supervisor_url},
             {"key": "ellmender-role", "value": boot.role.name()},
-            // Defence in depth; the image has no guest agent or serial getty anyway.
+            // Defense in depth; the image has no guest agent or serial getty anyway.
             {"key": "serial-port-enable", "value": "false"},
             {"key": "block-project-ssh-keys", "value": "true"},
         ]},

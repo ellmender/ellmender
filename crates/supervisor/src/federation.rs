@@ -1,4 +1,4 @@
-//! The supervisor's identity towards funders' clouds, and the one place where a grant's access,
+//! The supervisor's identity toward funders' clouds, and the one place where a grant's access,
 //! whether keys or a trust relationship (`ellmender_core::federation`), becomes credentials.
 //!
 //! The identity is one that nothing else uses, so that funders trust a single, stable name:

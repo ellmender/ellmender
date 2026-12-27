@@ -1,6 +1,6 @@
 //! Hard rules that are enforced in code, independent of what the LLM decides.
 //!
-//! The LLM is the maintainer and takes the judgement calls. These rules exist so that a
+//! The LLM is the maintainer and takes the judgment calls. These rules exist so that a
 //! funder cannot route the maintainer's "brain" through an endpoint they control, cannot pick
 //! a weaker model, and cannot make the ellmender fork software that is not free software.
 

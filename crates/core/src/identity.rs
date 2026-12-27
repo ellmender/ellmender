@@ -87,7 +87,7 @@ pub async fn aws_identity(http: &reqwest::Client, creds: &AwsCredentials) -> Res
     let account = sigv4::xml_text(&xml, "Account").context("STS response lacks Account")?.to_string();
     let arn = sigv4::xml_text(&xml, "Arn").map(str::to_string);
     if let Some(arn) = &arn {
-        // Defence in depth: the regional STS endpoint we called is in the aws partition, but
+        // Defense in depth: the regional STS endpoint we called is in the aws partition, but
         // refuse explicitly if the principal claims another partition.
         if !arn.starts_with("arn:aws:") {
             bail!("credentials belong to a non-standard AWS partition ({arn})");

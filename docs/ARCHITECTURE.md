@@ -271,7 +271,7 @@ Lambda execution environment loses nothing: in-flight jobs continue from their r
 A new issue in the `legal` repository is handled without any LLM. Every repository of the
 organization that the issue names is immediately made private (or archived, or only flagged,
 depending on configuration). It is added to `takedowns/index.json`, which removes it from every
-future worker token. The requester gets an acknowledgement and the operator is mentioned.
+future worker token. The requester gets an acknowledgment and the operator is mentioned.
 
 ## Why these choices
 

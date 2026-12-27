@@ -38,7 +38,7 @@ const lookup = (funder) => `@${funder.login}: https://api.github.com/user/${fund
 
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-// The ellmender's identity towards AWS, as a variable whose name says what it is.
+// The ellmender's identity toward AWS, as a variable whose name says what it is.
 function awsIdentity(trust) {
   return trust.role_arn
     ? { key: "role_arn", name: "ellmender_role_arn", value: trust.role_arn, about: "IAM role of the ellmender" }

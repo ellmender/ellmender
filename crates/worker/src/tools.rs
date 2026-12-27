@@ -423,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn discussion_comment_writes_are_recognised() {
+    fn discussion_comment_writes_are_recognized() {
         assert_eq!(discussion_comments_path("/repos/ellmender/proposals/discussions/1/comments"), Some(("ellmender/proposals", 1)));
         assert_eq!(discussion_comments_path("/repos/ellmender/proposals/issues/1/comments"), None);
         assert_eq!(discussion_comments_path("/repos/ellmender/proposals/discussions/x/comments"), None);

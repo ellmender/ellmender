@@ -19,7 +19,7 @@
 //! writes kernel logs into UEFI variables, which the funder can download).
 //!
 //! The point is that the agent and its tools may treat the work directory like any disk: secrets
-//! written there are safe. This is not a defence against malicious code on the sandbox VM, which has
+//! written there are safe. This is not a defense against malicious code on the sandbox VM, which has
 //! no secrets to leak.
 //!
 //! The image is attested, so this check catches mistakes in the image. It runs once, before

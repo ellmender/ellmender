@@ -10,7 +10,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TakedownAction {
-    /// Make the repository private immediately (default: minimises the operator's exposure).
+    /// Make the repository private immediately (default: minimizes the operator's exposure).
     #[default]
     MakePrivate,
     /// Archive (read-only) but keep public.

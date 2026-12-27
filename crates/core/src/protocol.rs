@@ -40,7 +40,7 @@ pub struct HelloResponse {
     pub job: Sealed,
 }
 
-/// All that a sandbox VM learns: the key by which it recognises calls from its job's proxy.
+/// All that a sandbox VM learns: the key by which it recognizes calls from its job's proxy.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SandboxSpec {
     #[serde(with = "crate::seal::key_b64")]

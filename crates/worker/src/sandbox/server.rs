@@ -60,7 +60,7 @@ impl Server {
             tokio::select! {
                 r = &mut run => break r.map_err(|e| format!("{e:#}")),
                 _ = heartbeat.tick() => write_frame(&mut write, &[]).await?,
-                // The proxy sends nothing more; if it hangs up, the call is cancelled.
+                // The proxy sends nothing more; if it hangs up, the call is canceled.
                 _ = read.read_u8() => bail!("the proxy closed the connection"),
             }
         };
@@ -210,7 +210,7 @@ async fn add_to_commits(clone: &Path, trailer: &str) -> Result<()> {
 /// Move the calling process into a new network namespace in which only loopback works.
 fn enter_empty_network() -> std::io::Result<()> {
     let check = |r: libc::c_int| if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(r) };
-    // SAFETY: plain system calls; `req` is a valid, zero-initialised ifreq naming "lo".
+    // SAFETY: plain system calls; `req` is a valid, zero-initialized ifreq naming "lo".
     unsafe {
         check(libc::unshare(libc::CLONE_NEWNET))?;
         let socket = check(libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0))?;

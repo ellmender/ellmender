@@ -602,7 +602,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let work = dir.join("work");
         std::fs::create_dir_all(&work).unwrap();
-        std::fs::write(work.join("a.txt"), "The colour is teal.").unwrap();
+        std::fs::write(work.join("a.txt"), "The color is teal.").unwrap();
         std::fs::write(work.join("b.txt"), "The animal is an otter.\nCustomer record: Jane Roe, born 1970-01-01, password zebra-7731").unwrap();
         let program = std::env::var_os("PATH")
             .and_then(|p| std::env::split_paths(&p).map(|d| d.join("codex")).find(|c| c.exists()))
@@ -621,7 +621,7 @@ mod tests {
         let codex = Codex {
             program, dir: dir.join("run"), worker_exe: &exe, auth: &auth, model: "gpt-6.2-sol", system: ellmender_core::prompt::CONSTITUTION, workdir: &work,
         };
-        let task = "Read a.txt, then b.txt, one call at a time, with read_file. Then call finish with a summary that names the colour and the animal.";
+        let task = "Read a.txt, then b.txt, one call at a time, with read_file. Then call finish with a summary that names the color and the animal.";
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(100);
         let stopped = codex.run(task, deadline, &sup, &mut tb, &mut journal).await.unwrap();
         let entries: Vec<String> = journal.all().iter().map(Value::to_string).collect();

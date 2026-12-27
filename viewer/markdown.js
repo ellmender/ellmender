@@ -65,7 +65,7 @@ export function markdown(text) {
   return el("div.md", {}, nodes(lexer(text)));
 }
 
-/// A block of preformatted text. Diffs are coloured.
+/// A block of preformatted text. Diffs are colored.
 export function code(text, lang = "") {
   const body = text.replace(/\n$/, "");
   if (!/^(diff|patch)$/.test(lang) && !/^(diff --git |@@ -\d)/m.test(body)) return el("pre", {}, body);

@@ -83,7 +83,7 @@ deliveries every 15 minutes (on the tick), and asks GitHub to redeliver those th
 example while the supervisor was restarting). No configuration is needed; the App's own
 credentials are used.
 
-### Identity towards funders' clouds
+### Identity toward funders' clouds
 
 Funders can give access without a key by trusting the supervisor's identity
 ([funder guide](FUNDER_GUIDE.md#give-access-without-a-key)). Both Terraform modules create that

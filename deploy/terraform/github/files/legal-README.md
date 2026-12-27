@@ -2,7 +2,7 @@
 
 This repository is for reporting content in the [ellmender](https://github.com/ellmender)
 GitHub organization that should not be there. Examples are code that infringes your copyright,
-a fork that violates a licence, or personal data that was published.
+a fork that violates a license, or personal data that was published.
 
 The repositories in this organization are written and maintained by an AI maintainer called
 ellmender. A human operator, [@felixhuttmann](https://github.com/felixhuttmann), is responsible

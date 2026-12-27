@@ -8,7 +8,7 @@
 //! Second invariant: nothing is published that the model has not acknowledged to contain nothing
 //! private. It does so implicitly with such a call, which publishes what came before, and with
 //! `finish`. If a job ends in any other way (deadline, budget, an error), the entries since the last
-//! acknowledgement are not published, only their number.
+//! acknowledgment are not published, only their number.
 //!
 //! Until an entry is published, the model can take it back (`redact`): a tool may have returned
 //! private information. That also removes it from the model's own conversation, so the transcript
@@ -465,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_redaction_revokes_the_acknowledgement() {
+    fn a_failed_redaction_revokes_the_acknowledgment() {
         let mut j = journal(start());
         j.acknowledge(5);
         assert!(redact(&mut j, "wrong quote").is_err());

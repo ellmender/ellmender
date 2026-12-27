@@ -294,7 +294,7 @@ locals {
     ELLMENDER_TASKS_SERVICE_ACCOUNT = google_service_account.invoker.email
     ELLMENDER_TRUSTED_PROXY_HOPS    = "1"
     RUST_LOG                        = "info"
-    # The identity towards funders' clouds.
+    # The identity toward funders' clouds.
     ELLMENDER_FEDERATION_SERVICE_ACCOUNT = google_service_account.federation.email
     ELLMENDER_FEDERATION_SUBJECT         = google_service_account.federation.unique_id
     # Configuration and secrets are read at startup: a change rolls out a new revision.

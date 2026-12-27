@@ -135,7 +135,7 @@ resource "aws_iam_role_policy" "http_dispatch" {
   })
 }
 
-# --- Identity towards funders' clouds (crates/supervisor/src/federation.rs) -------------------
+# --- Identity toward funders' clouds (crates/supervisor/src/federation.rs) -------------------
 #
 # Both functions assume one role that has no access to anything here. AWS funders trust it
 # directly, with an external ID; Google Cloud funders trust the tokens AWS signs for it (outbound

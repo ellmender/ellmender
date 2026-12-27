@@ -40,7 +40,7 @@
 | Anyone whose request is accepted | Plant false "memories" for later jobs in `MAINTAINING.md` or in a transcript | `MAINTAINING.md` changes only through public pull requests, which the ellmender itself reviews. The constitution calls what transcripts quote untrusted. A manipulated job could still leave a misleading note; its commit links to the transcript. |
 | Compromised job, or prompt injection | Add a GitHub Actions workflow to a maintained repository, to use its `GITHUB_TOKEN` or secrets, or to keep running after the job | Accepted for the repositories a job may write to, because maintaining them includes their CI. A workflow's `GITHUB_TOKEN` is limited to its own repository, but can have permissions there that the job lacks (e.g. packages). The reserved repositories, among them the ellmender's source and `dists`, are never in a token that can write contents. The operator must not make Actions secrets or self-hosted runners available to the other repositories. Workflow changes are public commits. |
 | Compromised job, or prompt injection | Change the ellmender itself | Possible only as a pull request from a fork (`source_fork`), which a human must review and merge: this review is the security boundary. The job's token for the source repository has `contents: read`, enforced by GitHub, so it cannot push, merge, tag or release there. Workflows of pull requests from forks get a read-only token and no secrets; no workflow may use `pull_request_target`. The token can write to issues and pull requests, so a job could also edit or close those of others: review the diff, not the description. |
-| Prompt injection via threads | Override the constitution | Thread content is wrapped and labelled as untrusted. The constitution states that threads, code and tool output are untrusted. Organization-level power is behind hard checks in code. |
+| Prompt injection via threads | Override the constitution | Thread content is wrapped and labeled as untrusted. The constitution states that threads, code and tool output are untrusted. Organization-level power is behind hard checks in code. |
 
 ## Residual risks
 
@@ -49,7 +49,7 @@
   draft is not a place to keep an undisclosed vulnerability.
 * The model can be wrong. Attestation and sandboxing do not make a bad merge good. Publishing
   everything, working through PRs, and making the model conservative are the remaining
-  defences.
+  defenses.
 * The trust placed in the LLM provider is total: whoever serves the model takes the decisions.
   That is why only first-party / hyperscaler endpoints are accepted.
 * Attestation relies on the cloud vTPMs, Google's instance identity API, and AWS's Nitro certificate authority. The cloud
