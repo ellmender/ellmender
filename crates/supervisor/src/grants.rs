@@ -383,16 +383,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
         &gh,
         cfg,
         &format!("grants/{}.md", header.grant_id),
-        &format!(
-            "# Grant `{}`\n\nPays for the ellmender's work on @mentions by {} until it expires, its budget is \
-             used up or it is revoked. Those who have several grants can choose this one with \
-             `{} grant={}`.\n\n```json\n{}\n```\n",
-            header.grant_id,
-            header.beneficiaries.iter().map(|b| format!("@{b}")).collect::<Vec<_>>().join(", "),
-            cfg.mention,
-            &header.grant_id[..12],
-            serde_json::to_string_pretty(&record)?
-        ),
+        &record_md(cfg, &header, &funding, &serde_json::to_string_pretty(&record)?),
         &format!("grant {}", header.grant_id),
     )
     .await?;
@@ -433,6 +424,49 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
         audit_url,
         started_on,
     })
+}
+
+/// How the paragraph of a grant's record starts that is only of use while the grant is active.
+const REVOKE_NOTE: &str = "**If you are the funder**, ";
+
+/// The public record of a grant. `json` has all of its facts.
+fn record_md(cfg: &crate::config::Config, header: &Header, funding: &FundingIdentity, json: &str) -> String {
+    let id = &header.grant_id;
+    let compute = match (header.budget.max_compute_usd, header.budget.max_compute_hours) {
+        (Some(usd), _) => format!("${usd:.2}"),
+        (None, hours) => format!("{} hours", hours.unwrap_or(0.0)),
+    };
+    let ledger = format!("[ledger]({})", crate::audit::Ledger::url(cfg, id));
+    let spending = match cfg.viewer_grant_url(id) {
+        Some(url) => format!("[in the viewer]({url}), from the {ledger} (which exists once the grant has paid for a job)"),
+        None => format!("in the {ledger}, once the grant has paid for a job"),
+    };
+    format!(
+        "# Grant `{id}`\n\nPays for the ellmender's work on @mentions by {} until it expires, its budget is \
+         used up or it is revoked. Those who have several grants can choose this one with `{} grant={}`.\n\n\
+         {REVOKE_NOTE}you can [revoke this grant]({}) on the funding page.\n\n\
+         - Expires: {}\n- Budget: ${:.2} for the AI model, {compute} for compute\n\
+         - Paid from: {} account `{}` (compute), {} account `{}` (AI model)\n\
+         - Starting point: {}\n- Jobs and spending: {spending}\n\n```json\n{json}\n```\n",
+        header.beneficiaries.iter().map(|b| crate::audit::person(b)).collect::<Vec<_>>().join(", "),
+        cfg.mention,
+        &id[..12],
+        cfg.revoke_url(id),
+        crate::audit::utc(header.expires_at),
+        header.budget.max_llm_usd,
+        funding.compute.provider,
+        funding.compute.account_id,
+        funding.llm.provider,
+        funding.llm.account_id,
+        header.starting_point.as_deref().map_or("none".into(), |url| format!("<{}>", url.trim())),
+    )
+}
+
+/// A grant's record after it was revoked: says so at the top, and no longer how to revoke it.
+fn revoked_md(record: &str, at: i64) -> String {
+    let (title, rest) = record.split_once("\n\n").unwrap_or((record, ""));
+    let rest: Vec<_> = rest.split("\n\n").filter(|p| !p.starts_with(REVOKE_NOTE)).collect();
+    format!("{title}\n\n**Revoked** by the funder on {}.\n\n{}", crate::audit::utc(at), rest.join("\n\n"))
 }
 
 /// One of the funder's own grants.
@@ -490,8 +524,7 @@ pub async fn revoke(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Str
     if let Ok(gh) = state.gh().await {
         let path = format!("grants/{id}.md");
         if let Ok(Some((text, _))) = gh.read_file(&state.cfg.audit_full(), &path).await {
-            let note = format!("{text}\n**Revoked** by the funder at {}.\n", now_unix());
-            let _ = crate::audit::write(&gh, &state.cfg, &path, &note, &format!("grant {id}: revoked")).await;
+            let _ = crate::audit::write(&gh, &state.cfg, &path, &revoked_md(&text, now_unix()), &format!("grant {id}: revoked")).await;
         }
     }
     tracing::info!(grant = %id, "grant revoked");
@@ -655,6 +688,33 @@ pub(crate) mod tests {
         // Nobody is known to have submitted it.
         assert!(!may(old, me).await);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn records_link_to_what_belongs_to_the_grant() {
+        let mut cfg = crate::config::Config::parse(include_str!("../../../supervisor.example.toml")).unwrap();
+        cfg.funding_page = "https://fund.example/fund/".into();
+        cfg.viewer_url = Some("https://viewer.example/".into());
+        let key = SupervisorKey::generate();
+        let id = "a".repeat(32);
+        let g = grant(&key, &envelope_for(&key, "alice", &id, 1798403877, 1798663077));
+        let md = record_md(&cfg, &g.header, &g.identity, "{}");
+        for part in [
+            format!("[revoke this grant](https://fund.example/fund/?grant={id})"),
+            format!("[in the viewer](https://viewer.example/?grant={id})"),
+            format!("/ledger/{id}.json)"),
+            "[@alice](https://github.com/alice)".into(),
+            "- Expires: 2026-12-30 20:37 UTC\n".into(),
+            "- Budget: $5.00 for the AI model, $1.00 for compute\n".into(),
+        ] {
+            assert!(md.contains(&part), "{part} is not in {md}");
+        }
+        cfg.viewer_url = None;
+        assert!(record_md(&cfg, &g.header, &g.identity, "{}").contains("- Jobs and spending: in the [ledger]("));
+
+        let revoked = revoked_md(&md, 1798404707);
+        assert!(revoked.starts_with(&format!("# Grant `{id}`\n\n**Revoked** by the funder on 2026-12-27 20:51 UTC.\n\nPays for")), "{revoked}");
+        assert!(!revoked.contains("revoke this grant") && revoked.ends_with("\n\n```json\n{}\n```\n"), "{revoked}");
     }
 
     #[test]

@@ -213,7 +213,13 @@ async function showGrants() {
   $("no-grants").hidden = grants.length > 0;
   $("grants").hidden = grants.length === 0;
   $("grants").tBodies[0].replaceChildren(...grants.map((g) => {
-    const record = Object.assign(document.createElement("a"), { href: g.audit_url, target: "_blank", rel: "noopener", title: g.grant_id });
+    // Its jobs and spending in the viewer, which links to the record.
+    let about = g.audit_url;
+    if (policy.viewer_url) {
+      about = new URL(policy.viewer_url);
+      about.searchParams.set("grant", g.grant_id);
+    }
+    const record = Object.assign(document.createElement("a"), { href: about, target: "_blank", rel: "noopener", title: g.grant_id });
     record.append(Object.assign(document.createElement("code"), { textContent: g.grant_id.slice(0, 12) }));
     const revoke = Object.assign(document.createElement("button"), { type: "button", className: "secondary", textContent: "Revoke" });
     revoke.addEventListener("click", async () => {
@@ -230,12 +236,26 @@ async function showGrants() {
     });
     const compute = g.budget.max_compute_usd ? `$${g.budget.max_compute_usd}` : `${g.budget.max_compute_hours} h`;
     const row = document.createElement("tr");
+    row.dataset.grant = g.grant_id;
     for (const content of [record, people(g.beneficiaries), `$${g.budget.max_llm_usd}`, compute, utc(g.created_at), utc(g.expires_at), revoke]) {
       row.insertCell().append(content);
     }
     row.cells[1].className = "people";
     return row;
   }));
+}
+
+// The public records of grants link here (?grant=…), so that the funder can revoke them.
+function showLinkedGrant() {
+  const id = params.get("grant");
+  if (!id || $("signed-in").hidden) return;
+  const row = [...$("grants").tBodies[0].rows].find((r) => r.dataset.grant === id);
+  if (!row) {
+    $("revoke-status").textContent = `Grant ${id} is not one of your active grants. It has expired or been revoked, or another GitHub user submitted it.`;
+    return;
+  }
+  row.className = "linked";
+  row.scrollIntoView({ block: "center" });
 }
 
 // The viewer is on another origin, so that the transcripts it shows are not on the origin where
@@ -407,5 +427,6 @@ async function start() {
 start().catch(showError).finally(() => {
   $("loading").hidden = true;
   $("page").hidden = false;
+  showLinkedGrant();
   warnOfPrefill();
 });

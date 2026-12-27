@@ -1,4 +1,4 @@
-import { AUDIT, LiveBucket, TRANSCRIPTS, Parts, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, rawUrl, repoUrl, resultText, summarize, triggerUrl, watchUrl } from "./transcript.js";
+import { AUDIT, LiveBucket, TRANSCRIPTS, Parts, cleanDir, cleanGrant, describeDir, dirOfJob, fields, handedOver, jobsInLedger, jobsInTree, parseOutput, parseRecord, parseResult, rawUrl, repoUrl, resultText, revokeUrl, revokedAt, summarize, triggerUrl, watchUrl } from "./transcript.js";
 import { code, el, link, markdown } from "./markdown.js";
 
 const POLL_MS = 60_000; // GitHub caches files for five minutes, so more often is of no use
@@ -21,12 +21,16 @@ const facts = (rows) => el("dl.facts", {}, rows.filter(([, v]) => v).flatMap(([k
 
 // ---- list of jobs
 
-async function showJobs() {
-  $("status").textContent = "loading…";
+async function auditTree() {
   const r = await fetch(`https://api.github.com/repos/${AUDIT}/git/trees/HEAD?recursive=1`);
   if (r.status === 403 || r.status === 429) throw new Error("GitHub's hourly limit for anonymous requests is used up. Links to single jobs still work.");
   if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
-  const { tree, truncated } = await r.json();
+  return r.json();
+}
+
+async function showJobs() {
+  $("status").textContent = "loading…";
+  const { tree, truncated } = await auditTree();
   const jobs = jobsInTree(tree);
   $("status").textContent = `${jobs.length} jobs${truncated ? " (GitHub's list is incomplete)" : ""}`;
   const rows = jobs.map((j) => el("tr", {},
@@ -51,6 +55,55 @@ async function showJobs() {
       el("tbody", {}, rows))));
 }
 
+// ---- one grant
+
+async function showGrant(id) {
+  $("status").textContent = "loading…";
+  const [recordMd, ledgerJson] = await Promise.all([get(AUDIT, `grants/${id}.md`), get(AUDIT, `ledger/${id}.json`)]);
+  if (recordMd === null) throw new Error(`there is no grant ${id}. A new one can take five minutes to appear.`);
+  const record = parseRecord(recordMd);
+  const ledger = ledgerJson && JSON.parse(ledgerJson);
+  const revoked = revokedAt(recordMd);
+  const active = revoked === null && record.expires_at > Date.now() / 1000;
+  document.title = `Grant ${id.slice(0, 12)} – ellmender`;
+  $("status").replaceChildren(el(active ? "span.badge.live" : "span.badge", {}, revoked !== null ? "revoked" : active ? "active" : "expired"));
+  const usd = (n) => `$${(n ?? 0).toFixed(2)}`;
+  const { llm, compute } = record.funding_identity ?? {};
+  const budget = record.budget ?? {};
+  const computeSpent = budget.max_compute_usd
+    ? `${usd(ledger?.spent_compute_usd)} of ${usd(budget.max_compute_usd)}`
+    : `${((ledger?.compute_seconds ?? 0) / 3600).toFixed(1)} of ${budget.max_compute_hours ?? 0} hours`;
+  const people = record.beneficiaries ?? [record.beneficiary].filter(Boolean);
+  const jobs = jobsInLedger(ledger);
+  if (jobs.some((j) => !j.dir)) {
+    // Without GitHub's list, they are shown without links.
+    const all = await auditTree().then((t) => jobsInTree(t.tree), () => []);
+    for (const j of jobs) j.dir ??= dirOfJob(j.id, people, all);
+  }
+  main.replaceChildren(
+    el("section.job", {},
+      el("h1", {}, "Grant ", el("code", {}, id.slice(0, 12))),
+      facts([
+        ["Pays for", people.flatMap((p, i) => [i ? ", " : "", link(`https://github.com/${p}`, `@${p}`)])],
+        ["Accepted", record.accepted_at && utc(record.accepted_at * 1000)],
+        [active ? "Expires" : "Expiry", record.expires_at && utc(record.expires_at * 1000)],
+        ["Revoked", revoked],
+        ["Spent on AI", `${usd(ledger?.spent_llm_usd)} of ${usd(budget.max_llm_usd)}`],
+        ["Spent on compute", computeSpent],
+        ["Paid from", [compute && `${compute.provider} ${compute.account_id}`, llm && `${llm.provider} ${llm.account_id}`].filter(Boolean).join(", ")],
+        ["Starting point", record.starting_point && link(record.starting_point, record.starting_point)],
+        ["Files", [link(github(AUDIT, `grants/${id}.md`), "grant record"), ledger ? [", ", link(github(AUDIT, `ledger/${id}.json`), "ledger")] : null]],
+      ])),
+    active ? el("p.muted", {}, "Are you the funder? ", link(revokeUrl(id), "Revoke this grant"), " on the funding page.") : "",
+    el("h2", {}, "Jobs"),
+    jobs.length ? el("ul", {}, jobs.map((j) => {
+      if (!j.dir) return el("li", {}, el("code", {}, j.id));
+      const d = describeDir(j.dir);
+      return el("li", {}, el("a", { href: `?job=${j.dir}` }, d.at ? utc(d.at) : j.dir), d.repo ? ` ${d.repo}, ${d.trigger.replaceAll("-", " ")}, asked by @${d.who}` : null);
+    })) : el("p.muted", {}, "It has not paid for any job yet."),
+    el("p.muted", {}, "Spending is updated when a job ends."));
+}
+
 // ---- one job
 
 function showRecord(dir, record) {
@@ -68,7 +121,7 @@ function showRecord(dir, record) {
       ["Asked by", record.beneficiary && link(`https://github.com/${record.beneficiary}`, `@${record.beneficiary}`)],
       ["Model", record.model && `${record.model} via ${record.llm_provider}`],
       ["Paid by", record.grant_record && [
-        link(record.grant_record, `grant ${record.grant_id.slice(0, 12)}`),
+        el("a", { href: `?grant=${record.grant_id}` }, `grant ${record.grant_id.slice(0, 12)}`),
         ` (${[compute && `${compute.provider} ${compute.account_id}`, llm && `${llm.provider} ${llm.account_id}`].filter(Boolean).join(", ")})`]],
       ["Attestation", record.attestation],
       ["Files", [link(github(AUDIT, dir, "tree"), "audit record"), ", ", link(github(TRANSCRIPTS, dir, "tree"), "transcript")]],
@@ -325,9 +378,19 @@ async function showJob(dir) {
 }
 
 keepHandedOver();
-const wanted = new URLSearchParams(location.search).get("job");
-const dir = cleanDir(wanted);
-(wanted === null ? showJobs() : dir ? showJob(dir) : Promise.reject(new Error("the address does not name a job"))).catch((e) => {
+const params = new URLSearchParams(location.search);
+function show() {
+  if (params.has("job")) {
+    const dir = cleanDir(params.get("job"));
+    return dir ? showJob(dir) : Promise.reject(new Error("the address does not name a job"));
+  }
+  if (params.has("grant")) {
+    const id = cleanGrant(params.get("grant"));
+    return id ? showGrant(id) : Promise.reject(new Error("the address does not name a grant"));
+  }
+  return showJobs();
+}
+show().catch((e) => {
   $("status").textContent = "";
   showError(e);
 });

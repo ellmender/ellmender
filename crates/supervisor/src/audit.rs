@@ -44,9 +44,44 @@ pub fn job_dir(started_at: i64, beneficiary: &str, repo: &str, thread: &ThreadRe
     )
 }
 
+/// Where a file of the audit log is.
+fn file_url(cfg: &Config, path: &str) -> String {
+    format!("https://github.com/{}/blob/HEAD/{path}", cfg.audit_full())
+}
+
 /// Where a job's record is.
 pub fn record_url(cfg: &Config, dir: &str) -> String {
-    format!("https://github.com/{}/blob/HEAD/{dir}/record.md", cfg.audit_full())
+    file_url(cfg, &format!("{dir}/record.md"))
+}
+
+/// Where a job's result is, once it has ended.
+pub fn result_url(cfg: &Config, dir: &str) -> String {
+    file_url(cfg, &format!("{dir}/result.md"))
+}
+
+/// A link to a grant's record.
+pub fn grant_link(cfg: &Config, grant_id: &str) -> String {
+    format!("[grant `{}`]({})", &grant_id[..12.min(grant_id.len())], file_url(cfg, &format!("grants/{grant_id}.md")))
+}
+
+/// Links to a job's transcript, and to the viewer if there is one.
+pub fn transcript_links(cfg: &Config, dir: &str) -> String {
+    let files = ellmender_core::transcript::url(&cfg.transcripts_full(), dir);
+    match cfg.viewer_job_url(dir) {
+        Some(viewer) => format!("[in the viewer]({viewer}) or [as files]({files})"),
+        None => format!("[as files]({files})"),
+    }
+}
+
+/// A link to somebody's GitHub profile.
+pub fn person(login: &str) -> String {
+    format!("[@{login}](https://github.com/{login})")
+}
+
+/// "2026-12-27 20:51 UTC"
+pub fn utc(at: i64) -> String {
+    let t = time::OffsetDateTime::from_unix_timestamp(at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    format!("{} {:02}:{:02} UTC", t.date(), t.hour(), t.minute())
 }
 
 /// Publish a job's record, unless that has already happened. `false` if the folder has the record of
@@ -65,7 +100,7 @@ pub async fn write(gh: &Gh, cfg: &Config, path: &str, content: &str, message: &s
     let repo = cfg.audit_full();
     let sha = gh.read_file(&repo, path).await?.map(|(_, sha)| sha);
     let url = gh.write_file(&repo, path, content, message, sha.as_deref()).await?;
-    Ok(if url.is_empty() { format!("https://github.com/{repo}/blob/HEAD/{path}") } else { url })
+    Ok(if url.is_empty() { file_url(cfg, path) } else { url })
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -79,11 +114,20 @@ pub struct Ledger {
     pub spent_compute_usd: f64,
     pub compute_seconds: i64,
     pub jobs: Vec<String>,
+    /// The folders of the jobs ([`job_dir`]), so that the viewer can link to them. Jobs from before
+    /// 2026-12-28 are only in `jobs`.
+    #[serde(default)]
+    pub job_dirs: Vec<String>,
 }
 
 impl Ledger {
     fn path(grant_id: &str) -> String {
         format!("ledger/{grant_id}.json")
+    }
+
+    /// Where a grant's ledger is, once it has paid for a job.
+    pub fn url(cfg: &Config, grant_id: &str) -> String {
+        file_url(cfg, &Self::path(grant_id))
     }
 
     pub async fn load(gh: &Gh, cfg: &Config, grant_id: &str) -> Result<(Ledger, Option<String>)> {

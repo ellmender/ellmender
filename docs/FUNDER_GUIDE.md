@@ -195,7 +195,8 @@ the **grant id** and the link to its public record.
 
 Each mention by a beneficiary starts a job, paid by their newest grant that still
 has budget. The ellmender comments in the thread with links to the grant and the job's audit
-record. Spending is recorded in `ledger/<grant id>.json` in the audit repository.
+record. The grant's record links to its page in the viewer, which shows what has been spent and every job it paid for.
+Spending is recorded in `ledger/<grant id>.json` in the audit repository.
 
 **Several grants.** A beneficiary with more than one grant can choose which one pays, by writing its id directly
 after the mention:
@@ -226,7 +227,7 @@ upload their transcripts to it. If that fails, there is no live view, and the gr
 ## 5. Ending a grant
 
 A grant ends when it expires or its budget is used up. To end it earlier, sign in on
-the funding page and press "Revoke" under "Your grants". Revoking deletes the stored credentials from
+the funding page and press "Revoke" under "Your grants". The grant's public record links there. Revoking deletes the stored credentials from
 the supervisor and stops running jobs paid for by the grant. Revoking the credentials at your
 cloud and LLM providers also works, and you should do it anyway once the grant is over.
 

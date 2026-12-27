@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { AUDIT, LiveBucket, Parts, SUPERVISOR, TRANSCRIPTS, cleanDir, describeDir, fields, handedOver, jobsInTree, parseOutput, parseRecord, parseResult, repoUrl, summarize, triggerUrl, watchUrl } from "../../viewer/transcript.js";
+import { AUDIT, LiveBucket, Parts, SUPERVISOR, TRANSCRIPTS, cleanDir, cleanGrant, describeDir, dirOfJob, fields, handedOver, jobsInLedger, jobsInTree, parseOutput, parseRecord, parseResult, repoUrl, revokedAt, summarize, triggerUrl, watchUrl } from "../../viewer/transcript.js";
 
 const DIR = "jobs/2026/12/25/00-34Z/alice/hello-world/issue-2";
 const OLD = "jobs/2026/12/1798158893-97b5fb484843";
@@ -124,6 +124,22 @@ test("records and results are parsed", () => {
   assert.deepEqual(parseRecord('# job\n\n```json\n{\n  "repo": "o/r"\n}\n```\n\n`````text\n```json\n{"repo": "fake"}\n```\n`````\n'), { repo: "o/r" });
   assert.deepEqual(parseResult("# Result\n\n- compute: 2 min\n- attested proxy: `x y`\n\n## Summary\n\nDone.\n\n## Summary\n\nmore\n"),
     { facts: [["compute", "2 min"], ["attested proxy", "x y"]], summary: "Done.\n\n## Summary\n\nmore" });
+});
+
+test("grants: ids, revocation and the jobs in the ledger", () => {
+  assert.equal(cleanGrant("a".repeat(32)), "a".repeat(32));
+  for (const bad of [null, "", "../x", "a".repeat(15), `${"a".repeat(32)}/..`]) assert.equal(cleanGrant(bad), null, String(bad));
+  assert.equal(revokedAt("# Grant\n\n**Revoked** by the funder on 2026-12-27 20:51 UTC.\n\nPays"), "2026-12-27 20:51 UTC");
+  assert.equal(revokedAt("# Grant\n\n**Revoked** by the funder at 1798404707.\n"), "2026-12-27 20:51 UTC");
+  assert.equal(revokedAt("# Grant\n\nPays until it is revoked."), null);
+  assert.deepEqual(jobsInLedger(null), []);
+  assert.deepEqual(jobsInLedger({ jobs: ["1-a", "2-b"], job_dirs: [DIR] }), [{ id: "2-b", dir: DIR }, { id: "1-a", dir: null }]);
+  const jobs = jobsInTree([DIR, OLD].map((d) => ({ path: `${d}/record.md` })));
+  assert.equal(dirOfJob("1798158893-000000000000", ["Alice"], jobs), DIR);
+  assert.equal(dirOfJob("1798158893-97b5fb484843", ["bob"], jobs), OLD);
+  assert.equal(dirOfJob("1798158893-000000000000", ["bob"], jobs), null);
+  const twice = jobsInTree([DIR, `${DIR}-comment-1`].map((d) => ({ path: `${d}/record.md` })));
+  assert.equal(dirOfJob("1798158893-000000000000", ["alice"], twice), null);
 });
 
 test("tool calls and their output", () => {

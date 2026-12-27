@@ -486,15 +486,17 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
         "worker_release": cfg.worker,
         "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
     });
-    let transcript_url = transcript::url(&cfg.transcripts_full(), &job.audit_dir);
     let viewer_url = cfg.viewer_job_url(&job.audit_dir);
-    let viewer_note = viewer_url.as_ref().map(|u| format!(" It is easier to read in the\n[viewer]({u}).")).unwrap_or_default();
     let record_md = format!(
-        "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted. The transcript of the work is\n\
-         published in [`{}`]({transcript_url}).{viewer_note}\n\n\
+        "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted.\n\n\
+         - Request: <{}> by {}\n- Paid by: {}\n- Transcript: {}\n- Outcome: [result]({}), once the job has ended\n\n\
          ```json\n{}\n```\n\n## User prompt (verbatim)\n\n`````text\n{}\n`````\n\n\
          The system prompt is the constitution with SHA-256 `{}` plus the job facts above.\n",
-        cfg.transcripts_repo,
+        req.focus_url().as_deref().unwrap_or(&job.thread.url),
+        audit::person(req.requester),
+        audit::grant_link(cfg, grant_id),
+        audit::transcript_links(cfg, &job.audit_dir),
+        audit::result_url(cfg, &job.audit_dir),
         serde_json::to_string_pretty(&record)?,
         job.prompt,
         prompt::constitution_sha256(),
@@ -506,6 +508,9 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
         l.beneficiaries = job.header.beneficiaries.clone();
         if !l.jobs.contains(job_id) {
             l.jobs.push(job_id.clone());
+        }
+        if !l.job_dirs.contains(&job.audit_dir) {
+            l.job_dirs.push(job.audit_dir.clone());
         }
     })
     .await?;
@@ -839,8 +844,13 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
             a.as_ref().map(|a| format!("{} {}", a.platform, a.measurement)).unwrap_or_else(|| "none".into())
         };
         let result = format!(
-            "# Result of job `{job_id}`\n\n- finished by: {}\n- estimated LLM cost: ${usd:.2}\n- tokens: {} in ({} of them cache-write) / {} out / {} cache-read\n\
+            "# Result of job `{job_id}`\n\nWork on <{}> for {}, paid by {}. See the [request]({}) and the transcript {}.\n\n- finished by: {}\n- estimated LLM cost: ${usd:.2}\n- tokens: {} in ({} of them cache-write) / {} out / {} cache-read\n\
              - compute: {} min, ${compute_usd:.2} at on-demand list prices\n- proxy VMs: {}, sandbox VMs lost: {}\n- attested proxy: `{}`\n- attested sandbox: `{}`\n\n## Summary\n\n{}\n",
+            job.thread.url,
+            audit::person(&job.requester),
+            audit::grant_link(cfg, &job.header.grant_id),
+            job.audit_url,
+            audit::transcript_links(cfg, &job.audit_dir),
             if fin.by_worker { "worker" } else { "supervisor" },
             total.input_tokens,
             total.cache_write_input_tokens,

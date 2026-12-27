@@ -203,6 +203,16 @@ impl Config {
         Some(url::Url::parse(self.viewer_url.as_ref()?).ok()?.origin().ascii_serialization())
     }
 
+    /// The page that shows a grant and its jobs in the viewer.
+    pub fn viewer_grant_url(&self, grant_id: &str) -> Option<String> {
+        self.viewer_url.as_ref().map(|u| format!("{}/?grant={grant_id}", u.trim_end_matches('/')))
+    }
+
+    /// The funding page, where the funder of this grant can revoke it.
+    pub fn revoke_url(&self, grant_id: &str) -> String {
+        format!("{}?grant={grant_id}", self.funding_page)
+    }
+
     /// The page that shows a job (`audit::job_dir`) in the viewer.
     pub fn viewer_job_url(&self, dir: &str) -> Option<String> {
         self.viewer_url.as_ref().map(|u| format!("{}/?job={dir}", u.trim_end_matches('/')))
@@ -301,6 +311,8 @@ mod tests {
         assert!(cfg.envelope_key_file.is_some());
         assert_eq!(cfg.viewer_origin().unwrap(), "https://ellmender.github.io");
         assert_eq!(cfg.viewer_job_url("jobs/d").unwrap(), "https://ellmender.github.io/ellmender/?job=jobs/d");
+        assert_eq!(cfg.viewer_grant_url("ab").unwrap(), "https://ellmender.github.io/ellmender/?grant=ab");
+        assert!(cfg.revoke_url("ab").ends_with(".run.app/fund/?grant=ab"));
         // Jobs must never be able to publish the worker that later jobs download.
         assert!(cfg.reserved_repos().contains(&"ellmender".to_string()));
         // They change it only through pull requests from a fork.

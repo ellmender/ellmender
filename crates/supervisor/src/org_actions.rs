@@ -259,8 +259,9 @@ pub async fn publish_pypi(
         ),
     };
     let record = format!(
-        "# {index_name} publication of `{project}`\n\n- job: `{job_id}`\n- source: https://github.com/{}/{repo}/commit/{sha}\n- build: {run_url}\n\
+        "# {index_name} publication of `{project}`\n\n- job: [`{job_id}`]({})\n- source: https://github.com/{}/{repo}/commit/{sha}\n- build: {run_url}\n\
          - index: {}\n- outcome: {status}\n\n## Uploaded files\n\n{files}",
+        crate::audit::record_url(cfg, audit_dir),
         cfg.org,
         index.upload_url(),
     );
@@ -313,8 +314,9 @@ pub async fn publish_npm(
         ),
     };
     let record = format!(
-        "# npm publication of `{name}`\n\n- job: `{job_id}`\n- source: https://github.com/{}/{repo}/commit/{sha}\n- build: {run_url}\n\
+        "# npm publication of `{name}`\n\n- job: [`{job_id}`]({})\n- source: https://github.com/{}/{repo}/commit/{sha}\n- build: {run_url}\n\
          - registry: {}\n- outcome: {status}\n",
+        crate::audit::record_url(cfg, audit_dir),
         cfg.org,
         crate::npm::REGISTRY,
     );

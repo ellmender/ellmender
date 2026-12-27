@@ -20,6 +20,9 @@ export function cleanDir(text) {
   return ok ? dir : null;
 }
 
+/// A grant's id from the URL, or null.
+export const cleanGrant = (text) => (/^[0-9a-f]{16,64}$/i.test(text ?? "") ? text : null);
+
 export const rawUrl = (repo, path) => `https://raw.githubusercontent.com/${repo}/HEAD/${path.split("/").map(encodeURIComponent).join("/")}`;
 
 /// The fields in the name of a job folder (`job_dir` in crates/supervisor/src/audit.rs).
@@ -58,6 +61,31 @@ export function jobsInTree(tree) {
 export function parseRecord(md) {
   const m = md.match(/^```json\n([\s\S]*?)\n```$/m);
   return m ? JSON.parse(m[1]) : {};
+}
+
+/// When a grant was revoked, according to its record, or null if it was not.
+export function revokedAt(md) {
+  const m = md.match(/^\*\*Revoked\*\* by the funder (?:on (.+)|at (\d+))\.$/m);
+  if (!m) return null;
+  return m[1] ?? new Date(m[2] * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC"; // before 2026-12-28
+}
+
+/// The jobs in a grant's ledger, newest first: their folders, or null for those from before
+/// 2026-12-28, of which the ledger has only the ids.
+export function jobsInLedger(ledger) {
+  const dirs = (ledger?.job_dirs ?? []).filter(cleanDir);
+  const ids = ledger?.jobs ?? [];
+  // Folders were added later, so they belong to the last ids.
+  return ids.map((id, i) => ({ id, dir: dirs[i - (ids.length - dirs.length)] ?? null })).reverse();
+}
+
+/// Finds the folder of a job by its id, which starts with the time, among `jobs` (from `jobsInTree`).
+/// Null if several could be meant.
+export function dirOfJob(id, people, jobs) {
+  const minute = Math.floor(id.split("-")[0] / 60) * 60_000;
+  const who = people.map((p) => p.toLowerCase());
+  const found = jobs.filter((j) => j.dir.endsWith(`/${id}`) || (j.at === minute && who.includes(j.who?.toLowerCase())));
+  return found.length === 1 ? found[0].dir : null;
 }
 
 /// Splits a result.md into its list of facts and the AI's summary.
@@ -121,6 +149,9 @@ export class Parts {
 /// The funding page, which hands this page the token for a grant's live transcripts if the grant was
 /// submitted in this browser. (It is on another origin, so its storage cannot be read from here.)
 export const watchUrl = (grant, dir) => `${SUPERVISOR}/fund/?${new URLSearchParams({ watch: grant, job: dir })}`;
+
+/// The funding page, where the funder can revoke a grant.
+export const revokeUrl = (grant) => `${SUPERVISOR}/fund/?${new URLSearchParams({ grant })}`;
 
 /// The {grant, token} that the funding page put into the address, or null.
 export function handedOver(hash) {

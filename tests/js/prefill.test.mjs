@@ -51,7 +51,7 @@ test("what the form does not accept or offer leaves it unchanged", () => {
 });
 
 test("other visits are left alone", () => {
-  const { filled, ignored } = run("watch=abc&job=1&days=");
+  const { filled, ignored } = run("watch=abc&job=1&grant=abc&days=");
   assert.deepEqual([filled, ignored], [[], []]);
 });
 

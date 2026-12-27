@@ -25,7 +25,7 @@ const FIELDS = {
 // In the links that the ellmender posts.
 const ALIASES = { beneficiary: "beneficiaries" };
 // For other purposes than the form (see app.js).
-const OTHER = ["watch", "job"];
+const OTHER = ["watch", "job", "grant"];
 
 // Returns what was filled in, as [label, value], and the names of the parameters that were not used.
 // Call it once the form offers all its choices.

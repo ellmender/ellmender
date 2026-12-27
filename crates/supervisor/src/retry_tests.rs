@@ -169,8 +169,10 @@ async fn an_interrupted_start_is_continued_as_the_same_job() {
         assert!(gh.comments[0].starts_with("Working on this"), "{fail:?}: {:?}", gh.comments);
         let ledger = gh.files.iter().find(|(p, _)| p.contains("/ledger/")).unwrap().1;
         assert_eq!(ledger.matches(&after[0].id).count(), 1, "{fail:?}");
+        assert_eq!(ledger.matches(&after[0].audit_dir).count(), 1, "{fail:?}");
         let records: Vec<_> = gh.files.iter().filter(|(p, _)| p.ends_with("/record.md")).collect();
         assert!(records.len() == 1 && records[0].1.contains(&after[0].id), "{fail:?}");
+        assert!(records[0].1.contains(&format!("/grants/{}.md)", after[0].header.grant_id)), "{}", records[0].1);
     }
 }
 
