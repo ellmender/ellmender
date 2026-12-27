@@ -14,19 +14,19 @@ mock_provider "aws" {
     defaults = { arn = "arn:aws:iam::123456789012:role/mock" }
   }
   mock_resource "aws_lambda_function" {
-    defaults = { arn = "arn:aws:lambda:eu-central-1:123456789012:function:mock" }
+    defaults = { arn = "arn:aws:lambda:us-east-1:123456789012:function:mock" }
   }
   mock_resource "aws_dynamodb_table" {
-    defaults = { arn = "arn:aws:dynamodb:eu-central-1:123456789012:table/mock" }
+    defaults = { arn = "arn:aws:dynamodb:us-east-1:123456789012:table/mock" }
   }
   mock_resource "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:mock" }
+    defaults = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:mock" }
   }
   mock_resource "aws_ssm_parameter" {
-    defaults = { arn = "arn:aws:ssm:eu-central-1:123456789012:parameter/mock" }
+    defaults = { arn = "arn:aws:ssm:us-east-1:123456789012:parameter/mock" }
   }
   mock_resource "aws_lambda_function_url" {
-    defaults = { function_url = "https://abc.lambda-url.eu-central-1.on.aws/" }
+    defaults = { function_url = "https://abc.lambda-url.us-east-1.on.aws/" }
   }
 }
 
@@ -38,11 +38,11 @@ variables {
 run "plan" {
   command = apply
   assert {
-    condition     = output.public_url == "https://abc.lambda-url.eu-central-1.on.aws"
+    condition     = output.public_url == "https://abc.lambda-url.us-east-1.on.aws"
     error_message = "public_url must not end in a slash"
   }
   assert {
-    condition     = startswith(aws_ssm_parameter.config.value, "public_url = \"https://abc.lambda-url.eu-central-1.on.aws\"\n")
+    condition     = startswith(aws_ssm_parameter.config.value, "public_url = \"https://abc.lambda-url.us-east-1.on.aws\"\n")
     error_message = "config must start with public_url"
   }
 }

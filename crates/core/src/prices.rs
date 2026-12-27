@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(price("us-central1").unwrap(), price("us-central1-a").unwrap());
         assert!((0.1..0.5).contains(&expected), "{expected}");
         assert!(price("mars-north1-a").is_err() && price("").is_err());
-        assert!(job_usd_per_hour(&release, ComputeChoice::Aws, "eu-west-1").unwrap() > 0.2);
+        assert!(job_usd_per_hour(&release, ComputeChoice::Aws, "us-east-1").unwrap() > 0.2);
         assert!(by_region(&release, ComputeChoice::Aws).contains_key("us-east-1"));
         let unknown = WorkerRelease { aws_instance_type: "x9.huge".into(), ..release };
         assert!(by_region(&unknown, ComputeChoice::Aws).is_empty());

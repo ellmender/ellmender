@@ -17,6 +17,11 @@ and development instructions out of it.
 | `deploy/worker-image` | The worker image: unit, crypttab, fstab, requirements. |
 | `docs/` | Architecture, threat model, funder guide, operator guide. |
 
+## Conventions
+
+- AWS: use `us-east-1` everywhere (deployments, defaults, examples, test fixtures), unless a test or
+  example is specifically about another region or several.
+
 ## Tests
 
 ```sh

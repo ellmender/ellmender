@@ -41,7 +41,7 @@ cp supervisor.lambda.example.toml my-supervisor.toml
 
 # 4. Apply.
 terraform init
-terraform apply -var region=eu-central-1 -var config_file=my-supervisor.toml
+terraform apply -var region=us-east-1 -var config_file=my-supervisor.toml
 
 # 5. Store the secrets (run from the directory holding the three files).
 terraform output -raw put_secret_command | sh

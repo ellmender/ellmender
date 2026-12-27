@@ -518,7 +518,7 @@ mod tests {
             access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
             secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
             session_token: None,
-            region: "eu-central-1".into(),
+            region: "us-east-1".into(),
         }
     }
 
@@ -610,13 +610,13 @@ mod tests {
     fn trust_relationships() {
         let ok = |p: &SecretPayload| p.validate(&LlmConfig::default());
         let mut p = payload();
-        p.aws_role = Some(AwsRole { role_arn: "arn:aws:iam::123456789012:role/path/ellmender".into(), region: "eu-west-1".into() });
+        p.aws_role = Some(AwsRole { role_arn: "arn:aws:iam::123456789012:role/path/ellmender".into(), region: "us-east-1".into() });
         assert!(ok(&p).is_err(), "both a key and a role");
         p.aws = None;
         ok(&p).unwrap();
         assert!(ok(&SecretPayload { funder_secret: Some("0a".repeat(32)), ..p.clone() }).is_err());
         for arn in ["arn:aws-cn:iam::123456789012:role/x", "arn:aws:iam::123456789012:user/x", "arn:aws:iam::123456789012:role/x y", ""] {
-            let role = AwsRole { role_arn: arn.into(), region: "eu-west-1".into() };
+            let role = AwsRole { role_arn: arn.into(), region: "us-east-1".into() };
             assert!(ok(&SecretPayload { aws_role: Some(role), ..p.clone() }).is_err(), "{arn}");
         }
 

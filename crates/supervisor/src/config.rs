@@ -332,9 +332,9 @@ mod tests {
     #[test]
     fn lambda_example_config_parses() {
         let text = include_str!("../../../deploy/terraform/modules/supervisor-aws/supervisor.lambda.example.toml");
-        let rendered = format!("public_url = \"https://abc.lambda-url.eu-central-1.on.aws\"\n{text}");
+        let rendered = format!("public_url = \"https://abc.lambda-url.us-east-1.on.aws\"\n{text}");
         let cfg = super::Config::parse(&rendered).unwrap();
-        assert_eq!(cfg.public_url, "https://abc.lambda-url.eu-central-1.on.aws");
+        assert_eq!(cfg.public_url, "https://abc.lambda-url.us-east-1.on.aws");
         assert!(cfg.github_app_key_file.is_none() && cfg.envelope_key_file.is_none());
     }
 }

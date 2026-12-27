@@ -20,7 +20,7 @@ url_event() { # method path body headers-json
   python3 - "$@" <<'PY'
 import json, sys
 method, path, body, headers = sys.argv[1], sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
-headers = {"host": "abc.lambda-url.eu-central-1.on.aws", "x-forwarded-for": "203.0.113.7", **headers}
+headers = {"host": "abc.lambda-url.us-east-1.on.aws", "x-forwarded-for": "203.0.113.7", **headers}
 print(json.dumps({
     "version": "2.0", "routeKey": "$default", "rawPath": path, "rawQueryString": "",
     "headers": headers, "isBase64Encoded": False, **({"body": body} if body else {}),
@@ -66,7 +66,7 @@ assert r[2]["statusCode"] == 401, r[2]
 assert r[3]["statusCode"] == 204 and r[3]["headers"].get("access-control-allow-origin") == origin, r[3]
 policy = json.loads(r[4]["body"])
 prices = policy.pop("compute_usd_per_hour")
-assert 0.1 < prices["aws"]["eu-central-1"] < 1 and 0.1 < prices["gcp"]["europe-west4"] < 1, prices
+assert 0.1 < prices["aws"]["us-east-1"] < 1 and 0.1 < prices["gcp"]["europe-west4"] < 1, prices
 assert r[4]["statusCode"] == 200 and policy == {"federation": {"aws": None, "gcp": None}, "max_job_minutes": 180, "sign_in": None, "viewer_url": None, "models": [{"id": "claude-opus-5-5", "providers": ["anthropic", "bedrock", "vertex"]}]}, r[4]
 assert r[4]["headers"].get("access-control-allow-origin") == origin, r[4]
 assert tasks["req-0"]["kind"] == "error", tasks
