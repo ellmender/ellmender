@@ -353,6 +353,7 @@ form.addEventListener("submit", async (ev) => {
     // Forget the plaintext credentials as far as a page can.
     for (const el of f.querySelectorAll('input[type="password"], input[type="file"], textarea')) el.value = "";
     $("r-grant").textContent = res.grant_id;
+    $("r-choose").textContent = `grant=${res.grant_id.slice(0, 12)}`;
     $("r-beneficiaries").textContent = $("r-who").textContent = people(res.beneficiaries);
     $("r-expiry").textContent = `${utc(res.expires_at)} UTC`;
     const id = res.funding_identity;

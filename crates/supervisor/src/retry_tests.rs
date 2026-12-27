@@ -305,3 +305,62 @@ async fn a_repeated_report_is_answered_but_not_acted_on() {
     report(0).await.unwrap();
     assert_eq!(s.github.lock().unwrap().archived, 3);
 }
+
+#[tokio::test]
+async fn the_requester_can_choose_the_grant() {
+    let ask = |s: &Setup, text: &str| {
+        let mut q = mention(&s.state);
+        let Task::Post { post } = &mut q.task else { unreachable!() };
+        post.body = format!("{} {text}", s.state.cfg.mention);
+        q
+    };
+    let (older, newer) = ("a".repeat(32), format!("{}b", "a".repeat(31)));
+    // (what follows the mention, the grant that pays or what the refusal says)
+    for (text, expected) in [
+        ("please".to_string(), Ok(&newer)),
+        (format!("grant={older} please"), Ok(&older)),
+        (format!("grant={newer}"), Ok(&newer)),
+        ("grant=aaaaaaaaaaaa".into(), Err("several of your grants")),
+        ("grant=bbbbbbbbbbbb".into(), Err("you have no active grant")),
+        ("grant=aaaaaaaaaaaa;machine=large".into(), Err("the only one is `grant`")),
+    ] {
+        let s = setup().await;
+        let env = {
+            let old = s.state.grants().get(&older).await.unwrap().unwrap();
+            let mut header = old.header.clone();
+            (header.grant_id, header.created_at) = (newer.clone(), header.created_at + 5);
+            ellmender_core::envelope::seal(&s.state.key.public(), header, &old.secret).unwrap()
+        };
+        s.state.grants().insert(&env, grants::tests::grant(&s.state.key, &env)).await.unwrap();
+        run_queued(&s.state, ask(&s, &text), None).await.unwrap();
+        let jobs = jobs::list(&s.state).await.unwrap();
+        let comments = s.github.lock().unwrap().comments.clone();
+        assert_eq!(comments.len(), 1, "{text}: {comments:?}");
+        match expected {
+            Ok(id) => assert_eq!(&jobs[0].header.grant_id, id, "{text}"),
+            Err(why) => {
+                assert!(jobs.is_empty() && comments[0].contains(why), "{text}: {comments:?}");
+                assert!(s.state.store.query("thread").await.unwrap().is_empty(), "{text}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_other_grant_replaces_the_chosen_one() {
+    let s = setup().await;
+    let chosen = "c".repeat(32);
+    let old = s.state.grants().get(&"a".repeat(32)).await.unwrap().unwrap();
+    let mut header = old.header.clone();
+    header.grant_id = chosen.clone();
+    header.budget.max_llm_usd = 0.1;
+    let env = ellmender_core::envelope::seal(&s.state.key.public(), header, &old.secret).unwrap();
+    s.state.grants().insert(&env, grants::tests::grant(&s.state.key, &env)).await.unwrap();
+    let mut q = mention(&s.state);
+    let Task::Post { post } = &mut q.task else { unreachable!() };
+    post.body = format!("{} grant={}", s.state.cfg.mention, &chosen[..12]);
+    run_queued(&s.state, q, None).await.unwrap();
+    assert!(jobs::list(&s.state).await.unwrap().is_empty());
+    let comments = s.github.lock().unwrap().comments.clone();
+    assert!(comments[0].contains("the grant that you chose cannot be used") && comments[0].contains("budget is used up"), "{comments:?}");
+}

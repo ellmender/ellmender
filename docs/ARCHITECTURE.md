@@ -52,7 +52,10 @@
    delivery guid) are dropped. Bots, private repositories and other organizations are ignored.
    The takedown index is checked for legal holds, and the thread must not have a running job. The
    beneficiary's newest grant with enough remaining budget (according to `ledger/<grant>.json`)
-   pays. Compute is counted in USD at on-demand list prices (`prices.rs`), from which the job's deadline follows. Grants from
+   pays, unless the post names another: options can follow the mention (`supervisor/src/mention.rs`) as one
+   word of the form `key=value;key=value`, separated from it only by white space. The only option so far is
+   `grant`, with a grant's id or its first 8 or more characters. Unknown or malformed options, and a chosen grant
+   that is not the requester's or cannot be used, are refused with an explanation: no other grant pays instead. Compute is counted in USD at on-demand list prices (`prices.rs`), from which the job's deadline follows. Grants from
    before 2026-12-27 have a limit in hours instead.
 4. **Missed events** (`supervisor/src/catchup.rs`). GitHub does not retry failed deliveries. Every
    15 minutes (claimed in the store, so only one instance runs it), the supervisor lists the App's

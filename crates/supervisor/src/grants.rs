@@ -385,9 +385,12 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
         &format!("grants/{}.md", header.grant_id),
         &format!(
             "# Grant `{}`\n\nPays for the ellmender's work on @mentions by {} until it expires, its budget is \
-             used up or it is revoked.\n\n```json\n{}\n```\n",
+             used up or it is revoked. Those who have several grants can choose this one with \
+             `{} grant={}`.\n\n```json\n{}\n```\n",
             header.grant_id,
             header.beneficiaries.iter().map(|b| format!("@{b}")).collect::<Vec<_>>().join(", "),
+            cfg.mention,
+            &header.grant_id[..12],
             serde_json::to_string_pretty(&record)?
         ),
         &format!("grant {}", header.grant_id),

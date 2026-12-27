@@ -18,6 +18,7 @@ mod federation;
 mod google;
 mod grants;
 mod jobs;
+mod mention;
 mod models;
 mod npm;
 mod org_actions;

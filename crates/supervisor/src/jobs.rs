@@ -16,6 +16,7 @@ use crate::models::{self, Choice, NoModel};
 use crate::audit::{self, Ledger, Takedowns};
 use crate::federation;
 use crate::grants::Grant;
+use crate::mention::{mentions, Options};
 use crate::state::{AppState, Finishing, Job, Sandbox};
 use crate::store::Expect;
 use crate::tasks::Attempt;
@@ -27,17 +28,6 @@ const MIN_COMPUTE_SECONDS: i64 = 15 * 60;
 
 fn thread_key(repo: &str, kind: ThreadKind, number: u64) -> String {
     format!("{}#{kind:?}#{number}", repo.to_ascii_lowercase())
-}
-
-/// Whether `body` mentions `handle` (e.g. `@ellmender`) as a whole word, case-insensitively.
-pub fn mentions(body: &str, handle: &str) -> bool {
-    let (body, handle) = (body.to_ascii_lowercase(), handle.to_ascii_lowercase());
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    body.match_indices(&handle).any(|(i, _)| {
-        let before = body[..i].chars().next_back();
-        let after = body[i + handle.len()..].chars().next();
-        !before.is_some_and(|c| word(c) || c == '@' || c == '.') && !after.is_some_and(word)
-    })
 }
 
 fn funding_marker(login: &str) -> String {
@@ -66,7 +56,7 @@ pub async fn on_post(state: &Arc<AppState>, post: &Post, attempt: &Attempt) -> R
         }
         return Ok(());
     }
-    let req = Request { thread: &thread, grants: &grants, requester: &post.author, focus: post.comment_id.as_deref() };
+    let req = Request { thread: &thread, grants: &grants, requester: &post.author, focus: post.comment_id.as_deref(), body: &post.body };
     start_or_explain(state, &gh, req, attempt).await
 }
 
@@ -79,6 +69,7 @@ pub async fn start_at(state: &Arc<AppState>, sp: &StartingPoint, grant: Arc<Gran
         grants: std::slice::from_ref(&grant),
         requester: &grant.header.beneficiaries[0],
         focus: sp.comment.as_deref(),
+        body: "", // the funder has chosen the grant
     };
     start_or_explain(state, &gh, req, attempt).await
 }
@@ -144,9 +135,29 @@ fn cloud_name(compute: ComputeChoice) -> &'static str {
     }
 }
 
+/// The one of the requester's grants whose id is, or starts with, `id`. Never another one instead.
+fn chosen_grant<'a>(grants: &'a [Arc<Grant>], id: &str) -> Result<&'a Arc<Grant>> {
+    let is = |g: &Arc<Grant>, whole: bool| {
+        let full = g.header.grant_id.to_ascii_lowercase();
+        if whole { full == id } else { full.starts_with(id) }
+    };
+    if let Some(g) = grants.iter().find(|g| is(g, true)) {
+        return Ok(g);
+    }
+    let found: Vec<_> = grants.iter().filter(|g| is(g, false)).collect();
+    let (why, candidates) = match found[..] {
+        [g] => return Ok(g),
+        [] => ("you have no active grant with the id that you gave", grants.iter().collect()),
+        _ => ("several of your grants have an id that starts like this; give more of it", found),
+    };
+    let list: String = candidates.iter().map(|g| format!("- [`{}`]({})\n", g.header.grant_id, g.audit_url)).collect();
+    Err(refusal(format!("{why}.\n\nYou can choose from these grants, newest first:\n\n{list}")))
+}
+
 /// The first grant (newest first) that still has enough budget and gives access, with its
 /// remaining LLM dollars and compute seconds and the model to use. The error says what is wrong with each grant.
-async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_url: &str) -> Result<(Arc<Grant>, f64, i64, Choice)> {
+/// `chosen`: the requester named the only one of `grants`.
+async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], chosen: bool, new_grant_url: &str) -> Result<(Arc<Grant>, f64, i64, Choice)> {
     let mut problems = Vec::new();
     let mut may_recover = false;
     for g in grants {
@@ -177,14 +188,18 @@ async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_
         tracing::warn!(grant = %g.header.grant_id, "skipping grant: {problem}");
         problems.push((g.header.grant_id.as_str(), g.audit_url.as_str(), problem));
     }
-    let why = no_usable_grant(&problems, new_grant_url);
+    let why = no_usable_grant(&problems, chosen, new_grant_url);
     Err(if may_recover { anyhow::anyhow!(why) } else { refusal(why) })
 }
 
 /// `problems`: id, audit record and problem of each grant.
-fn no_usable_grant(problems: &[(&str, &str, String)], new_grant_url: &str) -> String {
+fn no_usable_grant(problems: &[(&str, &str, String)], chosen: bool, new_grant_url: &str) -> String {
+    let (what, or) = match chosen {
+        true => ("the grant that you chose cannot be used at the moment", "Mention me without `grant=` to use the newest of your grants that works. "),
+        false => ("no funding grant for you can be used at the moment", ""),
+    };
     let list: String = problems.iter().map(|(id, url, problem)| format!("- [grant `{}`]({url}): {problem}\n", &id[..12.min(id.len())])).collect();
-    format!("no funding grant for you can be used at the moment.\n\n{list}\nYou (or anyone on your behalf) can create a new grant at {new_grant_url} .")
+    format!("{what}.\n\n{list}\n{or}You (or anyone on your behalf) can create a new grant at {new_grant_url} .")
 }
 
 // --- Job records in the state store ----------------------------------------------------------
@@ -305,6 +320,8 @@ struct Request<'a> {
     requester: &'a str,
     /// Id of the comment that asks, if it is not the opening post.
     focus: Option<&'a str>,
+    /// The post that asks, which may choose the grant.
+    body: &'a str,
 }
 
 impl Request<'_> {
@@ -378,7 +395,11 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
         return Err(refusal("this repository is under a legal hold"));
     }
     let here = req.focus_url().unwrap_or_else(|| thread.url.clone());
-    let (grant, remaining_usd, remaining_secs, choice) = pick_grant(state, gh, req.grants, &new_grant_url(state, requester, &here)).await?;
+    let new_grant_url = new_grant_url(state, requester, &here);
+    let options = Options::parse(req.body, &cfg.mention).map_err(|e| refusal(format!("{e:#}")))?;
+    let chosen = options.grant.as_deref().map(|id| chosen_grant(req.grants, id)).transpose()?;
+    let grants = chosen.map_or(req.grants, std::slice::from_ref);
+    let (grant, remaining_usd, remaining_secs, choice) = pick_grant(state, gh, grants, chosen.is_some(), &new_grant_url).await?;
     let max_secs = (cfg.max_job_minutes as i64 * 60).min(remaining_secs);
     let job_id = match reserved {
         Some(id) => id.to_string(),
@@ -874,18 +895,6 @@ mod tests {
         let old: Ledger = serde_json::from_str(r#"{"grant_id":"g","beneficiary":"alice","spent_llm_usd":1.0,"compute_seconds":5,"jobs":[]}"#).unwrap();
         assert_eq!((old.beneficiaries, old.spent_compute_usd), (vec!["alice".to_string()], 0.0));
     }
-
-    #[test]
-    fn mention_detection() {
-        use super::mentions;
-        assert!(mentions("@ellmender please fork", "@ellmender"));
-        assert!(mentions("hey @Ellmender, thanks", "@ellmender"));
-        assert!(mentions("(@ellmender)", "@ellmender"));
-        assert!(!mentions("@ellmender-bot", "@ellmender"));
-        assert!(!mentions("@ellmenders", "@ellmender"));
-        assert!(!mentions("mail me@ellmender.org", "@ellmender"));
-        assert!(!mentions("nothing here", "@ellmender"));
-    }
 }
 
 #[cfg(test)]
@@ -1029,7 +1038,7 @@ pub(crate) mod store_tests {
         assert!(problem.starts_with("it is no longer supported and has to be submitted again: "), "{problem}");
 
         let url = new_grant_url(&state, "alice", "https://github.com/ellmender/x/issues/1");
-        let text = no_usable_grant(&[("00112233445566778899", "https://audit", problem)], &url);
+        let text = no_usable_grant(&[("00112233445566778899", "https://audit", problem)], false, &url);
         assert!(text.contains("- [grant `001122334455`](https://audit): it is no longer supported"), "{text}");
         assert!(text.contains("?beneficiary=alice&starting_point=https%3A%2F%2Fgithub.com"), "{text}");
         let _ = std::fs::remove_file(&path);

@@ -197,6 +197,17 @@ Each mention by a beneficiary starts a job, paid by their newest grant that stil
 has budget. The ellmender comments in the thread with links to the grant and the job's audit
 record. Spending is recorded in `ledger/<grant id>.json` in the audit repository.
 
+**Several grants.** A beneficiary with more than one grant can choose which one pays, by writing its id directly
+after the mention:
+
+```text
+@ellmender grant=0123456789ab Please update the dependencies.
+```
+
+The first 8 characters of the id are enough. The id is in the grant's public record and in the ellmender's replies. Only
+white space may stand between the mention and `grant=`, and there are no spaces around the `=`. If the chosen
+grant cannot be used, the ellmender says why and does not use another one. The choice holds for that mention only.
+
 **Watching jobs live.** The public transcript of a job comes in parts, with a delay, and lacks the end
 if a job fails. As the funder you can see everything within seconds: open the job in the viewer (linked in the
 ellmender's reply) and choose "Watch it live", in the browser in which you submitted the grant. This needs
