@@ -14,6 +14,7 @@ about=deploy/terraform/worker-image-aws/images/$name.json
 [[ $cloud = gcp || ! -e $about ]] || { echo "$about exists. Choose a new name, or delete it if that image was never published." >&2; exit 1; }
 case $(docker version --format '{{.Server.Arch}}') in arm64) platform=linux/arm64 ;; *) platform=linux/amd64 ;; esac
 
+commit=$(git describe --always --dirty --abbrev=12)
 docker build -f deploy/worker-image/Dockerfile --build-arg "PLATFORM=$cloud" --build-arg "BUILDPLATFORM=$platform" \
   -t "ellmender-worker-image-$cloud" .
 mkdir -p "$out"
@@ -27,7 +28,7 @@ if [[ $cloud = gcp ]]; then
 fi
 mv "$tmp/worker-disk.vmdk" "$out/$name.vmdk"
 # PCR13 (system extensions) stays at zero like PCR12 (changes to the command line, credentials).
-jq --arg disk "$(sha256sum "$out/$name.vmdk" | cut -d' ' -f1)" --arg commit "$(git describe --always --dirty --abbrev=12)" \
+jq --arg disk "$(sha256sum "$out/$name.vmdk" | cut -d' ' -f1)" --arg commit "$commit" \
   '{commit: $commit, disk_sha256: $disk, pcrs: {"4": .Measurements.PCR4, "12": .Measurements.PCR12, "13": ("0" * 96)}}' \
   "$tmp/measurements.json" > "$tmp/about.json"
 mv "$tmp/about.json" "$about"

@@ -38,7 +38,7 @@ The image must:
 * have a read-only root filesystem with `start-worker` (this directory) as
   `/usr/lib/ellmender/start-worker`, `curl`, `git`, `unshare` (util-linux), `tpm2_pcrextend`
   (tpm2-tools) and the toolchains the maintained projects need, plus
-  * AWS: `/usr/bin/nitro-tpm-attest` (package `aws-nitro-tpm-tools`),
+  * AWS: `/usr/bin/nitro-tpm-attest` (from AWS’s NitroTPM-Tools),
   * GCP: `ellmender-gcp-quote`, built from `gcp-attest/` using Google’s go-tpm-tools,
 * contain `/usr/lib/ellmender/platform.env` with `ELLMENDER_PLATFORM=aws-nitro-tpm` or
   `ELLMENDER_PLATFORM=gcp-shielded-vm`, and enable `ellmender-worker.service` (this directory),
