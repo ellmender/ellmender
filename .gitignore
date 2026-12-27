@@ -13,4 +13,5 @@ supervisor.toml
 # These states are committed on purpose (they hold no secrets).
 !/deploy/terraform/examples/aws/bootstrap/terraform.tfstate
 !/deploy/terraform/worker-image-aws/terraform.tfstate
+!/deploy/terraform/ellmender-workspace-aws/terraform.tfstate
 **/target/
