@@ -23,9 +23,8 @@ max_job_minutes = 180
 max_org_actions_per_job = 6
 
 [worker]
-# Prototype with Codex CLI. Public: allAuthenticatedUsers have roles/compute.imageUser on it, set by hand
-# (deploy/worker-image/README.md).
-gcp_image = "projects/ellmender-workspace/global/images/ellmender-codex-worker-prototype-v8"
+# Prototype with Codex CLI (deploy/worker-image/README.md). Public; main.tf manages it.
+gcp_image = "projects/ellmender/global/images/ellmender-codex-worker-prototype-v8"
 gcp_machine_type = "e2-standard-4"
 scratch_disk_gb = 100
 aws_instance_type = "m7i.xlarge"

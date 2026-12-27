@@ -45,7 +45,7 @@ provider "google" {
 }
 
 resource "google_project_service" "apis" {
-  for_each           = toset(["cloudresourcemanager.googleapis.com", "artifactregistry.googleapis.com", "cloudbuild.googleapis.com"])
+  for_each           = toset(["cloudresourcemanager.googleapis.com", "artifactregistry.googleapis.com", "cloudbuild.googleapis.com", "compute.googleapis.com"])
   service            = each.value
   disable_on_destroy = false
 }
@@ -68,6 +68,39 @@ locals {
   image_repository = "${local.region}-docker.pkg.dev/${local.project_id}/${google_artifact_registry_repository.images.repository_id}"
 }
 
+# The worker image, which funders' projects boot (`worker.gcp_image` in config.toml). It is a copy of the
+# image built in our own funder project, with the same contents and so the same PCR4. No VMs run in this project.
+resource "google_compute_image" "worker" {
+  name              = "ellmender-codex-worker-prototype-v8"
+  description       = "Ellmender worker (deploy/worker-image). Contains no credentials."
+  source_image      = "projects/ellmender-workspace/global/images/ellmender-codex-worker-prototype-v8"
+  storage_locations = ["us"]
+  guest_os_features {
+    type = "UEFI_COMPATIBLE"
+  }
+  # The public certificate of the key that signed the image's kernel. Secure Boot accepts nothing else.
+  shielded_instance_initial_state {
+    dbs {
+      content   = filebase64("${path.module}/worker-secure-boot.der")
+      file_type = "X509"
+    }
+  }
+  lifecycle {
+    # Running jobs and all funders depend on it. For a new version, add a second image.
+    prevent_destroy = true
+    # Google returns the certificate in another base64 alphabet, which would look like a change.
+    ignore_changes = [shielded_instance_initial_state]
+  }
+  depends_on = [google_project_service.apis]
+}
+
+# Public: anyone with a Google account can boot it in their own project. We pay only for storing it.
+resource "google_compute_image_iam_member" "worker_public" {
+  image  = google_compute_image.worker.name
+  role   = "roles/compute.imageUser"
+  member = "allAuthenticatedUsers"
+}
+
 module "supervisor" {
   source     = "../modules/supervisor-gcp"
   project_id = local.project_id
@@ -85,7 +118,7 @@ module "supervisor" {
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1
-  depends_on          = [google_project_service.apis]
+  depends_on          = [google_project_service.apis, google_compute_image_iam_member.worker_public]
 }
 
 # The secret with the pypi.org token was created by hand.
