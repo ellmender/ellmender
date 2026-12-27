@@ -320,26 +320,26 @@ checks, the worker channel, the Responses API translation, the model catalog and
 policy, path and scope checks, the channel between proxy and sandbox VM (including replays and lost
 VMs), command isolation (in a Debian container), and pushes (against `git receive-pack`).
 
+The main instance runs on Google Cloud. Jobs have run there end to end on two attested GCE Shielded
+VMs, with GPT-6.2 Sol through a ChatGPT plan, including forks, merged pull requests and PyPI releases.
+
 Not yet done or not yet verified:
 
 * **Live transcripts** have not been tried with a real bucket and a real job.
 * **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
-  scratch storage. Production release measurements and the AWS attestable AMI remain pending.
+  scratch storage, but the image is private to the operator's project, so nobody else can fund jobs
+  yet. A public image with release measurements and the AWS attestable AMI remain pending.
 * **Bedrock Mantle signing name** (`BEDROCK_MANTLE_SIGNING_NAME`): check it against current AWS
   documentation.
-* **The two-VM split** has not run on real VMs. In particular: PCR 8 must be zero after boot, the
-  worker image must contain `tpm2_pcrextend`, and the funder's network must let the two VMs talk.
-* **Live end-to-end runs** against GitHub, GCP and AWS have not been done. Expect API details to
-  need adjustment, especially the discussion GraphQL.
+* **Workers on AWS** have not run live.
+* **Other ways to pay for the model** (Anthropic API, OpenAI API, Bedrock, Vertex AI) have not been
+  used in a live job.
 * **Reproducible worker builds** and publication of image ids and PCRs.
 * **The Lambda deployment** has not been applied to a real AWS account. The DynamoDB backend
   (hand-written JSON protocol and SigV4) is not tested against DynamoDB.
-* **The grant endpoint** has been compiled and unit-tested but not exercised end to end against
-  GitHub; the funding page has not been tested in a browser against a running supervisor.
 * **Context management** for very long jobs (compaction) is not implemented. Jobs are bounded by
   turns, budget and deadline instead.
-* **GPT-6.2 Sol** has not been called live. Its Bedrock route (Responses API on
+* **GPT-6.2 Sol on Bedrock** has not been called live. The route (Responses API on
   `bedrock-runtime` with SigV4 service `bedrock` and the `global.` inference profile) follows the
   Bedrock model card, which shows only API-key examples. Vertex AI lists the model as a private
   preview without a documented endpoint, so Vertex is not offered for it yet.
-* **ChatGPT plan billing** ("Sign in with ChatGPT") is not supported.

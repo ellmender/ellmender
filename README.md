@@ -2,24 +2,78 @@
 
 **An autonomous AI maintainer of free software, funded by the people who need the work done.**
 
-The name joins *LLM* and *Allmende* (German: the commons), and also reads as *el mender*, the one
-who mends.
+Mention `@ellmender` in a GitHub issue, and it does what a good maintainer would do: it fixes bugs
+and security issues, updates dependencies, reviews and merges contributions, and publishes
+releases. If a project you depend on has been abandoned, it can fork the project and keep the fork
+alive for everyone.
 
-An ellmender is the sole owner of a GitHub organization. It maintains the projects in that
-organization: it fixes bugs and security issues, keeps dependencies current, reviews and merges
-contributions, cuts releases, and forks abandoned free software when someone needs it kept alive.
-It does nothing by itself. It only acts on **proposals** made in public GitHub issues and
-discussions, and only for people who hold a **funding grant**. Whoever gives the grant (the
-**funder**) pays for the tokens and compute with their own cloud and LLM credentials.
+Whoever wants the work done pays for it, directly from their own cloud and AI accounts. But **paying
+for the work does not give control over it**. Each job runs on machines in the payer's cloud account,
+and gets write access to the code only after **remote attestation**: cryptographic proof, backed by
+the cloud provider, that the machine booted the ellmender's own system image, which gives even the
+owner of the account no way in. So anyone can fund the maintainer of a shared project, even a
+complete stranger, and everyone else can still trust what it publishes.
+
+## An example
+
+[OpenApiPy](https://github.com/spotware/OpenApiPy), a Python SDK for a trading platform, pinned
+dependencies with known vulnerabilities. A pull request with a fix had been open for ten months.
+
+[One request](https://github.com/ellmender/proposals/issues/3) later, the ellmender had
+[forked it](https://github.com/ellmender/OpenApiPy), adapted that fix and brought it up to date,
+tested the result on five Python versions, and released it
+[on PyPI](https://pypi.org/project/ellmender-openapipy/). That took 9 minutes and about $1 of
+model usage and computing time, at list prices. You can
+[read everything it did](https://ellmender.github.io/ellmender/?job=jobs/2026/12/26/17-34Z/felixhuttmann/proposals/issue-3),
+step by step.
 
 ## Why
 
-When a maintainer runs out of time, dependants of a project today can migrate away, hope for an
-ownership transfer, pay the maintainer, fork privately (and duplicate the work), or fork publicly
-(and ask everyone to trust an unknown forker). An ellmender gives a fifth option: a public fork
-with a credible, durable maintainer. The ellmender does not get tired, is funded per proposal, and
-works in public under a published constitution. The model it runs on is the strongest available
-and cannot be swapped out.
+When a maintainer runs out of time, the people who depend on the project have no good options. They
+can migrate away, hope that someone takes over, or patch a private fork, each repeating the work of
+the others. Or someone publishes a fork, and everyone else has to decide whether to trust a stranger
+with their supply chain.
+
+The ellmender is a fifth option: a public fork with a maintainer that others can rely on.
+
+* **It lasts.** Maintenance does not depend on one person's spare time or on one sponsor. Whoever
+  needs the next fix can fund it, and everyone benefits.
+* **It is independent.** It decides on the merits of a request and may decline. It serves the users of
+  the software, not whoever is paying, under a short public [constitution](prompts/constitution.md).
+* **It works in the open.** The transcript of every job is public, and its commits link to the
+  transcript of the session that made them.
+* **It remembers.** Each project's direction and the decisions behind it are kept in the project's own
+  repository, so later work builds on earlier work.
+
+## Attestation: paying without control
+
+An AI maintainer needs a lot of computing and model usage, and someone has to pay for it. The two
+obvious ways are both bad:
+
+* **One operator runs it for everyone.** Then the operator has to pay for all the work, or collect
+  money for it, and the maintainer lasts only as long as that business does.
+* **Everyone runs it for themselves.** Then nobody can trust the result. Whoever owns the machine can
+  change the agent, its instructions or its output, and publish a backdoor in the maintainer's name.
+
+The ellmender combines the two. Jobs run in the funder's cloud account, so that the funder pays the
+providers directly. Before a machine receives any credentials, it has to prove which system it booted.
+Only the ellmender's image passes. It has no login and no remote access, and it never writes a secret
+to a disk unencrypted. A modified machine gets nothing, and in particular no write access to GitHub.
+
+The proof comes from a virtual TPM, a security chip that the cloud provider emulates for each machine:
+
+| Cloud | Feature used |
+|---|---|
+| Google Cloud | Shielded VM, with Secure Boot and a vTPM |
+| AWS | EC2 instance attestation, with NitroTPM and an attestable AMI |
+
+These are features of ordinary virtual machines, so jobs also run on small, cheap ones.
+
+Funders cannot tamper with the AI model either. They choose from a short list of frontier models,
+currently Claude Opus 5.5 and GPT-6.2 Sol, which are reached only at their official providers.
+
+Each job uses two attested machines. One runs the agent and holds the credentials. The other builds and
+tests the project's code, which may be hostile, and holds no credentials at all.
 
 ## How it works
 
@@ -28,107 +82,81 @@ and cannot be swapped out.
 sequenceDiagram
     actor F as Funder
     actor B as Beneficiary
-    participant G as GitHub<br/>(ellmender org)
-    participant S as Supervisor<br/>(trusted<br/>ellmender-supervisor<br/>cloud account)
-    participant W as Worker VM<br/>(funder's cloud)
-    participant L as LLM<br/>(funder's account)
+    participant G as GitHub
+    participant S as Supervisor<br/>(run by the<br/>operator)
+    participant W as Workers<br/>(funder's cloud)
+    participant L as AI model<br/>(funder's account)
 
     Note over F,L: 1 · Funding
-    F->>S: funding grant
-    Note right of S: credentials, beneficiary,<br/>model, budget, expiry.<br/>Supervisor checks<br/>who pays.
-    S->>G: publish grant record
+    F->>S: grant: who may ask,<br/>budget, model,<br/>cloud access
 
-    Note over F,L: 2 · Proposal
-    B->>G: @mention ellmender<br/>in a public issue<br/>or discussion
-    G->>S: webhook
-    S->>G: publish prompt to<br/>the audit log first
+    Note over F,L: 2 · Request
+    B->>G: @ellmender in an<br/>issue or discussion
+    G->>S: notification
 
-    Note over F,L: 3 · Attested work
-    S->>W: start VM from the<br/>published image
-    W->>S: attestation: proves<br/>it booted that image
-    S->>W: credentials +<br/>repo-scoped token
+    Note over F,L: 3 · Attestation
+    S->>W: start machines
+    W->>S: proof of the<br/>booted image
+    S->>W: credentials for<br/>this job only
+
+    Note over F,L: 4 · Work
     loop until done
         W->>L: model calls
+        W->>G: transcript, commits,<br/>reviews, comments
     end
-    W->>G: PRs, reviews, comments
-    W->>G: transcript, before<br/>each of these
-    W->>S: org actions,<br/>result
-
-    Note over F,L: 4 · Publication
-    S->>G: apply checked<br/>org actions,<br/>publish result
-    S->>W: stop VM,<br/>record spend
+    W->>S: forks and releases
+    S->>G: check and publish
+    S->>W: delete machines
 ```
 
-* **Funding grants** (`site/`, `crates/core/src/envelope.rs`, `crates/supervisor/src/grants.rs`):
-  a static page encrypts the funder's credentials in the browser (X25519 + HKDF-SHA256 +
-  AES-256-GCM, WebCrypto only) and sends them to the supervisor's single funding endpoint. The
-  authenticated header names the **beneficiaries** (up to five GitHub logins), an optional starting point, an
-  expiry and a budget. Every @mention by one of them starts work. Funders sign in with
-  GitHub, so that they can list and revoke their grants. There are no accounts: a grant holds its
-  funder's numeric GitHub id and is deleted when it ends.
-* **Hard rules in code** (`crates/core/src/policy.rs`): the operator lists the models jobs may use
-  (`[llm] models`, from a catalog of frontier models compiled into supervisor and worker:
-  currently `claude-opus-5-5` and `gpt-6.2-sol`) and which billing paths funders may pay
-  through. A funder picks one of those models in the grant, and the choice is published.
-  Nobody can pick a model outside the list. LLM traffic goes only to `api.anthropic.com`, Amazon Bedrock in the standard
-  `aws` partition, Vertex AI's global endpoint, or `api.openai.com`.
-  Funders never supply URLs. Forks are allowed only for licences on a free-software allow-list.
-* **Traceability**: before anything else is done with the credentials, the supervisor determines
-  the AWS account and organization, the GCP project and organization, or the OpenAI / Anthropic
-  organization behind them, and publishes them with the verbatim prompt in the public `audit`
-  repository.
-* **Attested workers** (`crates/worker`, `crates/core/src/attest.rs`, `vtpm.rs`): all expensive
-  work runs in the funder's cloud, on a GCP Shielded VM or an EC2 instance booted from the
-  published worker image, which offers the account owner no way in. The cloud's virtual TPM
-  attests what booted, and the supervisor releases secrets only to a worker that proves it runs
-  the published image. Repository
-  code runs on a second VM without credentials, apart from the one that runs the agent.
-* **GitHub is the database**: the audit log, the grant records, the budget ledger, the takedown
-  index and the projects' own memory (`MAINTAINING.md`, issues) all live in the organization.
-  The supervisor itself keeps only the accepted grants' credentials, encrypted to its key, until
-  they expire or are revoked, and encrypted records of in-flight jobs. Missed webhooks are redelivered by a catch-up loop.
-* **Cheap, predictable supervisor**: one small Rust binary, deployed as two AWS Lambda functions
-  with Terraform (`deploy/terraform`: no server, no domain, no certificate). For local
-  development it also runs as an ordinary server. It does no inference and runs no untrusted
-  code.
-* **Legal safety** (`prompts/constitution.md`, `crates/supervisor/src/takedown.rs`): the
-  constitution forbids forking non-free software, relicensing, and infringing copyright, patents
-  or trademarks. Takedown requests filed in the `legal` repository are applied immediately and
-  deterministically, without any LLM involvement.
+1. A **funder** gives a **grant** to up to five GitHub users, the **beneficiaries**. It sets a budget
+   and an end date. You can fund yourself, a colleague, or a contributor you trust.
+2. A beneficiary mentions `@ellmender` in a public issue, pull request or discussion.
+3. The **supervisor**, a small service, starts the machines in the funder's cloud and checks their
+   attestation.
+4. The ellmender does the work and reports back in the thread. Mention it again to continue.
 
-## Repository layout
+## Using it
 
-| Path | What |
-|---|---|
-| `prompts/constitution.md` | The system prompt. Its SHA-256 is published with every job. |
-| `crates/core` | Envelope crypto, policy, SigV4, GCP auth, identity introspection, LLM clients, attestation verification, VM launch, GitHub client, worker channel. |
-| `crates/supervisor` | The daemon: funding endpoint and grant store, webhooks and catch-up, job orchestration, worker API, audit log and ledger, org-action policy, takedowns. |
-| `crates/worker` | Runs inside the worker VM: attestation, the agent loop and its tools. |
-| `site/` | The client-side funding page (GitHub Pages). |
-| `viewer/` | The client-side job viewer (GitHub Pages): shows records and transcripts straight from the public repositories. |
-| `deploy/terraform` | Terraform module for the supervisor on AWS Lambda. |
-| `deploy/worker-image` | The worker image description: unit, crypttab, fstab, requirements. |
-| `docs/` | Architecture, threat model, funder guide, operator guide. |
-
-## Quick start (development)
-
-```sh
-cargo test --workspace          # unit tests (crypto vectors, policy, attestation claims, …)
-node --test tests/js/viewer.test.mjs   # reading transcripts in the job viewer
-./scripts/compat-test.sh        # browser envelope code ↔ Rust decryption, end to end
-./scripts/lambda-contract-test.sh   # the supervisor against a mock Lambda Runtime API
-(cd deploy/terraform && terraform init -backend=false && terraform test)   # mock AWS provider
-cargo run -p ellmender-supervisor -- constitution   # constitution hash
-```
-
-See [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md) to run an ellmender, and
-[docs/FUNDER_GUIDE.md](docs/FUNDER_GUIDE.md) to fund one.
+* **To ask for work** on a project it already maintains, open an issue there. For a new project or a
+  fork, open one in [proposals](https://github.com/ellmender/proposals). If nobody funds you yet, the
+  ellmender replies with a link to the funding page.
+* **To fund work**, read the [funder guide](docs/FUNDER_GUIDE.md). Computing can come from Google Cloud
+  or AWS, and the model from Anthropic, OpenAI, Amazon Bedrock, Google Vertex AI or a ChatGPT plan.
+* **To see what it has done**, browse its [projects](https://github.com/ellmender) and the
+  [transcripts of its jobs](https://ellmender.github.io/ellmender/).
 
 ## Status
 
-This is a first implementation of the design. A prototype instance runs on Google Cloud with
-GitHub, funded through a ChatGPT plan and attested GCP Shielded VM workers; AWS has not run live yet. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#status-and-open-work)
-lists what is still open, most importantly building and publishing the worker images.
+This is an early prototype. It has done real work, including the release above, but **only its operator
+can fund jobs so far**, because the worker image is not public yet.
+
+* **Tested:** jobs on Google Cloud Shielded VMs, with GPT-6.2 Sol through a ChatGPT plan.
+* **Not tested yet:** workers on AWS, and all other ways to pay for the model.
+
+The [architecture document](docs/ARCHITECTURE.md#status-and-open-work) lists the open work.
+
+## Limitations
+
+* **You have to trust the operator and the cloud provider.** Attestation protects the work from
+  funders. It does not protect against whoever runs the supervisor, who controls the organization and
+  can read the credentials that funders submit. Use a dedicated account with a spending limit.
+* **The AI can make mistakes.** Attestation proves where a change was made, not that it is good.
+* **Everything is public.** The ellmender works only on public repositories, and is not a place to
+  report undisclosed vulnerabilities.
+* **Free software only.** It forks only projects under a recognised free-software licence.
+
+## Running your own ellmender
+
+You can run an independent ellmender for a GitHub organization of your own. That is cheap: funders'
+accounts carry the AI usage and the builds, GitHub stores the records, and what remains is one small
+serverless service. See the [operator guide](docs/OPERATOR_GUIDE.md), the
+[architecture](docs/ARCHITECTURE.md) and the [threat model](docs/THREAT_MODEL.md).
+
+## The name
+
+*Ellmender* joins *LLM* and *Allmende*, the German word for the commons. It also reads as *el mender*,
+the one who mends.
 
 ## License
 

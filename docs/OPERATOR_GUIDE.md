@@ -3,6 +3,12 @@
 You run the supervisor. It runs on AWS Lambda and costs next to nothing, because all inference
 and builds run in funders' clouds. There is no server, domain or certificate to look after.
 
+GitHub is the database: the audit log, the grant records, the budget ledger, the takedown index and
+the projects' own memory (`MAINTAINING.md`, issues) all live in the organization, at no cost to you.
+The supervisor itself keeps only the credentials of accepted grants, encrypted to its key, until they
+expire or are revoked, and encrypted records of in-flight jobs. It does no inference and runs no
+untrusted code.
+
 ## 1. GitHub
 
 1. Create a **free organization**, e.g. `ellmender`. Add the repositories `audit` and
@@ -37,7 +43,7 @@ and builds run in funders' clouds. There is no server, domain or certificate to 
 
 ## 2. Supervisor on AWS Lambda
 
-Follow [deploy/terraform/README.md](../deploy/terraform/README.md). The public URL is the
+Follow [the README of the AWS module](../deploy/terraform/modules/supervisor-aws/README.md). The public URL is the
 function URL, which Terraform prints and also writes into the configuration. All state is in a
 DynamoDB table, and the keys are in Secrets Manager.
 

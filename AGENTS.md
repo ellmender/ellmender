@@ -1,0 +1,30 @@
+# Working on this repository
+
+Notes for coding agents and developers. `README.md` is for users: keep code paths, repository layout
+and development instructions out of it.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `prompts/constitution.md` | The system prompt. Its SHA-256 is published with every job. |
+| `crates/core` | Envelope crypto, policy, SigV4, GCP auth, identity introspection, LLM clients, attestation verification, VM launch, GitHub client, worker channel. |
+| `crates/supervisor` | The daemon: funding endpoint and grant store, webhooks and catch-up, job orchestration, worker API, audit log and ledger, org-action policy, takedowns. |
+| `crates/worker` | Runs inside the worker VMs: attestation, the agent loop and its tools. |
+| `site/` | The client-side funding page. |
+| `viewer/` | The client-side job viewer (GitHub Pages): shows records and transcripts straight from the public repositories. |
+| `deploy/terraform` | Terraform modules for the supervisor (AWS Lambda, Google Cloud), the GitHub organization, and the main instance. |
+| `deploy/worker-image` | The worker image: unit, crypttab, fstab, requirements. |
+| `docs/` | Architecture, threat model, funder guide, operator guide. |
+
+## Tests
+
+```sh
+cargo test --workspace --locked     # unit tests (crypto vectors, policy, attestation claims, …)
+node --test tests/js/*.test.mjs     # funding page and job viewer
+./scripts/compat-test.sh            # browser envelope code ↔ Rust decryption, end to end
+./scripts/lambda-contract-test.sh   # the supervisor against a mock Lambda Runtime API
+./scripts/terraform-setup-test.sh   # the setup commands shown to funders
+(cd deploy/terraform/modules/supervisor-aws && terraform init -backend=false && terraform test)   # mock provider; same for supervisor-gcp
+cargo run -p ellmender-supervisor -- constitution   # constitution hash
+```
