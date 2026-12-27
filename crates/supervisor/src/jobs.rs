@@ -810,10 +810,11 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
             a.as_ref().map(|a| format!("{} {}", a.platform, a.measurement)).unwrap_or_else(|| "none".into())
         };
         let result = format!(
-            "# Result of job `{job_id}`\n\n- finished by: {}\n- estimated LLM cost: ${usd:.2}\n- tokens: {} in / {} out / {} cache-read\n\
+            "# Result of job `{job_id}`\n\n- finished by: {}\n- estimated LLM cost: ${usd:.2}\n- tokens: {} in ({} of them cache-write) / {} out / {} cache-read\n\
              - compute: {} min, ${compute_usd:.2} at on-demand list prices\n- proxy VMs: {}, sandbox VMs lost: {}\n- attested proxy: `{}`\n- attested sandbox: `{}`\n\n## Summary\n\n{}\n",
             if fin.by_worker { "worker" } else { "supervisor" },
             total.input_tokens,
+            total.cache_write_input_tokens,
             total.output_tokens,
             total.cache_read_input_tokens,
             compute_secs / 60,

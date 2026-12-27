@@ -36,6 +36,8 @@ pub struct Model {
     pub price_input: f64,
     pub price_output: f64,
     pub price_cache_read: f64,
+    /// For five minutes.
+    pub price_cache_write: f64,
     /// The next version of this model. Grants for this one continue with it once the operator no
     /// longer runs this one.
     pub successor: Option<&'static str>,
@@ -50,6 +52,7 @@ pub const MODELS: &[Model] = &[
         price_input: 4.0,
         price_output: 20.0,
         price_cache_read: 0.2,
+        price_cache_write: 5.0,
         successor: None,
     },
     Model {
@@ -60,6 +63,7 @@ pub const MODELS: &[Model] = &[
         price_input: 4.0,
         price_output: 20.0,
         price_cache_read: 0.2,
+        price_cache_write: 5.0,
         successor: Some("claude-opus-5-6"),
     },
     Model {
@@ -71,6 +75,7 @@ pub const MODELS: &[Model] = &[
         price_input: 2.2,
         price_output: 11.0,
         price_cache_read: 0.22,
+        price_cache_write: 2.2, // not reported separately
         successor: None,
     },
 ];
@@ -91,8 +96,12 @@ impl Model {
         }
     }
 
-    pub fn usd(&self, input: u64, output: u64, cache_read: u64) -> f64 {
-        (input as f64 * self.price_input + output as f64 * self.price_output + cache_read as f64 * self.price_cache_read)
+    pub fn usd(&self, usage: &crate::llm::Usage) -> f64 {
+        let written = usage.cache_write_input_tokens.min(usage.input_tokens);
+        ((usage.input_tokens - written) as f64 * self.price_input
+            + written as f64 * self.price_cache_write
+            + usage.output_tokens as f64 * self.price_output
+            + usage.cache_read_input_tokens as f64 * self.price_cache_read)
             / 1_000_000.0
     }
 }

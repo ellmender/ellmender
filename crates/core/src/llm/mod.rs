@@ -30,9 +30,13 @@ pub struct Message {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
+    /// Without those read from the cache.
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_input_tokens: u64,
+    /// How many of `input_tokens` were written to the cache, which costs more.
+    #[serde(default)]
+    pub cache_write_input_tokens: u64,
 }
 
 impl Usage {
@@ -40,10 +44,11 @@ impl Usage {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.cache_read_input_tokens += other.cache_read_input_tokens;
+        self.cache_write_input_tokens += other.cache_write_input_tokens;
     }
 
     pub fn usd(&self, model: &Model) -> f64 {
-        model.usd(self.input_tokens, self.output_tokens, self.cache_read_input_tokens)
+        model.usd(self)
     }
 }
 
@@ -199,7 +204,7 @@ impl LlmClient {
             "max_tokens": self.max_tokens,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "tools": tools,
-            "messages": messages,
+            "messages": with_cache_markers(messages),
             "thinking": {"type": "adaptive"},
             "output_config": {"effort": self.effort},
         });
@@ -246,22 +251,71 @@ impl LlmClient {
             bail!("LLM request failed with {status}: {}", crate::sigv4::truncate(&text, 1000));
         }
         let v: Value = serde_json::from_str(&text).context("LLM response is not JSON")?;
+        let cache_write = v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0);
         Ok(Response {
             content: v["content"].clone(),
             stop_reason: v["stop_reason"].as_str().unwrap_or_default().to_string(),
             usage: Usage {
-                input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0)
-                    + v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0) + cache_write,
                 output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
                 cache_read_input_tokens: v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                cache_write_input_tokens: cache_write,
             },
         })
     }
 }
 
+/// The messages with cache markers on the last two user messages. The provider stores the
+/// conversation up to the last one, and finds what the previous turn stored at the one before. The
+/// markers are not part of the conversation: moving them does not invalidate thinking blocks.
+fn with_cache_markers(messages: &[Message]) -> Value {
+    let mut messages = json!(messages);
+    let users = messages.as_array_mut().into_iter().flatten().rev().filter(|m| m["role"] == "user");
+    for message in users.take(2) {
+        if let Some(block) = message["content"].as_array_mut().and_then(|blocks| blocks.last_mut()) {
+            block["cache_control"] = json!({"type": "ephemeral"});
+        }
+    }
+    messages
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_two_user_messages_are_cached() {
+        let message = |role: &str, content| Message { role: role.into(), content };
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let results = json!([{"type": "tool_result", "tool_use_id": "1", "content": "x"}, {"type": "tool_result", "tool_use_id": "2", "content": "y"}]);
+        let messages = [
+            message("user", json!([text("task")])),
+            message("assistant", json!([{"type": "thinking", "thinking": "", "signature": "s"}, text("a")])),
+            message("user", results),
+            message("assistant", json!([text("b")])),
+            message("user", json!([text("continue")])),
+        ];
+        let mut marked = with_cache_markers(&messages);
+        let has_marker = |m: usize, b: usize| marked[m]["content"][b]["cache_control"]["type"] == "ephemeral";
+        assert!(has_marker(4, 0) && has_marker(2, 1));
+        assert_eq!(marked.to_string().matches("cache_control").count(), 2);
+        // Nothing else changes.
+        for (m, b) in [(4, 0), (2, 1)] {
+            marked[m]["content"][b].as_object_mut().unwrap().remove("cache_control");
+        }
+        assert_eq!(marked, json!(messages));
+        assert_eq!(with_cache_markers(&messages[..1]).to_string().matches("cache_control").count(), 1);
+    }
+
+    #[test]
+    fn cache_reads_and_writes_have_their_own_price() {
+        let m = 1_000_000;
+        let usage = Usage { input_tokens: 2 * m, output_tokens: m, cache_read_input_tokens: m, cache_write_input_tokens: m };
+        let opus = crate::policy::model("claude-opus-5-6").unwrap();
+        assert!((usage.usd(opus) - (4.0 + 5.0 + 20.0 + 0.2)).abs() < 1e-9);
+        let old: Usage = serde_json::from_value(json!({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 3})).unwrap();
+        assert_eq!(old.cache_write_input_tokens, 0, "transcripts and jobs from before this was counted");
+    }
 
     #[test]
     fn access_carries_the_model_and_the_worker_checks_it() {

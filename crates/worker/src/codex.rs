@@ -165,6 +165,7 @@ fn parse_usage(u: &Value) -> Usage {
         input_tokens: u["input_tokens"].as_u64().unwrap_or(0).saturating_sub(cached),
         output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
         cache_read_input_tokens: cached,
+        cache_write_input_tokens: 0,
     }
 }
 
@@ -530,7 +531,7 @@ mod tests {
             {"input_tokens": 100 * n, "cached_input_tokens": 40 * n, "output_tokens": n}}}});
         let last = json!({"type": "event_msg", "payload": {"type": "token_count", "info": null}});
         std::fs::write(day.join("rollout-x.jsonl"), format!("{}\n{}\n{last}\n{{\"cut o", count(1), count(2))).unwrap();
-        assert_eq!(unreported_usage(&home), Usage { input_tokens: 120, output_tokens: 2, cache_read_input_tokens: 80 });
+        assert_eq!(unreported_usage(&home), Usage { input_tokens: 120, output_tokens: 2, cache_read_input_tokens: 80, ..Default::default() });
         std::fs::remove_dir_all(&home).unwrap();
     }
 

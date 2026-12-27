@@ -117,6 +117,7 @@ pub(super) fn response(v: &Value) -> Result<Response> {
             input_tokens: input.saturating_sub(cached),
             output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
             cache_read_input_tokens: cached,
+            cache_write_input_tokens: 0,
         },
     })
 }
