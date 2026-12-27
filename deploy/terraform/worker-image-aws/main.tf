@@ -31,7 +31,7 @@ terraform {
 variable "regions" {
   description = "Where funders can run workers. The image is imported into the first and copied to the others. Each region stores its own copy."
   type        = list(string)
-  default     = ["us-east-1", "eu-central-1"]
+  default     = ["us-east-1"]
 }
 
 locals {
