@@ -25,9 +25,9 @@ max_org_actions_per_job = 6
 [worker]
 # Prototype with Codex CLI (deploy/worker-image/README.md). Public; main.tf manages it.
 gcp_image = "projects/ellmender/global/images/ellmender-codex-worker-prototype-v8"
-gcp_machine_type = "e2-standard-4"
+gcp_machine_type = "e2-standard-2"
 scratch_disk_gb = 100
-aws_instance_type = "m7i.xlarge"
+aws_instance_type = "m8i.large"
 aws_proxy_instance_type = "t8i.small"
 # ellmender-worker-1, published by ../worker-image-aws
 [worker.aws_amis]

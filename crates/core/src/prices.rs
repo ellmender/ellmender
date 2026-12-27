@@ -74,7 +74,7 @@ mod tests {
     fn jobs_cost_what_their_vms_and_disks_cost() {
         let release: WorkerRelease = serde_json::from_str(r#"{"gcp_image": "i"}"#).unwrap();
         let region = &PRICES.gcp["us-central1"];
-        let expected = region.vm["e2-small"] + region.vm["e2-standard-4"] + 150.0 * region.disk_gb + 0.01;
+        let expected = region.vm["e2-small"] + region.vm["e2-standard-2"] + 150.0 * region.disk_gb + 0.01;
         let price = |place| job_usd_per_hour(&release, ComputeChoice::Gcp, place);
         assert!((price("us-central1-a").unwrap() - expected).abs() < 1e-9);
         assert_eq!(price("us-central1").unwrap(), price("us-central1-a").unwrap());
@@ -88,7 +88,7 @@ mod tests {
         assert!(by_region(&none, ComputeChoice::Aws).is_empty());
         assert!(job_usd_per_hour(&none, ComputeChoice::Aws, "us-east-1").is_err());
         let release = WorkerRelease { aws_amis: [("us-east-1".into(), "ami-1".into())].into(), ..none };
-        assert!(job_usd_per_hour(&release, ComputeChoice::Aws, "us-east-1").unwrap() > 0.2);
+        assert!(job_usd_per_hour(&release, ComputeChoice::Aws, "us-east-1").unwrap() > 0.1);
         assert_eq!(by_region(&release, ComputeChoice::Aws).into_keys().collect::<Vec<_>>(), ["us-east-1"]);
         let e = job_usd_per_hour(&release, ComputeChoice::Aws, "us-east-2").unwrap_err().to_string();
         assert!(e.contains("us-east-2, only in us-east-1"), "{e}");

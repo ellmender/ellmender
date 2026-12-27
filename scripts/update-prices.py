@@ -16,7 +16,7 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parent.parent / "crates/core/src/prices.json"
 GCP_TYPES = ["e2-small", "e2-medium", "e2-standard-2", "e2-standard-4", "e2-standard-8", "e2-standard-16"]
 # Only types whose NitroTPM can attest: test a new one with scripts/test-aws-worker-image.sh. Older ones like T3 cannot.
-AWS_TYPES = ["t8i.small", "m7i.large", "m7i.xlarge", "m7i.2xlarge", "m7i.4xlarge"]
+AWS_TYPES = ["t8i.small", "m8i.large", "m8i.xlarge", "m8i.2xlarge", "m8i.4xlarge", "m7i.large", "m7i.xlarge", "m7i.2xlarge", "m7i.4xlarge"]
 GCP_PAGE = "https://cloud.google.com/products/compute/pricing/general-purpose"
 GCP_DISKS = "https://cloud.google.com/compute/disks-image-pricing"
 AWS = "https://b0.p.awsstatic.com"

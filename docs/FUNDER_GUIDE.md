@@ -65,10 +65,10 @@ same budget. The record of each job names its model.
     everything else works the same.
 
   The worker VMs get no service account at all. Enable the Compute Engine API. Quota per
-  running job: one `e2-standard-4` and one `e2-small` (or the machine types the operator
+  running job: one `e2-standard-2` and one `e2-small` (or the machine types the operator
   configured) in the region you choose. The default network must exist and allow internal traffic (it does
   unless you changed it), because the two VMs of a job talk to each other.
-* *AWS* (only in us-east-1, and no job has run there yet; an EC2 instance booted from the published attestable worker AMI and attested via
+* *AWS* (only in us-east-1; an EC2 instance booted from the published attestable worker AMI and attested via
   NitroTPM). An IAM user or role with `ec2:RunInstances`, `ec2:TerminateInstances`,
   `ec2:CreateTags`, `ec2:Describe*` and, for spot VMs, `iam:CreateServiceLinkedRole` for `spot.amazonaws.com`, plus
   `sts:GetCallerIdentity` (always allowed) and optionally `organizations:DescribeOrganization`.
@@ -136,7 +136,7 @@ Revoking a grant stops its jobs. To withdraw the access itself, delete the role 
 credentials already issued remain valid for up to an hour.
 
 With **only AWS** credentials you can fund both the model (Bedrock) and the compute. Each
-job uses an `m7i.xlarge` and a `t8i.small` by default, in the default VPC; make sure your account has
+job uses an `m8i.large` and a `t8i.small` by default, in the default VPC; make sure your account has
 quota for them. The default security group must allow traffic between its members (it does unless
 you changed it).
 

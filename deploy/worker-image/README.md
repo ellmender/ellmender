@@ -141,7 +141,7 @@ network fees for creating disks or images from an image. Any machine type that s
 ```toml
 [worker]
 gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
-gcp_machine_type = "e2-standard-4"
+gcp_machine_type = "e2-standard-2"
 gcp_proxy_machine_type = "e2-small"
 scratch_disk_gb = 100   # encrypted scratch disk of the sandbox VM (AWS: gp3, GCP: pd-balanced)
 

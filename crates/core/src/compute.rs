@@ -19,7 +19,8 @@ pub struct WorkerRelease {
     /// `projects/ellmender-releases/global/images/ellmender-worker-1-0-0` (UEFI, Shielded VM
     /// compatible, no guest agent). Its reference PCRs are in the supervisor config.
     pub gcp_image: String,
-    /// Machine type of the sandbox VM, which builds and tests. Any machine type that supports
+    /// Machine type of the sandbox VM, which builds and tests. The defaults are small (2 vCPUs, 8 GB) so
+    /// that the cost does not surprise funders. Any machine type that supports
     /// Shielded VM works (nearly all of them, e2 included).
     #[serde(default = "default_gcp_machine")]
     pub gcp_machine_type: String,
@@ -51,7 +52,7 @@ fn default_scratch_disk_gb() -> u32 {
 }
 
 fn default_gcp_machine() -> String {
-    "e2-standard-4".into()
+    "e2-standard-2".into()
 }
 
 fn default_gcp_proxy_machine() -> String {
@@ -64,7 +65,7 @@ fn default_aws_proxy_instance() -> String {
 
 fn default_aws_instance() -> String {
     // Not every type with NitroTPM can attest (T3 can't): test one with scripts/test-aws-worker-image.sh.
-    "m7i.xlarge".into()
+    "m8i.large".into()
 }
 
 /// What a VM of a job is for.

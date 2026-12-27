@@ -274,7 +274,7 @@ mod tests {
     fn example_config_parses() {
         let text = include_str!("../../../supervisor.example.toml");
         let cfg: super::Config = toml::from_str(text).unwrap();
-        assert_eq!(cfg.worker.gcp_machine_type, "e2-standard-4");
+        assert_eq!(cfg.worker.gcp_machine_type, "e2-standard-2");
         assert_eq!(cfg.funding_origin(), "https://ellmender-supervisor.github.io");
         // The commented-out attestation sections parse too.
         let uncommented = text.replace("# [gcp_attestation]", "[gcp_attestation]")

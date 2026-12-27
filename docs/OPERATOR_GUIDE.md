@@ -101,7 +101,7 @@ produces both outputs:
 
 * **GCP**: a GCE image (`worker.gcp_image`) accessible from the sponsor project and the image's
   reference PCRs (typically PCR4) in `gcp_attestation`. Any Shielded VM machine type
-  works (`worker.gcp_machine_type` for the sandbox VM, default `e2-standard-4`;
+  works (`worker.gcp_machine_type` for the sandbox VM, default `e2-standard-2`;
   `worker.gcp_proxy_machine_type` for the proxy VM, default `e2-small`).
 * **AWS**: a public attestable AMI per supported region (`worker.aws_amis`; funders can run the
   worker VMs only in these regions), plus its reference

@@ -13,7 +13,7 @@ about=deploy/terraform/worker-image-aws/images/$name.json
 ami=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$name" --query 'Images[0].ImageId' --output text)
 [[ $ami == ami-* ]] || { echo "No image $name in $AWS_REGION: run terraform apply in deploy/terraform/worker-image-aws" >&2; exit 1; }
 
-type=${2:-m7i.xlarge}
+type=${2:-m8i.large}
 # As the supervisor launches workers, with a blank scratch disk like theirs. ".invalid" never resolves.
 instance=$(aws ec2 run-instances --image-id "$ami" --instance-type "$type" \
   --instance-initiated-shutdown-behavior stop --metadata-options HttpTokens=required \
