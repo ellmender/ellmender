@@ -28,8 +28,11 @@ gcp_image = "projects/ellmender/global/images/ellmender-codex-worker-prototype-v
 gcp_machine_type = "e2-standard-4"
 scratch_disk_gb = 100
 aws_instance_type = "m7i.xlarge"
+# t8i.small, the default, once the deployed supervisor knows it. Not t3: its NitroTPM cannot attest.
+aws_proxy_instance_type = "m7i.large"
+# ellmender-worker-1, published by ../worker-image-aws
 [worker.aws_amis]
-# "us-east-1" = "ami-…"   (once the worker AMI is published)
+"us-east-1" = "ami-0d73dbb37a40153e6"
 
 # Best first. Funders choose only a provider; each job uses the first model that its provider serves
 # and that the funder's account can use.
@@ -40,6 +43,11 @@ models = ["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"]
 # first boot (Cloud Build 19dc0602-4e53-4f0a-85f8-eaf85fa91846).
 [gcp_attestation]
 reference_measurements = [ { "4" = "91a08d02368e34ddbe79eaaab5bc8808ed3d83ade145e38db333864bd4450c26" } ]
+
+# ellmender-worker-1 (../worker-image-aws/images). PCR4 is the kernel image; zeros in PCR12 and PCR13 mean that
+# nothing was added to it at boot.
+[aws_attestation]
+reference_measurements = [ { "4" = "1d097ca579b4b2ae4330f0b8aab3db9f512aa291b889f5f0a1616a3c427652a46d64997c50d853c9ab9f1be78f969d81", "12" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "13" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" } ]
 
 # Python releases (crates/supervisor/src/pypi.rs): repository <repo> publishes the PyPI project
 # ellmender-<repo>, built by the workflow of the reserved repository "dists". Each

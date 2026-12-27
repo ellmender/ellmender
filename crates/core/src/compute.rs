@@ -59,11 +59,11 @@ fn default_gcp_proxy_machine() -> String {
 }
 
 fn default_aws_proxy_instance() -> String {
-    "t3.small".into()
+    "t8i.small".into()
 }
 
 fn default_aws_instance() -> String {
-    // Any Nitro instance type with NitroTPM support works; Graviton1/2, Xen, Mac and bare metal don't.
+    // Not every type with NitroTPM can attest (T3 can't): test one with scripts/test-aws-worker-image.sh.
     "m7i.xlarge".into()
 }
 

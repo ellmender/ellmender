@@ -332,12 +332,12 @@ Not yet done or not yet verified:
 * **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
   scratch storage, and is public since 2026-12-27. Jobs boot it from another project than the one that
   holds it, but no other funder has used it yet.
-  The AWS image can be built and published (`deploy/terraform/worker-image-aws`), but no AMI is published yet, so jobs
-  cannot run on AWS.
+  The AWS image is public in us-east-1 since 2026-12-27 (`deploy/terraform/worker-image-aws`). It boots there with the
+  expected measurements and gets attestation documents from NitroTPM.
 * **Claude on Bedrock** has not been called live. The route (Messages API on `bedrock-runtime` with SigV4
   service `bedrock` and the `global.` inference profile) follows the AWS documentation, whose example
   for this path uses a bearer token.
-* **Workers on AWS** have not run live.
+* **Workers on AWS** have not run a job yet.
 * **The access check** for a new model, and the fallback to an older one, are tested only with simulated answers.
 * **Other ways to pay for the model** (Anthropic API, OpenAI API, Bedrock, Vertex AI) have not been
   used in a live job.

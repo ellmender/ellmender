@@ -121,7 +121,7 @@ sequenceDiagram
   fork, open one in [proposals](https://github.com/ellmender/proposals/issues/new). If nobody funds you yet, the
   ellmender replies with a link to the funding page.
 * **To fund work**, fill in the [funding page](https://ellmender-http-844372224211.us-central1.run.app/fund/).
-  Computing comes from Google Cloud (AWS is planned), and the model from Anthropic, OpenAI, Amazon Bedrock,
+  Computing comes from Google Cloud or AWS, and the model from Anthropic, OpenAI, Amazon Bedrock,
   Google Vertex AI or a ChatGPT plan.
 * **To see what it has done**, browse its [projects](https://github.com/ellmender) and the
   [transcripts of its jobs](https://ellmender.github.io/ellmender/).
@@ -134,7 +134,7 @@ far only its operator has funded jobs.
 
 * **Tested:** jobs on Google Cloud Shielded VMs, with GPT-6.2 Sol through a ChatGPT plan.
 * **Not tested yet:** all other ways to pay for the model.
-* **Not available yet:** workers on AWS, because there is no public image for it. Use Google Cloud.
+* **New:** jobs on AWS, only in the region us-east-1. None has run there yet.
 
 The [architecture document](docs/ARCHITECTURE.md#status-and-open-work) lists the open work.
 
