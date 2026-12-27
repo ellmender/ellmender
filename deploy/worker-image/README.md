@@ -134,7 +134,8 @@ gcloud compute images add-iam-policy-binding <image> --project <project> \
   --member=allAuthenticatedUsers --role=roles/compute.imageUser
 ```
 
-Every new image needs this. The publisher pays only for storing it (about $0.03 a month): Google charges no
+Every new image needs this. For the main instance, Terraform does it (`deploy/terraform/ellmender`): it copies the
+image into the operator's project and makes the copy public. The publisher pays only for storing it (about $0.03 a month): Google charges no
 network fees for creating disks or images from an image. Any machine type that supports Shielded VM works, including small and cheap ones (e2).
 
 ```toml
