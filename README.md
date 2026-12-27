@@ -120,8 +120,9 @@ sequenceDiagram
 * **To ask for work** on a project it already maintains, open an issue there. For a new project or a
   fork, open one in [proposals](https://github.com/ellmender/proposals/issues/new). If nobody funds you yet, the
   ellmender replies with a link to the funding page.
-* **To fund work**, read the [funder guide](docs/FUNDER_GUIDE.md). Computing comes from Google Cloud
-  (AWS is planned), and the model from Anthropic, OpenAI, Amazon Bedrock, Google Vertex AI or a ChatGPT plan.
+* **To fund work**, fill in the [funding page](https://ellmender-http-844372224211.us-central1.run.app/fund/).
+  Computing comes from Google Cloud (AWS is planned), and the model from Anthropic, OpenAI, Amazon Bedrock,
+  Google Vertex AI or a ChatGPT plan.
 * **To see what it has done**, browse its [projects](https://github.com/ellmender) and the
   [transcripts of its jobs](https://ellmender.github.io/ellmender/).
 
