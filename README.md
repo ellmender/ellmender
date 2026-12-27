@@ -14,22 +14,20 @@ the cloud provider, that the machine booted the ellmender's trusted system image
 owner of the account no way in. So anyone can fund the maintainer of a shared project, even a
 complete stranger, and everyone else can still trust what it publishes.
 
-## Why it exists: a real example
+## A real example
 
-[numexpr](https://github.com/pydata/numexpr) is a widely used Python library for fast calculations on
-arrays. Its latest release, 2.14.2, has a security hole: a program that evaluates an untrusted
-expression can be made to run arbitrary code. A fix has been in the project's main branch
-[since July 2026](https://github.com/pydata/numexpr/commit/0577f26eb59eccabf9a43f1aaf2c693048943532),
-but no release contains it. The author of the ellmender ran into this problem, wrote to the maintainer,
-and then built the ellmender.
+*As of December 27, 2026.*
 
-Two requests ([1](https://github.com/orgs/ellmender/discussions/2),
-[2](https://github.com/ellmender/numexpr/issues/2)) were enough to get a fixed version. The ellmender
-[forked numexpr](https://github.com/ellmender/numexpr), ran its 6,042 tests, built it for Linux, macOS
-and Windows, and released it [on PyPI](https://pypi.org/project/ellmender-numexpr/). That took 23 minutes
-of work and less than $2 of model usage and computing time, at list prices. Later it also published a
-[security advisory](https://github.com/ellmender/numexpr/security/advisories/GHSA-qx6q-xj35-38gh). You
-can [read how it made the release](https://ellmender.github.io/ellmender/?job=jobs/2026/12/25/22-28Z/felixhuttmann/numexpr/issue-2),
+[OpenApiPy](https://github.com/spotware/OpenApiPy) is the Python SDK for the cTrader trading platform. Its
+last release, from June 2024, requires old versions of other packages with known security holes. A
+[pull request with a fix](https://github.com/spotware/OpenApiPy/pull/44) has been open since February 2026.
+
+[One request](https://github.com/ellmender/proposals/issues/3) was enough to get a fixed version. The
+ellmender [forked the project](https://github.com/ellmender/OpenApiPy), adapted that fix and brought it up
+to date, tested the result on five Python versions, and released it
+[on PyPI](https://pypi.org/project/ellmender-openapipy/). That took 9 minutes and about $1 of model usage
+and computing time, at list prices. You can
+[read everything it did](https://ellmender.github.io/ellmender/?job=jobs/2026/12/26/17-34Z/felixhuttmann/proposals/issue-3),
 step by step.
 
 ## Why
@@ -84,13 +82,13 @@ not for GitHub, not for the cloud, and not for the AI model.
 ## How it works
 
 ```mermaid
-%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 20, "width": 120, "messageMargin": 24}}}%%
+%%{init: {"sequence": {"mirrorActors": true, "actorMargin": 40, "width": 110, "messageMargin": 24}}}%%
 sequenceDiagram
-    actor F as Funder
-    actor B as Beneficiary
+    participant F as Funder
+    participant B as Beneficiary
     participant G as GitHub
     participant S as Supervisor<br/>(trusted operator's<br/>infrastructure)
-    participant L as AI model<br/>(funder's account)
+    participant L as AI model<br/>(funder's<br/>account)
     box rgba(128,128,128,0.15) Funder's cloud
         participant P as Trusted proxy<br/>(runs the agent)
         participant W as Worker VM<br/>(runs project code,<br/>no credentials)
