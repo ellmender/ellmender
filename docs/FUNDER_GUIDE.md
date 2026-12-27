@@ -184,7 +184,7 @@ spend your money, and how much. The parameters are:
 | `gcp_access` | `federation` or `key` |
 | `gcp_provider`, `gcp_service_account` | Workload identity pool provider and service account |
 
-Keys, logins and the consent are never taken from a link. Do not put credentials in one: addresses end up in logs
+Keys, logins and the two consents are never taken from a link. Do not put credentials in one: addresses end up in logs
 and in the browser history.
 
 The supervisor checks the credentials, determines the accounts behind them, publishes the grant

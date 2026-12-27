@@ -38,8 +38,8 @@ test("the ellmender's own links work", () => {
 });
 
 test("credentials and the consent are never taken from a link", () => {
-  const { form, filled, ignored } = run("anthropic_api_key=sk&consent=true&constructor=x");
-  assert.deepEqual([filled, ignored], [[], ["anthropic_api_key", "consent", "constructor"]]);
+  const { form, filled, ignored } = run("anthropic_api_key=sk&consent=true&consent_responsibility=true&constructor=x");
+  assert.deepEqual([filled, ignored], [[], ["anthropic_api_key", "consent", "consent_responsibility", "constructor"]]);
   assert.equal(form.get("anthropic_api_key").value, "");
   assert.equal(form.get("consent").checked, false);
 });
