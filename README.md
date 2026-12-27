@@ -56,8 +56,8 @@ The proof comes from a virtual TPM, a security chip that the cloud provider emul
 
 These are features of ordinary virtual machines, so jobs also run on small, cheap ones.
 
-Funders cannot tamper with the AI model either. They choose from a short list of frontier models,
-currently Claude Opus 5.6 and GPT-6.2 Sol, which are reached only at their official providers.
+Funders cannot tamper with the AI model either. They choose a provider, and the ellmender uses the
+best model it can get there, currently Claude Opus 5.6 or GPT-6.2 Sol. Models are reached only at their official providers.
 
 Each job uses two attested machines. The **trusted proxy** runs the agent and holds the credentials. The
 **worker VM** builds and tests the project's code, which may be hostile, and never sees a credential:

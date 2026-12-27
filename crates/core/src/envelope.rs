@@ -298,7 +298,7 @@ impl Opened {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{AwsCredentials, ComputeChoice, LlmChoice};
+    use crate::policy::{AwsCredentials, ComputeChoice, Provider};
 
     pub(crate) fn sample_header() -> Header {
         Header {
@@ -317,7 +317,7 @@ mod tests {
 
     pub(crate) fn sample_secret() -> SecretPayload {
         SecretPayload {
-            llm: LlmChoice::Bedrock,
+            llm: Provider::AnthropicBedrock,
             model: None,
             compute: ComputeChoice::Aws,
             aws: Some(AwsCredentials {

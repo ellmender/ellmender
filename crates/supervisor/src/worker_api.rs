@@ -8,16 +8,14 @@ use axum::http::StatusCode;
 use axum::Json;
 use ellmender_core::attest;
 use ellmender_core::compute::{instance_name, Role};
-use ellmender_core::gcp::SCOPE_CLOUD_PLATFORM;
 use ellmender_core::github::App;
-use ellmender_core::llm::{LlmAccess, LlmCredentials};
-use ellmender_core::policy::{ComputeChoice, LlmChoice};
+use ellmender_core::llm::LlmAccess;
+use ellmender_core::policy::ComputeChoice;
 use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt, transcript};
 
 use crate::audit::Takedowns;
-use crate::federation;
 use crate::jobs;
 use crate::state::{AppState, BookedReport, Endpoint, Handshake, Job};
 
@@ -286,27 +284,7 @@ async fn attested_job(state: &AppState, id: &str) -> Result<(Job, Session)> {
 
 /// The job's LLM access, and when it expires if that can happen during a job.
 async fn llm_credentials(state: &AppState, job: &Job) -> Result<(LlmAccess, Option<i64>)> {
-    let s = &job.secret;
-    let mut expires_at = None;
-    let creds = match s.llm {
-        LlmChoice::Anthropic => LlmCredentials::Anthropic { api_key: s.anthropic_api_key.clone().context("key")? },
-        LlmChoice::Openai => LlmCredentials::Openai { api_key: s.openai_api_key.clone().context("key")? },
-        LlmChoice::Bedrock => {
-            // A session can be limited to what the worker needs; a key is handed over as it is.
-            let limit = ellmender_core::federation::bedrock_only();
-            let (aws, expiry) = federation::aws_credentials(state, job.on_behalf(), s, Some(&limit)).await?.context("aws")?;
-            expires_at = expiry;
-            LlmCredentials::Bedrock { aws }
-        }
-        LlmChoice::Vertex => {
-            let token = federation::gcp_token(state, job.on_behalf(), s, SCOPE_CLOUD_PLATFORM).await?.context("gcp token")?;
-            expires_at = Some(token.expires_at);
-            LlmCredentials::vertex_from(&token)
-        }
-        LlmChoice::Chatgpt => LlmCredentials::Chatgpt {
-            codex_auth: ellmender_core::chatgpt::for_worker(s.codex_auth.as_ref().context("codex_auth")?, time::OffsetDateTime::now_utc())?,
-        },
-    };
+    let (creds, expires_at) = crate::models::credentials(state, job.on_behalf(), &job.secret).await?;
     Ok((LlmAccess { model: job.model().id.to_string(), creds }, expires_at))
 }
 

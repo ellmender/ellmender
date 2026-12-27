@@ -118,7 +118,7 @@ pub struct Config {
     /// Reference measurements of published AWS worker AMIs (NitroTPM attestation).
     #[serde(default)]
     pub aws_attestation: Option<AwsTpmPolicy>,
-    /// The pinned model and the billing paths funders may use for it.
+    /// The models that jobs use, and the providers that funders may choose.
     #[serde(default)]
     pub llm: LlmConfig,
 
@@ -297,7 +297,7 @@ mod tests {
              testpypi_token_file = \"/secrets/testpypi/token\"\n{text}"
         );
         let cfg = super::Config::parse(&rendered).unwrap();
-        assert_eq!(cfg.llm.models, ["claude-opus-5-6", "gpt-6.2-sol"]);
+        assert_eq!(cfg.llm.models, ["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"]);
         assert!(cfg.envelope_key_file.is_some());
         assert_eq!(cfg.viewer_origin().unwrap(), "https://ellmender.github.io");
         assert_eq!(cfg.viewer_job_url("jobs/d").unwrap(), "https://ellmender.github.io/ellmender/?job=jobs/d");

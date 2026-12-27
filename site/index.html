@@ -81,30 +81,21 @@
     </fieldset>
 
     <fieldset>
-      <legend>Which model?</legend>
-      <div class="choices" id="models"></div>
-      <p class="hint">When the ellmender moves to a newer version of this model, your grant continues with it, within the same budget.</p>
-    </fieldset>
-
-    <fieldset>
-      <legend>Who provides the model?</legend>
+      <legend>Who provides the AI model?</legend>
       <div class="choices">
-        <label data-provider="bedrock"><input type="radio" name="llm" value="bedrock"> Amazon Bedrock</label>
-        <label data-provider="vertex"><input type="radio" name="llm" value="vertex"> Google Vertex AI</label>
-        <label data-provider="anthropic"><input type="radio" name="llm" value="anthropic"> Anthropic API</label>
-        <label data-provider="openai"><input type="radio" name="llm" value="openai"> OpenAI API</label>
-        <label data-provider="chatgpt"><input type="radio" name="llm" value="chatgpt"> ChatGPT plan (Codex CLI login)</label>
+        <label data-provider="anthropic-api"><input type="radio" name="llm" value="anthropic-api"> Claude: Anthropic API</label>
+        <label data-provider="anthropic-bedrock"><input type="radio" name="llm" value="anthropic-bedrock"> Claude: Amazon Bedrock</label>
+        <label data-provider="anthropic-vertex"><input type="radio" name="llm" value="anthropic-vertex"> Claude: Google Vertex AI</label>
+        <label data-provider="openai-api"><input type="radio" name="llm" value="openai-api"> GPT: OpenAI API</label>
+        <label data-provider="openai-bedrock"><input type="radio" name="llm" value="openai-bedrock"> GPT: Amazon Bedrock</label>
+        <label data-provider="openai-chatgpt"><input type="radio" name="llm" value="openai-chatgpt"> GPT: ChatGPT plan (Codex CLI login)</label>
       </div>
-      <p class="hint" data-llm="bedrock" data-model="claude-opus-5-6">Claude Opus 5.6 requires that AWS keeps prompts and responses for up to 30 days, and may review
-        them. Allow this once in your account, or every job fails:
-        <code>aws bedrock put-account-data-retention --mode aws_review --region us-east-1</code></p>
-      <p class="hint" data-llm="vertex" data-model="claude-opus-5-6">Claude Opus 5.6 requires that you share prompts and responses with Anthropic, which keeps them for 30 days.
-        <a href="https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing">Turn on data sharing</a>
-        for the location <code>global</code> of your project, or every job fails.</p>
-      <p class="hint" data-llm="anthropic" data-model="claude-opus-5-6">Claude Opus 5.6 requires 30-day data retention: a key of an organization with zero data retention does not work.</p>
-      <label data-llm="anthropic">Anthropic API key <input name="anthropic_api_key" type="password"></label>
-      <label data-llm="openai">OpenAI API key <input name="openai_api_key" type="password"></label>
-      <div data-llm="chatgpt">
+      <p class="hint">The ellmender uses the best model it knows from this provider, now <code id="model"></code>. When a better one
+        comes out, your grant moves to it, within the same budget. If your account does not have access to it, the ellmender uses the one before
+        and says so. Some accounts need a step from you <a href="https://github.com/ellmender/ellmender/blob/master/docs/FUNDER_GUIDE.md#enable-each-new-model">for each new model</a>.</p>
+      <label data-llm="anthropic-api">Anthropic API key <input name="anthropic_api_key" type="password"></label>
+      <label data-llm="openai-api">OpenAI API key <input name="openai_api_key" type="password"></label>
+      <div data-llm="openai-chatgpt">
         <label>Codex login (<code>~/.codex/auth.json</code> after <code>codex login</code>) <input name="codex_auth" type="file" accept=".json,application/json"></label>
         <p class="hint" id="mac-hidden-files" hidden>The <code>.codex</code> folder is hidden. In the file dialog, press
           <kbd>⌘ Command</kbd> + <kbd>⇧ Shift</kbd> + <kbd>.</kbd> (period) to show hidden files.</p>
@@ -199,6 +190,7 @@
       <dt>Grant</dt><dd><code id="r-grant"></code></dd>
       <dt>Beneficiaries</dt><dd id="r-beneficiaries"></dd>
       <dt>Expires</dt><dd id="r-expiry"></dd>
+      <dt>Model</dt><dd id="r-model"></dd>
       <dt>Paid from</dt><dd id="r-identity"></dd>
       <dt>Public record</dt><dd><a id="r-audit" target="_blank" rel="noopener"></a></dd>
       <dt>Started on</dt><dd id="r-start"></dd>

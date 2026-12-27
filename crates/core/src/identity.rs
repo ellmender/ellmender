@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::gcp::GcpToken;
-use crate::policy::{endpoints, AwsCredentials, LlmChoice, SecretPayload};
+use crate::policy::{endpoints, AwsCredentials, Provider, SecretPayload};
 use crate::sigv4;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -47,21 +47,21 @@ pub async fn introspect(
         None => None,
     };
     let llm = match secret.llm {
-        LlmChoice::Anthropic => {
+        Provider::AnthropicApi => {
             anthropic_identity(http, secret.anthropic_api_key.as_deref().unwrap_or_default(), model).await?
         }
-        LlmChoice::Openai => {
+        Provider::OpenaiApi => {
             openai_identity(http, secret.openai_api_key.as_deref().unwrap_or_default(), model).await?
         }
-        LlmChoice::Bedrock => {
+        Provider::AnthropicBedrock | Provider::OpenaiBedrock => {
             let mut id = aws.clone().context("bedrock needs aws")?;
             id.provider = "aws-bedrock".into();
             id
         }
-        LlmChoice::Chatgpt => {
+        Provider::OpenaiChatgpt => {
             crate::chatgpt::identity(http, secret.codex_auth.as_ref().context("chatgpt needs codex_auth")?).await?
         }
-        LlmChoice::Vertex => {
+        Provider::AnthropicVertex => {
             let mut id = gcp.clone().context("vertex needs gcp")?;
             id.provider = "gcp-vertex-ai".into();
             id

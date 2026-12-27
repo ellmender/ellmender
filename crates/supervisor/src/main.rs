@@ -18,6 +18,7 @@ mod federation;
 mod google;
 mod grants;
 mod jobs;
+mod models;
 mod npm;
 mod org_actions;
 mod pypi;
@@ -327,9 +328,10 @@ fn funding_html(public_key: &serde_json::Value, policy: &serde_json::Value) -> S
 fn router(state: Arc<state::AppState>) -> axum::Router {
     let origin = state.cfg.funding_origin();
     let public_key = key_document(&state.key, Some(&state.cfg.public_url));
-    // What the funding page offers: the pinned model and the accepted billing paths.
-    let models: Vec<_> = state.cfg.llm.models.iter().map(|m| serde_json::json!({"id": m, "providers": state.cfg.llm.allowed(m)})).collect();
-    let policy = serde_json::json!({"models": models, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "federation": state.federation.describe(),
+    // What the funding page offers: the providers, each with the best model it is used for now.
+    let llm = &state.cfg.llm;
+    let providers: Vec<_> = llm.accepted().into_iter().map(|p| serde_json::json!({"id": p, "model": llm.models_of(p)[0].id})).collect();
+    let policy = serde_json::json!({"providers": providers, "max_job_minutes": state.cfg.max_job_minutes, "viewer_url": state.cfg.viewer_url, "federation": state.federation.describe(),
         "compute_usd_per_hour": {
             "aws": prices::by_region(&state.cfg.worker, ComputeChoice::Aws),
             "gcp": prices::by_region(&state.cfg.worker, ComputeChoice::Gcp),

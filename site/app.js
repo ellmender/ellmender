@@ -23,8 +23,8 @@ form.elements.starting_point.value = params.get("starting_point") ?? "";
 
 $("mac-hidden-files").hidden = !/^mac/i.test(navigator.userAgentData?.platform || navigator.platform);
 
-const needsAws = () => form.elements.compute.value === "aws" || form.elements.llm.value === "bedrock";
-const needsGcp = () => form.elements.compute.value === "gcp" || form.elements.llm.value === "vertex";
+const needsAws = () => form.elements.compute.value === "aws" || form.elements.llm.value.endsWith("-bedrock");
+const needsGcp = () => form.elements.compute.value === "gcp" || form.elements.llm.value.endsWith("-vertex");
 // Access through a trust relationship instead of a key.
 const usesAwsRole = () => needsAws() && form.elements.aws_access.value === "role";
 const usesGcpFederation = () => needsGcp() && form.elements.gcp_access.value === "federation";
@@ -34,11 +34,9 @@ let policy = null;
 function refresh() {
   const llm = form.elements.llm.value;
   const compute = form.elements.compute.value;
-  const model = form.elements.model?.value;
-  for (const el of document.querySelectorAll("[data-llm]")) {
-    el.hidden = el.dataset.llm !== llm || (el.dataset.model !== undefined && el.dataset.model !== model);
-  }
-  for (const [cloud, needed, forModel] of [["aws", needsAws(), llm === "bedrock"], ["gcp", needsGcp(), llm === "vertex"]]) {
+  for (const el of document.querySelectorAll("[data-llm]")) el.hidden = el.dataset.llm !== llm;
+  $("model").textContent = policy?.providers.find((p) => p.id === llm)?.model ?? "";
+  for (const [cloud, needed, forModel] of [["aws", needsAws(), llm.endsWith("-bedrock")], ["gcp", needsGcp(), llm.endsWith("-vertex")]]) {
     const block = document.querySelector(`[data-cloud="${cloud}"]`);
     block.hidden = !needed;
     block.querySelector(".used-for").textContent = [forModel && "the model", compute === cloud && "the worker VMs"].filter(Boolean).join(" and ");
@@ -73,7 +71,7 @@ function showSetup(cloud) {
   const llm = form.elements.llm.value;
   const box = document.querySelector(`[data-setup="${cloud}"]`);
   const terraform = box.querySelector('[aria-selected="true"]').dataset.tab === "terraform";
-  const needs = { compute: form.elements.compute.value === cloud, bedrock: llm === "bedrock", vertex: llm === "vertex" };
+  const needs = { compute: form.elements.compute.value === cloud, bedrock: llm.endsWith("-bedrock"), vertex: llm.endsWith("-vertex") };
   const write = { aws: terraform ? awsTerraform : awsSetup, gcp: terraform ? gcpTerraform : gcpSetup }[cloud];
   box.querySelector("code").textContent = write(trust, session, needs);
   box.querySelector(".funder").textContent = "@" + session.login;
@@ -104,7 +102,7 @@ for (const box of document.querySelectorAll("[data-setup]")) {
     setTimeout(() => (copy.textContent = "Copy"), 2000);
   });
 }
-form.addEventListener("change", (ev) => (ev.target.name === "model" ? offerProviders() : refresh()));
+form.addEventListener("change", refresh);
 form.elements.max_compute_usd.addEventListener("input", showPrice);
 refresh();
 
@@ -124,35 +122,15 @@ const pubDoc = (async () => {
   return d;
 });
 
-// Offer only the billing paths this supervisor accepts for its pinned model. (The supervisor
-// enforces this anyway; this only saves funders a rejected submission.)
-function offerProviders() {
-  const m = policy && policy.models.find((x) => x.id === form.elements.model.value);
-  const allowed = m ? m.providers : [];
-  let keep = false;
-  for (const el of document.querySelectorAll("[data-provider]")) {
-    const ok = allowed.includes(el.dataset.provider);
-    const input = el.querySelector("input");
-    el.hidden = !ok;
-    input.disabled = !ok;
-    if (!ok) input.checked = false;
-    keep ||= ok && input.checked;
-  }
-  if (!keep) {
-    const first = document.querySelector("[data-provider]:not([hidden]) input");
-    if (first) first.checked = true;
-  }
-  refresh();
-}
 function offer(p) {
   policy = p;
-  const box = $("models");
-  p.models.forEach((m, i) => {
-    const label = document.createElement("label");
-    const input = Object.assign(document.createElement("input"), { type: "radio", name: "model", value: m.id, checked: i === 0 });
-    label.append(input, ` ${m.id.startsWith("claude") ? "Claude" : "OpenAI"} (${m.id})`);
-    box.append(label);
-  });
+  // Only the providers this supervisor accepts. (It checks grants anyway.)
+  const accepted = p.providers.map((x) => x.id);
+  for (const el of document.querySelectorAll("[data-provider]")) {
+    if (!accepted.includes(el.dataset.provider)) el.remove();
+  }
+  const first = document.querySelector("[data-provider] input");
+  if (first) first.checked = true;
   for (const r of gcpRegions(p.compute_usd_per_hour.gcp)) {
     const preset = r === DEFAULT_GCP_REGION;
     form.elements.gcp_region.add(new Option(r, r, preset, preset));
@@ -175,7 +153,7 @@ function offer(p) {
     document.querySelector(`[data-trust="${cloud}"]`).hidden = false;
     form.elements[`${cloud}_access`].value = value;
   }
-  offerProviders();
+  refresh();
 }
 
 // ---- who is signed in, and their grants
@@ -318,7 +296,7 @@ function buildSecret(f, codexAuth) {
   const compute = f.elements.compute.value;
   // Only for the VMs.
   const awsRegion = compute === "aws" ? v("aws_region") : DEFAULT_AWS_REGION;
-  const secret = { llm, model: f.elements.model.value, compute, consent_publish_identity: f.elements.consent.checked };
+  const secret = { llm, compute, consent_publish_identity: f.elements.consent.checked };
   if (usesAwsRole()) {
     if (!v("aws_role_arn")) throw new Error("the ARN of the AWS role is required");
     secret.aws_role = { role_arn: v("aws_role_arn"), region: awsRegion };
@@ -337,15 +315,15 @@ function buildSecret(f, codexAuth) {
     if (sa.token_uri && sa.token_uri !== "https://oauth2.googleapis.com/token") throw new Error("unexpected token_uri in the key file");
     secret.gcp = { service_account: sa, zone: gcpZone(v("gcp_region")) };
   }
-  if (llm === "anthropic") {
+  if (llm === "anthropic-api") {
     if (!v("anthropic_api_key")) throw new Error("an Anthropic API key is required");
     secret.anthropic_api_key = v("anthropic_api_key");
   }
-  if (llm === "openai") {
+  if (llm === "openai-api") {
     if (!v("openai_api_key")) throw new Error("an OpenAI API key is required");
     secret.openai_api_key = v("openai_api_key");
   }
-  if (llm === "chatgpt") secret.codex_auth = codexAuth;
+  if (llm === "openai-chatgpt") secret.codex_auth = codexAuth;
   return secret;
 }
 
@@ -356,7 +334,7 @@ form.addEventListener("submit", async (ev) => {
   try {
     const f = form;
     const now = Math.floor(Date.now() / 1000);
-    const codexAuth = f.elements.llm.value === "chatgpt" ? await readCodexLogin(f) : undefined;
+    const codexAuth = f.elements.llm.value === "openai-chatgpt" ? await readCodexLogin(f) : undefined;
     let expiresAt = now + Number(f.elements.days.value) * 86400;
     if (codexAuth) {
       // Jobs must end before the login's access token expires (see crates/core/src/chatgpt.rs).
@@ -381,6 +359,7 @@ form.addEventListener("submit", async (ev) => {
     $("r-expiry").textContent = `${utc(res.expires_at)} UTC`;
     const id = res.funding_identity;
     $("r-identity").textContent = `${id.compute.provider} ${id.compute.account_id}; model via ${id.llm.provider} ${id.llm.account_id}`;
+    $("r-model").textContent = [res.model, res.model_note].filter(Boolean).join(". ");
     $("r-audit").href = res.audit_url;
     $("r-audit").textContent = res.audit_url;
     $("r-start").textContent = res.started_on || "nothing yet: waiting for a mention";

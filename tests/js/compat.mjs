@@ -9,7 +9,7 @@ const { envelope } = await sealEnvelope(
   pubDoc,
   { beneficiaries: ["alice", "bob"], starting_point: "https://github.com/ellmender/proposals/issues/42",
     expires_at: now + 86400, budget: { max_llm_usd: 25, max_compute_usd: 3 }, spot: true },
-  { llm: "bedrock", compute: "aws", consent_publish_identity: true,
+  { llm: "anthropic-bedrock", compute: "aws", consent_publish_identity: true,
     aws: { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", region: "us-east-1" } },
 );
 process.stdout.write(envelope + "\n");

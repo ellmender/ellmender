@@ -9,7 +9,7 @@
   organization-level actions, and settles budgets. It never runs inference or repository code.
 * **Worker**: two attested VMs per job in the funder's cloud account, booted from the same
   published worker image:
-  * the **proxy VM** (small, never spot) runs the agent loop with the grant's model, using the
+  * the **proxy VM** (small, never spot) runs the agent loop with the job's model, using the
     funder's LLM credentials and a short-lived GitHub token that is scoped to the job. It never
     runs or parses repository content;
   * the **sandbox VM** (large, spot by default) runs the tools: commands, files and local git
@@ -32,8 +32,8 @@
      Cloud funders trust through tokens that AWS signs (`GetWebIdentityToken`; AWS does not
      exchange those for roles in its own partition). A Bedrock worker gets a session that is limited to Bedrock;
    * validates the payload (`policy.rs`): only standard-partition AWS regions, only the official
-     GCP token endpoint, one of the operator's models (`model`), and a billing path (`llm`) the
-     operator accepts for it;
+     GCP token endpoint, a provider (`llm`) the operator accepts; the grant names no model;
+   * chooses the model a job would use now (`models.rs`, see "Agent loop"), which fails if the account can use none;
    * checks the starting point, if any: in the organization, a public repository, not `audit`,
      `legal` or `.github`, and the thread exists;
    * introspects the funding identity (`identity.rs`): STS `GetCallerIdentity` plus
@@ -94,8 +94,11 @@
    token restricted *by GitHub* to the organization's repositories minus `audit`, `transcripts`, `legal`,
    `.github` and repositories under legal hold, with repository-level permissions only (no
    administration), the budget and the deadline.
-9. **Agent loop** (`worker/src/main.rs`, `tools.rs`). The grant's model works at high effort.
-   The job keeps the model it started with. The job spec names it, and the worker refuses a model its release doesn't know. Anthropic
+9. **Agent loop** (`worker/src/main.rs`, `tools.rs`). The job's model works at high effort.
+   The model is chosen when the job starts (`supervisor/src/models.rs`): the first of the operator's models
+   that the provider serves and that answers a tiny request. Only a refusal (HTTP 400 to 404) moves on to the next
+   model, not a rate limit or an outage, and the reply in the thread says so. ChatGPT plans use the first model unchecked. The job keeps
+   its model. The job spec names it, and the worker refuses a model its release doesn't know. Anthropic
    models get the Messages API with adaptive thinking, and their thinking blocks are passed back
    unchanged. OpenAI models get the Responses API, stateless (`store: false`), and their
    encrypted reasoning items are passed back unchanged (`llm/openai.rs`). There is no
@@ -335,6 +338,7 @@ Not yet done or not yet verified:
   service `bedrock` and the `global.` inference profile) follows the AWS documentation, whose example
   for this path uses a bearer token.
 * **Workers on AWS** have not run live.
+* **The access check** for a new model, and the fallback to an older one, are tested only with simulated answers.
 * **Other ways to pay for the model** (Anthropic API, OpenAI API, Bedrock, Vertex AI) have not been
   used in a live job.
 * **Reproducible worker builds** and publication of image ids and PCRs.

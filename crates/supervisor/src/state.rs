@@ -175,6 +175,12 @@ pub struct Job {
     /// The bucket for the live transcript (`grants::LiveView`).
     #[serde(default)]
     pub live_bucket: Option<String>,
+    /// Chosen when the job starts (`models`); it keeps it. Empty in older records.
+    #[serde(default)]
+    pub model: String,
+    /// Why it is not the operator's best one.
+    #[serde(default)]
+    pub model_note: Option<String>,
 }
 
 impl Job {
@@ -186,9 +192,8 @@ impl Job {
         OnBehalf { funder_id: self.funder_id, beneficiary: &self.header.beneficiaries[0] }
     }
 
-    /// The job's model (resolved and stored in the secret when the job started).
     pub fn model(&self) -> &'static ellmender_core::policy::Model {
-        let id = self.secret.model.as_deref().unwrap_or(ellmender_core::policy::MODELS[0].id);
+        let id = if self.model.is_empty() { self.secret.model.as_deref().unwrap_or_default() } else { &self.model };
         ellmender_core::policy::model(id).unwrap_or(&ellmender_core::policy::MODELS[0])
     }
 

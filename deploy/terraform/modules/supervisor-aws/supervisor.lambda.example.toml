@@ -50,10 +50,10 @@ aws_proxy_instance_type = "t3.small"
 # [aws_attestation]
 # reference_measurements = [ { "4" = "<sha384 hex>", "12" = "<sha384 hex>" } ]
 
-# The models jobs may use (a funder picks one of these in the grant; the first is the default) and
-# the billing paths funders may pay through. Models this release knows, with their paths:
-#   claude-opus-5-6   anthropic, bedrock, vertex
-#   gpt-6.2-sol       openai, bedrock
+# The models that jobs use, best first. Funders choose only a provider; each job uses the first of
+# these that its provider serves and that the funder's account can use. Models this release knows:
+#   claude-opus-5-6, claude-opus-5-5   anthropic-api, anthropic-bedrock, anthropic-vertex
+#   gpt-6.2-sol                        openai-api, openai-bedrock, openai-chatgpt
 [llm]
-models = ["claude-opus-5-6"]
-# providers = ["bedrock", "vertex"]   # default: every path each model is served through
+models = ["claude-opus-5-6", "claude-opus-5-5"]
+# providers = ["anthropic-bedrock", "anthropic-vertex"]   # default: every provider of these models

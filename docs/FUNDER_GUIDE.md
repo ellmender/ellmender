@@ -31,27 +31,22 @@ Use an account or project **only for this purpose**, with a spending limit, and 
 the grant ends. Best is access without a key (see below), then temporary credentials that expire
 together with the grant.
 
-**Pick the model and its provider.** The funding page lists the models this supervisor runs
-(every job of your grant uses the one you pick, or a newer version of it once the supervisor has moved on; the
-budget stays the same, and the record of each job names the model) and offers only the billing paths the operator
-accepts for it.
+**Pick who provides the AI model.** You choose a provider, not a model: every job uses the best model that
+this supervisor's operator has chosen from it. When a better one comes out, your grant moves to it, within the
+same budget. The record of each job names its model.
 
-* *Amazon Bedrock*: uses the AWS credentials below. Enable access to the model. Requests go to
-  `bedrock-runtime` in `us-east-1` with the global inference profile (`global.anthropic.claude-opus-5-6`
-  or `global.openai.gpt-6.2-sol`), so AWS may process them in any commercial region. Permission:
-  `bedrock:InvokeModel*`. `claude-opus-5-6` also requires that AWS may keep prompts and responses for up to
-  30 days and review them. Allow it once, or every job fails:
-  `aws bedrock put-account-data-retention --mode aws_review --region us-east-1`. If your organization blocks regions with a service control policy, it must
-  allow this ([AWS documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)).
-* *Google Vertex AI* (`claude-opus-5-6` only): uses the GCP service account below. Enable the
-  Vertex AI API and the model in Model Garden, and
-  [turn on data sharing](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing)
-  for the location `global`: the model requires that Anthropic gets prompts and responses and keeps them for 30 days. Role: `roles/aiplatform.user`.
-* *Anthropic API key* (`claude-opus-5-6` only): from the Claude Console. Use a workspace with a
-  spend limit. The model requires 30-day data retention, so zero data retention must be off.
-* *OpenAI API key* (`gpt-6.2-sol` only): a Platform API key, billed at API prices (not a
+* *Claude, Anthropic API* (`anthropic-api`): an API key from the Claude Console. Use a workspace with a
+  spend limit.
+* *Claude or GPT, Amazon Bedrock* (`anthropic-bedrock`, `openai-bedrock`): uses the AWS credentials below.
+  Permission: `bedrock:InvokeModel*`. Requests go to `bedrock-runtime` in `us-east-1` with the model's global
+  inference profile, so AWS may process them in any commercial region. If your organization blocks regions
+  with a service control policy, it must allow this
+  ([AWS documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)).
+* *Claude, Google Vertex AI* (`anthropic-vertex`): uses the GCP service account below. Enable the Vertex AI
+  API. Role: `roles/aiplatform.user`.
+* *GPT, OpenAI API* (`openai-api`): a Platform API key, billed at API prices (not a
   ChatGPT plan). Use a project with a budget limit.
-* *ChatGPT plan* (`gpt-6.2-sol` only): upload Codex CLI's `~/.codex/auth.json` after
+* *GPT, ChatGPT plan* (`openai-chatgpt`): upload Codex CLI's `~/.codex/auth.json` after
   `codex login` (ChatGPT sign-in, not an API key). The worker runs Codex CLI with that login in
   the attested VM, so usage counts against your plan's Codex limits; the supervisor only checks
   the login and publishes its ChatGPT account id and plan. Ellmender never refreshes the login:
@@ -78,6 +73,29 @@ accepts for it.
   `ec2:CreateTags`, `ec2:Describe*` and, for spot VMs, `iam:CreateServiceLinkedRole` for `spot.amazonaws.com`, plus
   `sts:GetCallerIdentity` (always allowed) and optionally `organizations:DescribeOrganization`.
   The VMs can run in the regions where the operator has published the AMI; the page offers those.
+
+### Enable each new model
+
+Some accounts need a step from you before they can use a new model. At the start of each job, the ellmender
+tries the best model with a tiny request. If your provider refuses it, the job uses the next older model that
+the operator still accepts, and the reply on GitHub says so. If there is none, the grant cannot be used until you
+have done the step; an invalid key or an account without credit has the same effect. (With a ChatGPT plan there is no such check.)
+
+* **Amazon Bedrock**: open the new model once in the Bedrock playground (region `us-east-1`), signed in as
+  someone who may subscribe to models in AWS Marketplace. That enables it for the account. The ellmender's role
+  cannot do it, and should not be able to.
+* **Google Vertex AI**: enable the new model in Model Garden.
+* **Anthropic and OpenAI API**: new models normally just work. OpenAI asks some organizations to verify
+  themselves first, and a workspace or project can be limited to certain models.
+
+`claude-opus-5-6` also requires that prompts and responses are kept for 30 days:
+
+* **Amazon Bedrock**: allow that AWS keeps and may review them, with
+  `aws bedrock put-account-data-retention --mode aws_review --region us-east-1`.
+* **Google Vertex AI**:
+  [turn on data sharing](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing)
+  with Anthropic for the location `global`.
+* **Anthropic API**: the organization must not have zero data retention.
 
 ### Give access without a key
 

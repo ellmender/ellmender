@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::gcp::GcpToken;
-use crate::policy::{endpoints, AwsCredentials, LlmChoice, Model, ModelApi};
+use crate::policy::{endpoints, AwsCredentials, Model, ModelApi, Provider};
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -49,6 +49,34 @@ impl Usage {
 
     pub fn usd(&self, model: &Model) -> f64 {
         model.usd(self)
+    }
+}
+
+/// The provider answered with an error.
+#[derive(Debug, thiserror::Error)]
+#[error("LLM request failed with {status}: {body}")]
+pub struct ApiError {
+    pub status: reqwest::StatusCode,
+    pub body: String,
+}
+
+/// Whether an account can use a model (`LlmClient::check_access`).
+#[derive(Debug)]
+pub enum ModelAccess {
+    Yes,
+    No(ApiError),
+    /// The provider did not say, for example because of a rate limit or an outage.
+    Unknown(anyhow::Error),
+}
+
+impl ModelAccess {
+    /// Providers refuse a model with different codes, for example 400 for missing data retention.
+    fn after(e: anyhow::Error) -> Self {
+        match e.downcast::<ApiError>() {
+            Ok(e) if matches!(e.status.as_u16(), 400..=404) => Self::No(e),
+            Ok(e) => Self::Unknown(e.into()),
+            Err(e) => Self::Unknown(e),
+        }
     }
 }
 
@@ -117,14 +145,17 @@ impl std::fmt::Debug for LlmCredentials {
 }
 
 impl LlmCredentials {
-    pub fn choice(&self) -> LlmChoice {
-        match self {
-            Self::Anthropic { .. } => LlmChoice::Anthropic,
-            Self::Openai { .. } => LlmChoice::Openai,
-            Self::Bedrock { .. } => LlmChoice::Bedrock,
-            Self::Vertex { .. } => LlmChoice::Vertex,
-            Self::Chatgpt { .. } => LlmChoice::Chatgpt,
-        }
+    /// Which provider this is, for a model with this API.
+    pub fn provider(&self, api: ModelApi) -> Option<Provider> {
+        Some(match (self, api) {
+            (Self::Anthropic { .. }, ModelApi::AnthropicMessages) => Provider::AnthropicApi,
+            (Self::Bedrock { .. }, ModelApi::AnthropicMessages) => Provider::AnthropicBedrock,
+            (Self::Vertex { .. }, ModelApi::AnthropicMessages) => Provider::AnthropicVertex,
+            (Self::Openai { .. }, ModelApi::OpenaiResponses) => Provider::OpenaiApi,
+            (Self::Bedrock { .. }, ModelApi::OpenaiResponses) => Provider::OpenaiBedrock,
+            (Self::Chatgpt { .. }, ModelApi::OpenaiResponses) => Provider::OpenaiChatgpt,
+            _ => return None,
+        })
     }
 
     pub fn vertex_from(token: &GcpToken) -> Self {
@@ -153,13 +184,25 @@ impl LlmClient {
     pub fn new(http: reqwest::Client, access: LlmAccess) -> Result<Self> {
         let model = crate::policy::model(&access.model)?;
         anyhow::ensure!(
-            model.providers.contains(&access.creds.choice()),
+            access.creds.provider(model.api).is_some_and(|p| model.providers.contains(&p)),
             "{} is not served through {:?}",
             model.id,
-            access.creds.choice()
+            access.creds
         );
         anyhow::ensure!(!matches!(access.creds, LlmCredentials::Chatgpt { .. }), "ChatGPT logins are used through Codex CLI");
         Ok(Self { http, creds: access.creds, model, max_tokens: 32_000, effort: "high".into() })
+    }
+
+    /// Ask for a few tokens to find out whether the account can use the model. Providers have no
+    /// common way to tell otherwise: it can depend on a subscription, on accepted terms or on data
+    /// retention.
+    pub async fn check_access(mut self) -> ModelAccess {
+        (self.max_tokens, self.effort) = (16, "low".into());
+        let hello = Message { role: "user".into(), content: json!([{"type": "text", "text": "Say OK."}]) };
+        match self.create("This is a test.", &json!([]), &[hello]).await {
+            Ok(_) => ModelAccess::Yes,
+            Err(e) => ModelAccess::after(e),
+        }
     }
 
     /// One turn. `tools` use the Anthropic tool schema; `messages` the canonical format.
@@ -167,7 +210,8 @@ impl LlmClient {
         match self.model.api {
             ModelApi::AnthropicMessages => self.create_messages(system, tools, messages).await,
             ModelApi::OpenaiResponses => {
-                let id = self.model.id_for(self.creds.choice());
+                let bedrock = matches!(self.creds, LlmCredentials::Bedrock { .. });
+                let id = if bedrock { self.model.bedrock_id } else { self.model.id };
                 let body = openai::request(id, system, tools, messages, self.max_tokens, &self.effort);
                 let resp = match &self.creds {
                     LlmCredentials::Openai { api_key } => {
@@ -187,12 +231,12 @@ impl LlmClient {
                         )
                         .await?
                     }
-                    other => bail!("{} is not served through {:?}", self.model.id, other.choice()),
+                    other => bail!("{} is not served through {other:?}", self.model.id),
                 };
                 let status = resp.status();
                 let text = resp.text().await?;
                 if !status.is_success() {
-                    bail!("LLM request failed with {status}: {}", crate::sigv4::truncate(&text, 1000));
+                    return Err(ApiError { status, body: crate::sigv4::truncate(&text, 1000).to_string() }.into());
                 }
                 openai::response(&serde_json::from_str(&text).context("LLM response is not JSON")?)
             }
@@ -208,6 +252,9 @@ impl LlmClient {
             "thinking": {"type": "adaptive"},
             "output_config": {"effort": self.effort},
         });
+        if tools.as_array().is_some_and(Vec::is_empty) {
+            body.as_object_mut().expect("an object").remove("tools");
+        }
         let resp = match &self.creds {
             LlmCredentials::Anthropic { api_key } => {
                 body["model"] = json!(self.model.id);
@@ -242,13 +289,13 @@ impl LlmClient {
                 self.http.post(url).bearer_auth(access_token).json(&body).send().await?
             }
             LlmCredentials::Openai { .. } | LlmCredentials::Chatgpt { .. } => {
-                bail!("{} is not served through {:?}", self.model.id, self.creds.choice())
+                bail!("{} is not served through {:?}", self.model.id, self.creds)
             }
         };
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            bail!("LLM request failed with {status}: {}", crate::sigv4::truncate(&text, 1000));
+            return Err(ApiError { status, body: crate::sigv4::truncate(&text, 1000).to_string() }.into());
         }
         let v: Value = serde_json::from_str(&text).context("LLM response is not JSON")?;
         let cache_write = v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0);
@@ -282,6 +329,17 @@ fn with_cache_markers(messages: &[Message]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_refusals_mean_no_access() {
+        let answer = |code: u16| {
+            let e = ApiError { status: reqwest::StatusCode::from_u16(code).unwrap(), body: String::new() };
+            matches!(ModelAccess::after(e.into()), ModelAccess::No(_))
+        };
+        assert!([400, 401, 403, 404].into_iter().all(answer));
+        assert!(![408, 429, 500, 503, 529].into_iter().any(answer));
+        assert!(matches!(ModelAccess::after(anyhow::anyhow!("connection reset")), ModelAccess::Unknown(_)));
+    }
 
     #[test]
     fn the_last_two_user_messages_are_cached() {

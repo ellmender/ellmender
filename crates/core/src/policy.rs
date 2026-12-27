@@ -20,14 +20,13 @@ pub enum ModelApi {
 /// A model the operator may pin. The catalog is compiled into supervisor and worker: a worker
 /// refuses a model its release does not know.
 ///
-/// To upgrade, add the new version, name it as the `successor` of the old one, and keep the old one:
-/// grants and running jobs refer to it.
+/// To upgrade, add the new model and keep the old one: running jobs refer to it, and grants fall back
+/// to it as long as the operator lists it.
 #[derive(Debug)]
 pub struct Model {
     pub id: &'static str,
     pub api: ModelApi,
-    /// The billing paths this model can be used through.
-    pub providers: &'static [LlmChoice],
+    pub providers: &'static [Provider],
     /// The global inference profile on Amazon Bedrock (`bedrock-runtime`): requests go to whichever
     /// region has capacity.
     pub bedrock_id: &'static str,
@@ -38,45 +37,39 @@ pub struct Model {
     pub price_cache_read: f64,
     /// For five minutes.
     pub price_cache_write: f64,
-    /// The next version of this model. Grants for this one continue with it once the operator no
-    /// longer runs this one.
-    pub successor: Option<&'static str>,
 }
 
 pub const MODELS: &[Model] = &[
     Model {
         id: "claude-opus-5-6",
         api: ModelApi::AnthropicMessages,
-        providers: &[LlmChoice::Anthropic, LlmChoice::Bedrock, LlmChoice::Vertex],
+        providers: &[Provider::AnthropicApi, Provider::AnthropicBedrock, Provider::AnthropicVertex],
         bedrock_id: "global.anthropic.claude-opus-5-6",
         price_input: 4.0,
         price_output: 20.0,
         price_cache_read: 0.2,
         price_cache_write: 5.0,
-        successor: None,
     },
     Model {
         id: "claude-opus-5-5",
         api: ModelApi::AnthropicMessages,
-        providers: &[LlmChoice::Anthropic, LlmChoice::Bedrock, LlmChoice::Vertex],
+        providers: &[Provider::AnthropicApi, Provider::AnthropicBedrock, Provider::AnthropicVertex],
         bedrock_id: "global.anthropic.claude-opus-5-5",
         price_input: 4.0,
         price_output: 20.0,
         price_cache_read: 0.2,
         price_cache_write: 5.0,
-        successor: Some("claude-opus-5-6"),
     },
     Model {
         id: "gpt-6.2-sol",
         api: ModelApi::OpenaiResponses,
         // Vertex AI lists it as a private preview without a documented endpoint (2026-12).
-        providers: &[LlmChoice::Openai, LlmChoice::Bedrock, LlmChoice::Chatgpt],
+        providers: &[Provider::OpenaiApi, Provider::OpenaiBedrock, Provider::OpenaiChatgpt],
         bedrock_id: "global.openai.gpt-6.2-sol",
         price_input: 2.2,
         price_output: 11.0,
         price_cache_read: 0.22,
         price_cache_write: 2.2, // not reported separately
-        successor: None,
     },
 ];
 
@@ -89,9 +82,9 @@ pub fn model(id: &str) -> Result<&'static Model> {
 
 impl Model {
     /// The id to send to the provider.
-    pub fn id_for(&self, provider: LlmChoice) -> &'static str {
+    pub fn id_for(&self, provider: Provider) -> &'static str {
         match provider {
-            LlmChoice::Bedrock => self.bedrock_id,
+            Provider::AnthropicBedrock | Provider::OpenaiBedrock => self.bedrock_id,
             _ => self.id,
         }
     }
@@ -106,21 +99,47 @@ impl Model {
     }
 }
 
-/// Which LLM service the funder pays for.
+/// Whose models the funder pays for, and how they are reached. The operator decides which of the
+/// maker's models are used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LlmChoice {
+#[serde(rename_all = "kebab-case")]
+pub enum Provider {
     /// api.anthropic.com
-    Anthropic,
-    /// api.openai.com
-    Openai,
+    AnthropicApi,
     /// Amazon Bedrock in the standard `aws` partition, using the `aws` credentials.
-    Bedrock,
+    AnthropicBedrock,
     /// Google Vertex AI (global endpoint), using the `gcp` credentials.
-    Vertex,
+    AnthropicVertex,
+    /// api.openai.com
+    OpenaiApi,
+    /// Like `AnthropicBedrock`.
+    OpenaiBedrock,
     /// A ChatGPT plan, through a Codex CLI login (`codex_auth`). The worker runs Codex CLI
     /// instead of its own agent loop.
-    Chatgpt,
+    OpenaiChatgpt,
+}
+
+impl Provider {
+    pub const ALL: [Self; 6] =
+        [Self::AnthropicApi, Self::AnthropicBedrock, Self::AnthropicVertex, Self::OpenaiApi, Self::OpenaiBedrock, Self::OpenaiChatgpt];
+
+    /// As in grants and in the configuration.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::AnthropicApi => "anthropic-api",
+            Self::AnthropicBedrock => "anthropic-bedrock",
+            Self::AnthropicVertex => "anthropic-vertex",
+            Self::OpenaiApi => "openai-api",
+            Self::OpenaiBedrock => "openai-bedrock",
+            Self::OpenaiChatgpt => "openai-chatgpt",
+        }
+    }
+}
+
+impl std::fmt::Display for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.id())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,10 +213,10 @@ impl GcpFederation {
 
 /// The encrypted part of an envelope.
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")] // the implementations below convert older payloads
 pub struct SecretPayload {
-    pub llm: LlmChoice,
-    /// One of the operator's models (`None`: the operator's first). Set to the resolved id when a
-    /// job starts, so that a job keeps its model.
+    pub llm: Provider,
+    /// Only in grants and jobs from before 2026-12-28, which named a model. Jobs then kept theirs here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub compute: ComputeChoice,
@@ -216,12 +235,39 @@ pub struct SecretPayload {
     pub anthropic_api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_api_key: Option<String>,
-    /// Codex CLI's `auth.json` of a ChatGPT login, for `llm = chatgpt`.
+    /// Codex CLI's `auth.json` of a ChatGPT login, for `openai-chatgpt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_auth: Option<serde_json::Value>,
     /// The funder acknowledged that the account / organization ids behind their credentials
     /// are published in the public audit log.
     pub consent_publish_identity: bool,
+}
+
+impl Serialize for SecretPayload {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretPayload {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut v = serde_json::Value::deserialize(deserializer)?;
+        // Before 2026-12-28 this was only the way of access, and the model told whose models.
+        let openai = v["model"].as_str().is_some_and(|m| m.starts_with("gpt-"));
+        let provider = match v["llm"].as_str() {
+            Some("anthropic") => Some(Provider::AnthropicApi),
+            Some("vertex") => Some(Provider::AnthropicVertex),
+            Some("bedrock") if openai => Some(Provider::OpenaiBedrock),
+            Some("bedrock") => Some(Provider::AnthropicBedrock),
+            Some("openai") => Some(Provider::OpenaiApi),
+            Some("chatgpt") => Some(Provider::OpenaiChatgpt),
+            _ => None,
+        };
+        if let Some(p) = provider {
+            v["llm"] = p.id().into();
+        }
+        Self::deserialize(v).map_err(serde::de::Error::custom)
+    }
 }
 
 impl std::fmt::Debug for SecretPayload {
@@ -237,17 +283,18 @@ impl std::fmt::Debug for SecretPayload {
     }
 }
 
-/// The operator's choice: the models jobs may use, and the billing paths funders may pay for
-/// them through. A funder picks one of these models in the grant; nobody can pick another one.
+/// The operator's choice: the models that jobs use, and the providers that funders may pay. A funder
+/// picks only the provider.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmConfig {
-    /// Catalog ids. The first one is used for grants that name no model.
+    /// Catalog ids, best first. A job uses the first one that its provider serves and that the
+    /// funder's account has access to.
     #[serde(default = "default_models")]
     pub models: Vec<String>,
-    /// Restricts the billing paths for every model. Default: each model's full list.
+    /// Default: every provider of these models.
     #[serde(default)]
-    pub providers: Option<Vec<LlmChoice>>,
+    pub providers: Option<Vec<Provider>>,
 }
 
 fn default_models() -> Vec<String> {
@@ -270,27 +317,32 @@ impl LlmConfig {
             if self.models[..i].contains(id) {
                 bail!("{id} is listed twice");
             }
-            if self.allowed(id).is_empty() {
-                bail!("{id} has no allowed provider: it is served through {:?}", model(id)?.providers);
+            let served = model(id)?.providers;
+            if !served.iter().any(|p| self.allows(*p)) {
+                bail!("{id} has no allowed provider: it is served through {}", join(served));
             }
         }
         Ok(())
     }
 
-    /// The model a grant asked for (`None`: the operator's first model), or else the first of its
-    /// successors that the operator runs.
-    pub fn resolve(&self, requested: Option<&str>) -> Result<&'static Model> {
-        let id = requested.unwrap_or_else(|| self.models.first().map(String::as_str).unwrap_or_default());
-        std::iter::successors(model(id).ok(), |m| model(m.successor?).ok())
-            .find(|m| self.models.iter().any(|run| run == m.id))
-            .with_context(|| format!("this supervisor does not run {id:?}; it runs {}", self.models.join(", ")))
+    fn allows(&self, provider: Provider) -> bool {
+        self.providers.as_ref().is_none_or(|ps| ps.contains(&provider))
     }
 
-    /// The billing paths funders may use for model `id`.
-    pub fn allowed(&self, id: &str) -> Vec<LlmChoice> {
-        let Ok(m) = model(id) else { return vec![] };
-        m.providers.iter().copied().filter(|p| self.providers.as_ref().is_none_or(|ps| ps.contains(p))).collect()
+    /// The models to use through this provider, best first. None if funders may not choose it.
+    pub fn models_of(&self, provider: Provider) -> Vec<&'static Model> {
+        let models = self.models.iter().filter_map(|id| model(id).ok());
+        models.filter(|m| self.allows(provider) && m.providers.contains(&provider)).collect()
     }
+
+    /// The providers that funders may choose.
+    pub fn accepted(&self) -> Vec<Provider> {
+        Provider::ALL.into_iter().filter(|p| !self.models_of(*p).is_empty()).collect()
+    }
+}
+
+fn join(providers: &[Provider]) -> String {
+    providers.iter().map(|p| p.id()).collect::<Vec<_>>().join(", ")
 }
 
 impl SecretPayload {
@@ -314,27 +366,26 @@ impl SecretPayload {
         if let Some(gcp) = &self.gcp {
             validate_gcp(gcp)?;
         }
-        let model = llm.resolve(self.model.as_deref())?;
-        if !llm.allowed(model.id).contains(&self.llm) {
-            bail!("this supervisor accepts {} through {:?} only, not {:?}", model.id, llm.allowed(model.id), self.llm);
+        if llm.models_of(self.llm).is_empty() {
+            bail!("this supervisor does not accept {}; it accepts {}", self.llm, join(&llm.accepted()));
         }
         match self.llm {
-            LlmChoice::Anthropic => {
-                let key = self.anthropic_api_key.as_deref().context("llm=anthropic needs anthropic_api_key")?;
+            Provider::AnthropicApi => {
+                let key = self.anthropic_api_key.as_deref().context("anthropic-api needs anthropic_api_key")?;
                 validate_token(key, "anthropic_api_key")?;
             }
-            LlmChoice::Openai => {
-                let key = self.openai_api_key.as_deref().context("llm=openai needs openai_api_key")?;
+            Provider::OpenaiApi => {
+                let key = self.openai_api_key.as_deref().context("openai-api needs openai_api_key")?;
                 validate_token(key, "openai_api_key")?;
             }
-            LlmChoice::Bedrock => {
-                self.aws_region().context("llm=bedrock needs aws credentials")?;
+            Provider::AnthropicBedrock | Provider::OpenaiBedrock => {
+                self.aws_region().with_context(|| format!("{} needs aws credentials", self.llm))?;
             }
-            LlmChoice::Vertex => {
-                self.gcp.as_ref().context("llm=vertex needs gcp credentials")?;
+            Provider::AnthropicVertex => {
+                self.gcp.as_ref().context("anthropic-vertex needs gcp credentials")?;
             }
-            LlmChoice::Chatgpt => {
-                crate::chatgpt::parse(self.codex_auth.as_ref().context("llm=chatgpt needs codex_auth")?)?;
+            Provider::OpenaiChatgpt => {
+                crate::chatgpt::parse(self.codex_auth.as_ref().context("openai-chatgpt needs codex_auth")?)?;
             }
         }
         match self.compute {
@@ -548,7 +599,7 @@ mod tests {
 
     fn payload() -> SecretPayload {
         SecretPayload {
-            llm: LlmChoice::Bedrock,
+            llm: Provider::AnthropicBedrock,
             model: None,
             compute: ComputeChoice::Aws,
             aws: Some(aws()),
@@ -578,36 +629,32 @@ mod tests {
 
     #[test]
     fn models_and_providers_follow_the_operator() {
-        let both = LlmConfig { models: vec!["claude-opus-5-6".into(), "gpt-6.2-sol".into()], providers: None };
-        both.check().unwrap();
+        let runs = |models: &[&str], providers: Option<Vec<Provider>>| LlmConfig { models: models.iter().map(|m| m.to_string()).collect(), providers };
+        let all = runs(&["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"], None);
+        all.check().unwrap();
+        let ids = |llm: &LlmConfig, p| llm.models_of(p).iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(&all, Provider::AnthropicBedrock), ["claude-opus-5-6", "claude-opus-5-5"], "best first");
+        assert_eq!(ids(&all, Provider::OpenaiBedrock), ["gpt-6.2-sol"]);
+        assert_eq!(all.accepted(), Provider::ALL);
         let mut p = payload();
-        // No model named: the operator's first.
-        assert_eq!(both.resolve(p.model.as_deref()).unwrap().id, "claude-opus-5-6");
-        p.validate(&both).unwrap();
-        // OpenAI serves Sol, not Opus.
-        p.llm = LlmChoice::Openai;
+        p.validate(&all).unwrap();
+        p.llm = Provider::OpenaiApi;
         p.openai_api_key = Some("sk-proj-0123456789abcdefghijklmnop".into());
-        assert!(p.validate(&both).is_err());
-        p.model = Some("gpt-6.2-sol".into());
-        p.validate(&both).unwrap();
-        p.llm = LlmChoice::Vertex;
-        assert!(p.validate(&both).is_err(), "no Vertex for Sol yet");
-        // A model the operator does not run, even if the catalog knows it.
-        p.llm = LlmChoice::Bedrock;
-        assert!(p.validate(&LlmConfig::default()).is_err());
-        // The operator narrows the billing paths.
-        let bedrock_only = LlmConfig { providers: Some(vec![LlmChoice::Bedrock]), ..both.clone() };
+        p.validate(&all).unwrap();
+        let e = p.validate(&LlmConfig::default()).unwrap_err().to_string();
+        assert_eq!(e, "this supervisor does not accept openai-api; it accepts anthropic-api, anthropic-bedrock, anthropic-vertex");
+        // The operator narrows the providers.
+        let bedrock_only = LlmConfig { providers: Some(vec![Provider::AnthropicBedrock, Provider::OpenaiBedrock]), ..all };
         bedrock_only.check().unwrap();
-        p.validate(&bedrock_only).unwrap();
-        p.llm = LlmChoice::Openai;
         assert!(p.validate(&bedrock_only).is_err());
+        p.llm = Provider::OpenaiBedrock;
+        p.validate(&bedrock_only).unwrap();
         // Config errors.
-        let cfg = |models: &[&str], providers: Option<Vec<LlmChoice>>| LlmConfig { models: models.iter().map(|m| m.to_string()).collect(), providers };
-        assert!(cfg(&["gpt-6.2-sol"], Some(vec![LlmChoice::Anthropic])).check().is_err());
-        assert!(cfg(&[], None).check().is_err());
-        assert!(cfg(&["gpt-6.2-sol", "gpt-6.2-sol"], None).check().is_err());
-        assert!(cfg(&["weaker-model"], None).check().is_err());
-        assert_eq!(model("gpt-6.2-sol").unwrap().id_for(LlmChoice::Bedrock), "global.openai.gpt-6.2-sol");
+        assert!(runs(&["gpt-6.2-sol"], Some(vec![Provider::AnthropicApi])).check().is_err());
+        assert!(runs(&[], None).check().is_err());
+        assert!(runs(&["gpt-6.2-sol", "gpt-6.2-sol"], None).check().is_err());
+        assert!(runs(&["weaker-model"], None).check().is_err());
+        assert_eq!(model("gpt-6.2-sol").unwrap().id_for(Provider::OpenaiBedrock), "global.openai.gpt-6.2-sol");
         assert!(MODELS.iter().all(|m| m.bedrock_id.starts_with("global.")));
         for url in [endpoints::BEDROCK_MESSAGES, endpoints::BEDROCK_RESPONSES] {
             assert!(url.starts_with(&format!("https://bedrock-runtime.{}.amazonaws.com/", endpoints::BEDROCK_REGION)));
@@ -615,22 +662,30 @@ mod tests {
     }
 
     #[test]
-    fn grants_outlive_a_model_upgrade() {
-        let runs = |models: &[&str]| LlmConfig { models: models.iter().map(|m| m.to_string()).collect(), providers: None };
-        let mut p = payload();
-        p.model = Some("claude-opus-5-5".into());
-        let resolved = |llm: &LlmConfig| llm.resolve(p.model.as_deref()).map(|m| m.id);
-        assert_eq!(resolved(&runs(&["claude-opus-5-6", "gpt-6.2-sol"])).unwrap(), "claude-opus-5-6");
-        assert_eq!(resolved(&runs(&["claude-opus-5-6", "claude-opus-5-5"])).unwrap(), "claude-opus-5-5", "as long as it is run");
-        assert!(resolved(&runs(&["gpt-6.2-sol"])).is_err(), "never another model");
-        assert!(runs(&["claude-opus-5-5"]).resolve(Some("claude-opus-5-6")).is_err(), "never an older version");
-        p.validate(&runs(&["claude-opus-5-6"])).unwrap();
-        for old in MODELS {
-            let Some(id) = old.successor else { continue };
-            let new = model(id).unwrap();
-            assert!(MODELS.iter().position(|m| m.id == id) < MODELS.iter().position(|m| m.id == old.id), "newest first: no cycles");
-            assert!(old.providers.iter().all(|p| new.providers.contains(p)), "{id} must be served through every provider of {}", old.id);
+    fn older_grants_named_a_model() {
+        let provider = |llm: &str, model: Option<&str>| {
+            let mut v = serde_json::to_value(payload()).unwrap();
+            v["llm"] = llm.into();
+            if let Some(m) = model {
+                v["model"] = m.into();
+            }
+            serde_json::from_value::<SecretPayload>(v).map(|p| p.llm)
+        };
+        for (llm, model, expected) in [
+            ("bedrock", None, Provider::AnthropicBedrock),
+            ("bedrock", Some("claude-opus-5-5"), Provider::AnthropicBedrock),
+            ("bedrock", Some("gpt-6.2-sol"), Provider::OpenaiBedrock),
+            ("anthropic", None, Provider::AnthropicApi),
+            ("vertex", Some("claude-opus-5-5"), Provider::AnthropicVertex),
+            ("openai", Some("gpt-6.2-sol"), Provider::OpenaiApi),
+            ("chatgpt", Some("gpt-6.2-sol"), Provider::OpenaiChatgpt),
+        ] {
+            assert_eq!(provider(llm, model).unwrap(), expected, "{llm} {model:?}");
         }
+        for p in Provider::ALL {
+            assert_eq!(provider(p.id(), None).unwrap(), p);
+        }
+        assert!(provider("elsewhere", None).is_err());
     }
 
     #[test]
@@ -670,7 +725,7 @@ mod tests {
         let provider = "projects/123456/locations/global/workloadIdentityPools/ellmender/providers/ellmender";
         let gcp = |provider: &str, email: &str| {
             let mut p = payload();
-            (p.aws, p.llm, p.compute) = (None, LlmChoice::Vertex, ComputeChoice::Gcp);
+            (p.aws, p.llm, p.compute) = (None, Provider::AnthropicVertex, ComputeChoice::Gcp);
             p.gcp = Some(GcpCredentials {
                 service_account: serde_json::Value::Null,
                 federation: Some(GcpFederation { provider: provider.into(), service_account: email.into() }),

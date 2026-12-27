@@ -24,7 +24,7 @@ aws_instance_type = "m7i.xlarge"
 [worker.aws_amis]
 # "us-east-1" = "ami-…"   (once the worker AMI is published)
 
-# Both models; funders pick one per grant. Opus 5.6: Anthropic API, Bedrock, Vertex AI.
-# GPT-6.2 Sol: OpenAI API, Bedrock.
+# Best first. Funders choose only a provider; each job uses the first model that its provider serves
+# and that the funder's account can use.
 [llm]
-models = ["claude-opus-5-6", "gpt-6.2-sol"]
+models = ["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"]

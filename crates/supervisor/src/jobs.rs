@@ -12,6 +12,7 @@ use ellmender_core::llm::Usage;
 use ellmender_core::{now_unix, prompt, transcript};
 use serde_json::json;
 
+use crate::models::{self, Choice, NoModel};
 use crate::audit::{self, Ledger, Takedowns};
 use crate::federation;
 use crate::grants::Grant;
@@ -144,8 +145,8 @@ fn cloud_name(compute: ComputeChoice) -> &'static str {
 }
 
 /// The first grant (newest first) that still has enough budget and gives access, with its
-/// remaining LLM dollars and compute seconds. The error says what is wrong with each grant.
-async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_url: &str) -> Result<(Arc<Grant>, f64, i64)> {
+/// remaining LLM dollars and compute seconds and the model to use. The error says what is wrong with each grant.
+async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_url: &str) -> Result<(Arc<Grant>, f64, i64, Choice)> {
     let mut problems = Vec::new();
     let mut may_recover = false;
     for g in grants {
@@ -163,7 +164,13 @@ async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], new_grant_
                     may_recover |= !e.is::<Refusal>();
                     format!("{e:#}")
                 } else {
-                    return Ok((g.clone(), usd, secs));
+                    match models::choose(state, g.on_behalf(), &g.secret).await {
+                        Ok(choice) => return Ok((g.clone(), usd, secs, choice)),
+                        Err(e) => {
+                            may_recover |= !e.is::<NoModel>();
+                            format!("{e:#}")
+                        }
+                    }
                 }
             }
         };
@@ -371,7 +378,7 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
         return Err(refusal("this repository is under a legal hold"));
     }
     let here = req.focus_url().unwrap_or_else(|| thread.url.clone());
-    let (grant, remaining_usd, remaining_secs) = pick_grant(state, gh, req.grants, &new_grant_url(state, requester, &here)).await?;
+    let (grant, remaining_usd, remaining_secs, choice) = pick_grant(state, gh, req.grants, &new_grant_url(state, requester, &here)).await?;
     let max_secs = (cfg.max_job_minutes as i64 * 60).min(remaining_secs);
     let job_id = match reserved {
         Some(id) => id.to_string(),
@@ -387,10 +394,7 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
     };
     let started_at: i64 = job_id.split('-').next().unwrap_or_default().parse().context("job id")?;
 
-    let mut secret = grant.secret.clone();
-    // The grant's model, if the operator still runs it; the job keeps it from now on.
-    let model = cfg.llm.resolve(secret.model.as_deref())?;
-    secret.model = Some(model.id.to_string());
+    let secret = grant.secret.clone();
     let compute_usd_per_hour = secret.compute_usd_per_hour(&cfg.worker)?;
     let audit_dir = audit::job_dir(started_at, requester, &thread.repo, &thread.thread, req.focus);
     // The posts live on in the prompt; the record keeps only what is needed to comment.
@@ -398,6 +402,8 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
     let job = Job {
         id: job_id,
         header: grant.header.clone(),
+        model: choice.model.id.into(),
+        model_note: choice.note(secret.llm),
         secret,
         thread: bare_thread,
         thread_key: tkey.to_string(),
@@ -450,6 +456,7 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
         "funding_identity": grant.identity,
         "model": model.id,
         "provider_model_id": model.id_for(job.secret.llm),
+        "model_note": job.model_note,
         "llm_provider": job.secret.llm,
         "compute_provider": job.secret.compute,
         "spot": job.header.spot,
@@ -486,12 +493,13 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
     if req.thread.comments.iter().any(|c| c.body.contains(audit_url)) {
         return Ok(());
     }
+    let model_note = job.model_note.as_ref().map(|n| format!("\n\n{n}")).unwrap_or_default();
     let follow = viewer_url.map(|u| format!(" [Follow the work here]({u}).")).unwrap_or_default();
     gh.comment(
         &job.thread,
         &format!(
             "Working on this for @{} (funded by [grant `{}`]({}), compute in {} account `{}`). \
-             The prompt is in the [audit record]({audit_url}).{follow}",
+             The prompt is in the [audit record]({audit_url}).{follow}{model_note}",
             req.requester,
             &grant_id[..12.min(grant_id.len())],
             grant.audit_url,
@@ -885,7 +893,7 @@ pub(crate) mod store_tests {
     use super::*;
     use crate::state::Job;
     use ellmender_core::envelope::{Header, SupervisorKey, ThreadRef};
-    use ellmender_core::policy::{ComputeChoice, LlmChoice, SecretPayload};
+    use ellmender_core::policy::{ComputeChoice, Provider, SecretPayload};
 
     pub(crate) fn test_state(path: std::path::PathBuf) -> Arc<AppState> {
         use rsa::pkcs1::EncodeRsaPrivateKey;
@@ -934,7 +942,7 @@ pub(crate) mod store_tests {
                 spot: true,
             },
             secret: SecretPayload {
-                llm: LlmChoice::Anthropic,
+                llm: Provider::AnthropicApi,
                 model: None,
                 compute: ComputeChoice::Aws,
                 aws: None,
@@ -981,6 +989,8 @@ pub(crate) mod store_tests {
             funder_id: None,
             compute_usd_per_hour: 0.0,
             live_bucket: None,
+            model: String::new(),
+            model_note: None,
         }
     }
 

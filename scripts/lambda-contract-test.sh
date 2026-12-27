@@ -68,7 +68,7 @@ assert r[3]["statusCode"] == 204 and r[3]["headers"].get("access-control-allow-o
 policy = json.loads(r[4]["body"])
 prices = policy.pop("compute_usd_per_hour")
 assert list(prices["aws"]) == ["us-east-1"] and 0.1 < prices["aws"]["us-east-1"] < 1 and 0.1 < prices["gcp"]["europe-west4"] < 1, prices
-assert r[4]["statusCode"] == 200 and policy == {"federation": {"aws": None, "gcp": None}, "max_job_minutes": 180, "sign_in": None, "viewer_url": None, "models": [{"id": "claude-opus-5-6", "providers": ["anthropic", "bedrock", "vertex"]}]}, r[4]
+assert r[4]["statusCode"] == 200 and policy == {"federation": {"aws": None, "gcp": None}, "max_job_minutes": 180, "sign_in": None, "viewer_url": None, "providers": [{"id": f"anthropic-{p}", "model": "claude-opus-5-6"} for p in ("api", "bedrock", "vertex")]}, r[4]
 assert r[4]["headers"].get("access-control-allow-origin") == origin, r[4]
 assert tasks["req-0"]["kind"] == "error", tasks
 print("lambda contract ok: function URL events routed (healthz, public key, webhook auth, CORS, policy); bad task rejected")

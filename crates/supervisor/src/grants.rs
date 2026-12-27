@@ -194,6 +194,9 @@ pub struct GrantResponse {
     pub funding_identity: FundingIdentity,
     pub audit_url: String,
     pub started_on: Option<String>,
+    /// What a job of this grant would use now, and why if it is not the best model.
+    pub model: String,
+    pub model_note: Option<String>,
 }
 
 pub(crate) type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
@@ -334,7 +337,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
     ensure!(header.budget.max_compute_usd.is_some(), "the budget needs a maximum compute spend in USD: reload the funding page");
     secret.compute_usd_per_hour(&cfg.worker)?; // known for the region
     let who = OnBehalf { funder_id: Some(funder_id), beneficiary: &header.beneficiaries[0] };
-    if let (ellmender_core::policy::LlmChoice::Chatgpt, Some(auth)) = (secret.llm, &secret.codex_auth) {
+    if let (ellmender_core::policy::Provider::OpenaiChatgpt, Some(auth)) = (secret.llm, &secret.codex_auth) {
         // Workers never refresh the login, so every job must end before the access token expires.
         let usable_until = ellmender_core::chatgpt::parse(auth)?.expires_at - cfg.max_job_minutes as i64 * 60;
         ensure!(
@@ -356,11 +359,12 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
         None => None,
     };
 
-    // Who pays: determined before the credentials are used for anything else, then published.
+    // Who pays: determined before the credentials are used for anything but the check which model the
+    // account can use, then published.
     let aws = federation::aws_credentials(state, who, &secret, None).await.context("AWS credentials")?.map(|(c, _)| c);
     let gcp_token = federation::gcp_token(state, who, &secret, gcp::SCOPE_COMPUTE).await.context("GCP credentials")?;
-    let model = cfg.llm.resolve(secret.model.as_deref())?;
-    let funding = identity::introspect(&state.http, &secret, aws.as_ref(), gcp_token.as_ref(), model.id).await?;
+    let choice = crate::models::choose(state, who, &secret).await.context("this grant cannot be used")?;
+    let funding = identity::introspect(&state.http, &secret, aws.as_ref(), gcp_token.as_ref(), choice.model.id).await?;
 
     let record = serde_json::json!({
         "grant_id": header.grant_id,
@@ -370,7 +374,6 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
         "expires_at": header.expires_at,
         "budget": header.budget,
         "spot": header.spot,
-        "model": model.id,
         "llm_provider": secret.llm,
         "compute_provider": secret.compute,
         "funding_identity": funding,
@@ -391,6 +394,7 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
     )
     .await?;
 
+    let provider = secret.llm;
     let live_token = random_token();
     let live = live_bucket(state, who, &secret).await.map(|bucket| LiveView { bucket, token_hash: sha256_hex(&live_token) });
     let live_token = live.is_some().then_some(live_token);
@@ -414,7 +418,10 @@ async fn accept(state: &Arc<AppState>, envelope: &str, funder_id: u64) -> Result
     if start.is_some() {
         crate::tasks::dispatch(state, crate::tasks::Task::StartAt { grant_id: header.grant_id.clone() }).await?;
     }
+    let model_note = choice.note(provider);
     Ok(GrantResponse {
+        model: choice.model.id.into(),
+        model_note,
         grant_id: header.grant_id,
         beneficiaries: header.beneficiaries,
         live_token,
@@ -515,7 +522,7 @@ pub async fn live(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
 pub(crate) mod tests {
     use super::*;
     use ellmender_core::identity::ProviderIdentity;
-    use ellmender_core::policy::{AwsCredentials, ComputeChoice, LlmChoice};
+    use ellmender_core::policy::{AwsCredentials, ComputeChoice, Provider};
 
     #[test]
     fn client_ip_comes_from_the_platform_not_headers() {
@@ -553,7 +560,7 @@ pub(crate) mod tests {
             spot: true,
         };
         let secret = SecretPayload {
-            llm: LlmChoice::Bedrock,
+            llm: Provider::AnthropicBedrock,
             model: None,
             compute: ComputeChoice::Aws,
             aws: Some(AwsCredentials {
