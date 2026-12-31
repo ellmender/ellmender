@@ -37,6 +37,9 @@ aws_proxy_instance_type = "t8i.small"
 # and that the funder's account can use.
 [llm]
 models = ["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"]
+# Without Amazon Bedrock and Vertex AI: neither has been used in a live job, and new accounts there often have no
+# access to these models or no quota. To offer them again, remove this line.
+providers = ["anthropic-api", "openai-api", "openai-chatgpt"]
 
 # PCR4 (the signed unified kernel image) of ellmender-codex-worker-prototype-v8, read from its
 # first boot (Cloud Build 19dc0602-4e53-4f0a-85f8-eaf85fa91846).
