@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use ellmender_core::github::Gh;
 use ellmender_core::now_unix;
-use ellmender_core::protocol::{Credentials, Report, ReportAck, ReportKind, RunnerRequest, SandboxRequest, SandboxStatus, SealedRequest, SourceAccess};
+use ellmender_core::protocol::{Credentials, Report, ReportAck, ReportKind, RunnerReply, RunnerRequest, SandboxRequest, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{Direction, Session};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -117,9 +117,9 @@ impl Supervisor {
         self.call("sandbox", &SandboxRequest { lost }, MAX_TRIES).await
     }
 
-    /// Start runner VM `number`, if it is the next one, and ask how it is; or `stop` it.
-    pub async fn runner(&self, number: u32, stop: bool) -> Result<SandboxStatus> {
-        self.call("runner", &RunnerRequest { number, stop }, MAX_TRIES).await
+    /// Start runner VM `number` for at most `max_secs`, if it is the next one, and ask how it is; or `stop` it.
+    pub async fn runner(&self, number: u32, stop: bool, max_secs: i64) -> Result<RunnerReply> {
+        self.call("runner", &RunnerRequest { number, stop, max_secs }, MAX_TRIES).await
     }
 
     /// Credentials that are valid for a while. Ask for them at every use, never keep them.

@@ -11,7 +11,7 @@ use ellmender_core::compute::{instance_name, Role};
 use ellmender_core::github::App;
 use ellmender_core::llm::LlmAccess;
 use ellmender_core::policy::ComputeChoice;
-use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, ReviewSpec, RunnerRequest, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest, SourceAccess};
+use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, ReviewSpec, RunnerReply, RunnerRequest, REPORT_BEFORE_SECS, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt, transcript};
 
@@ -175,10 +175,10 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         llm,
         credentials,
         max_llm_usd: (job.max_llm_usd - job.usage_base.usd(job.model())).max(0.0),
-        deadline: job.deadline - 120,
+        deadline: job.deadline - REPORT_BEFORE_SECS,
         attempt: job.attempts,
         resume_context,
-        review: job.review.then(|| ReviewSpec { reviewer_prompt_sha256: prompt::reviewer_sha256(), last_runner: job.runner.number }),
+        review: job.review.then(|| ReviewSpec { reviewer_prompt_sha256: prompt::reviewer_sha256(), last_runner: job.runner.number, time: job.time }),
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &spec)?;
     jobs::update(state, &job.id, |j| {
@@ -297,10 +297,10 @@ async fn runner_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seale
     let (job, session) = attested_job(state, &req.job_id).await?;
     let request: RunnerRequest = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body).context(Refused)?;
     ensure!(job.review, anyhow!("changes of this job are not reviewed").context(Refused));
-    jobs::runner(state, &job.id, request.number, request.stop).await?;
+    jobs::runner(state, &job.id, request.number, request.stop, request.max_secs).await?;
     let (job, _) = attested_job(state, &req.job_id).await?;
     ensure!(job.runner.number == request.number, anyhow!("the current runner VM has number {}", job.runner.number).context(Refused));
-    let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &status(job.runner))?;
+    let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &RunnerReply { vm: status(job.runner), time: job.time })?;
     Ok(SealedRequest { job_id: job.id, body })
 }
 

@@ -176,7 +176,7 @@ async fn run(
         Some(r) => {
             anyhow::ensure!(r.reviewer_prompt_sha256 == prompt::reviewer_sha256(), "supervisor and worker disagree on the reviewer's prompt");
             let reviewer = review::Reviewer::new(http.clone(), sup.clone(), spec.llm.clone(), prompt::reviewer_prompt(&spec.org), cli.workdir.clone());
-            let review = tools::Review { reviewer, job_id: spec.job_id.clone(), runners: r.last_runner, commits: Default::default() };
+            let review = tools::Review { reviewer, job_id: spec.job_id.clone(), runners: r.last_runner, time: r.time, commits: Default::default() };
             (format!("{system}\n{}", prompt::REVIEWED_WORK), Some(review))
         }
     };
@@ -188,6 +188,7 @@ async fn run(
         clones: Default::default(),
         pending_org_actions: vec![],
         finished: None,
+        deadline: spec.deadline,
         review,
     };
     let tool_defs = tools::definitions(tb.review.is_some());
@@ -230,7 +231,7 @@ async fn run(
     let mut stop_reason = String::new();
 
     for _ in 0..cli.max_turns {
-        if now_unix() > spec.deadline - 300 {
+        if now_unix() > tb.deadline - 300 {
             stop_reason = "deadline reached".into();
             break;
         }

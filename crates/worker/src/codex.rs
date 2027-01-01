@@ -225,8 +225,12 @@ pub async fn run(
     let LlmCredentials::Chatgpt { codex_auth } = &spec.llm.creds else { bail!("not a ChatGPT job") };
     let model = ellmender_core::policy::model(&spec.llm.model)?;
     let codex = Codex { program: CODEX.into(), dir: RUNTIME_DIR.into(), worker_exe, auth: codex_auth, model: model.id, system, workdir };
-    let left = std::time::Duration::from_secs((spec.deadline - now_unix() - 300).max(0) as u64);
-    codex.run(kickoff, tokio::time::Instant::now() + left, sup, tb, journal).await
+    codex.run(kickoff, tokio::time::Instant::now() + time_left(spec.deadline), sup, tb, journal).await
+}
+
+/// How long Codex may work if the final report is due at `deadline`.
+fn time_left(deadline: i64) -> std::time::Duration {
+    std::time::Duration::from_secs(deadline.saturating_sub(now_unix() + 300).clamp(0, 30 * 86_400) as u64)
 }
 
 struct Codex<'a> {
@@ -318,6 +322,8 @@ impl Codex<'_> {
         let mut seen = Seen::default();
         let mut finish_grace: Option<tokio::time::Instant> = None;
         let status = loop {
+            // Scripts bring it forward.
+            let deadline = deadline.min(tokio::time::Instant::now() + time_left(tb.deadline));
             let grace = finish_grace.unwrap_or(deadline);
             tokio::select! {
                 status = child.wait() => break Some(status?),
@@ -748,7 +754,8 @@ mod tests {
             clones: Default::default(),
             pending_org_actions: vec![],
             finished: None,
-            review: Some(crate::tools::Review { reviewer, job_id: "j".into(), runners: 0, commits: Default::default() }),
+            deadline: i64::MAX,
+            review: Some(crate::tools::Review { reviewer, job_id: "j".into(), runners: 0, time: crate::tools::tests::plenty(), commits: Default::default() }),
         };
         let mut journal = Journal::at("j", "o/transcripts", "jobs/j", 1);
         let codex = Codex {
@@ -839,6 +846,7 @@ mod tests {
             clones: Default::default(),
             pending_org_actions: vec![],
             finished: None,
+            deadline: i64::MAX,
             review: None,
         };
         let mut journal = Journal::at("j", "o/transcripts", "jobs/j", 1);
@@ -884,7 +892,7 @@ mod flush_tests {
             format!(r#"{{"verdict": "{verdict}", "reason": "its title"}}"#)
         };
         let review = crate::tools::Review {
-            reviewer: crate::review::Reviewer::Stub(Box::new(answer)), job_id: "j".into(), runners: 0, commits: Default::default(),
+            reviewer: crate::review::Reviewer::Stub(Box::new(answer)), job_id: "j".into(), runners: 0, time: crate::tools::tests::plenty(), commits: Default::default(),
         };
         let mut tb = Toolbox {
             commit_trailer: String::new(),
@@ -894,6 +902,7 @@ mod flush_tests {
             clones: Default::default(),
             pending_org_actions: vec![],
             finished: None,
+            deadline: i64::MAX,
             review: Some(review),
         };
         let mut journal = Journal::at("j", "o/transcripts", "jobs/j", 1);
@@ -959,6 +968,7 @@ mod flush_tests {
             clones: Default::default(),
             pending_org_actions: vec![],
             finished: None,
+            deadline: i64::MAX,
             review: None,
         };
         let mut journal = Journal::at("j", "o/transcripts", "jobs/j", 1);

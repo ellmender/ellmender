@@ -8,7 +8,7 @@ use ellmender_core::gcp::GcpToken;
 use ellmender_core::github::{App, Gh, Thread};
 use ellmender_core::llm::Usage;
 use ellmender_core::policy::{AwsCredentials, SecretPayload};
-use ellmender_core::protocol::{PypiIndex, ReportAck};
+use ellmender_core::protocol::{ComputeTime, PypiIndex, ReportAck};
 use ellmender_core::seal::Session;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -155,9 +155,15 @@ pub struct Job {
     /// When the current runner VM was requested.
     #[serde(default)]
     pub runner_since: Option<i64>,
+    /// The longest that the current one may exist.
+    #[serde(default)]
+    pub runner_max_secs: i64,
     /// How long earlier runner VMs existed.
     #[serde(default)]
     pub runner_seconds: i64,
+    /// Where `deadline` comes from, if `review`.
+    #[serde(default)]
+    pub time: ComputeTime,
     /// At on-demand list prices.
     #[serde(default)]
     pub runner_usd_per_hour: f64,
@@ -220,7 +226,12 @@ impl Job {
 
     /// Retire the current runner VM, if there is one. Returns what has to be terminated.
     pub fn stop_runner(&mut self, now: i64) -> Option<InstanceHandle> {
-        self.runner_seconds = self.runner_seconds_until(now);
+        let total = self.runner_seconds_until(now);
+        if self.review {
+            self.time.charge(total - self.runner_seconds);
+            self.deadline = self.time.deadline();
+        }
+        self.runner_seconds = total;
         self.runner_since = None;
         self.runner.endpoint = None;
         self.runner.unavailable.get_or_insert_with(|| "it was stopped".into());
@@ -228,7 +239,7 @@ impl Job {
     }
 
     pub fn runner_seconds_until(&self, now: i64) -> i64 {
-        self.runner_seconds + self.runner_since.map_or(0, |since| (now - since).max(0))
+        self.runner_seconds + self.runner_since.map_or(0, |since| (now - since).clamp(0, self.runner_max_secs))
     }
 
     /// Whether the next sandbox VM is a spot VM: as the grant says, until two were lost. The proxy

@@ -252,7 +252,7 @@ async fn only_the_same_proxy_can_attest_again() {
 
 #[tokio::test]
 async fn reviewed_jobs_need_a_worker_that_can_review() {
-    use ellmender_core::protocol::{RunnerRequest, SandboxStatus, SealedRequest};
+    use ellmender_core::protocol::{RunnerReply, RunnerRequest, SandboxStatus, SealedRequest};
     let mut s = setup().await;
     Arc::get_mut(&mut s.state).unwrap().cfg.review_changes = true;
     run_queued(&s.state, mention(&s.state), None).await.unwrap();
@@ -274,11 +274,12 @@ async fn reviewed_jobs_need_a_worker_that_can_review() {
         can_review: true,
     };
     let ask = |number, stop| {
-        let body = session.seal_json(Direction::WorkerToSupervisor, &id, &RunnerRequest { number, stop }).unwrap();
+        let body = session.seal_json(Direction::WorkerToSupervisor, &id, &RunnerRequest { number, stop, max_secs: 600 }).unwrap();
         let (state, request) = (s.state.clone(), SealedRequest { job_id: id.clone(), body });
         async {
             let Json(r) = worker_api::runner(State(state), Json(request)).await.map_err(|e| e.0)?;
-            Ok::<SandboxStatus, StatusCode>(session.open_json(Direction::SupervisorToWorker, &id, &r.body).unwrap())
+            let reply: RunnerReply = session.open_json(Direction::SupervisorToWorker, &id, &r.body).unwrap();
+            Ok::<SandboxStatus, StatusCode>(reply.vm)
         }
     };
     let vm = WorkerKey::generate();

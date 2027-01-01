@@ -33,8 +33,8 @@ pub struct Client {
     vm: Option<Vm>,
     /// The last VM was lost, so the next one starts empty.
     lost: Option<u32>,
-    /// This is for the runner VM with that number, which is never replaced.
-    runner: Option<u32>,
+    /// This is for the runner VM with that number, which is never replaced and exists for at most so many seconds.
+    runner: Option<(u32, i64)>,
 }
 
 /// Why a call has no reply.
@@ -52,8 +52,8 @@ impl Client {
     }
 
     /// For a runner VM, which starts with the first call.
-    pub fn runner(sup: Arc<Supervisor>, job_id: String, number: u32) -> Self {
-        Self { runner: Some(number), ..Self::new(sup, job_id) }
+    pub fn runner(sup: Arc<Supervisor>, job_id: String, number: u32, max_secs: i64) -> Self {
+        Self { runner: Some((number, max_secs)), ..Self::new(sup, job_id) }
     }
 
     pub async fn call(&mut self, call: &Call) -> std::result::Result<Output, CallError> {
@@ -77,7 +77,7 @@ impl Client {
         while self.vm.is_none() {
             let status = match self.runner {
                 Some(_) if self.lost.is_some() => bail!("the runner VM was lost"),
-                Some(number) => self.sup.runner(number, false).await?,
+                Some((number, max_secs)) => self.sup.runner(number, false, max_secs).await?.vm,
                 None => self.sup.sandbox(self.lost).await?,
             };
             self.lost = None;

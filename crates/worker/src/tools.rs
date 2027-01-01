@@ -15,7 +15,8 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::Engine;
 use ellmender_core::github::has_status;
 use ellmender_core::llm::Usage;
-use ellmender_core::protocol::OrgAction;
+use ellmender_core::now_unix;
+use ellmender_core::protocol::{ComputeTime, OrgAction, REPORT_BEFORE_SECS};
 use serde_json::{json, Value};
 
 use crate::journal::REDACT;
@@ -38,6 +39,8 @@ pub struct Toolbox {
     pub clones: BTreeMap<String, String>,
     pub pending_org_actions: Vec<OrgAction>,
     pub finished: Option<String>,
+    /// UNIX time by which the job must have reported. Scripts bring it forward.
+    pub deadline: i64,
     /// If set, changes need approval.
     pub review: Option<Review>,
 }
@@ -49,12 +52,25 @@ pub struct Review {
     pub job_id: String,
     /// Number of the last runner VM.
     pub runners: u32,
+    pub time: ComputeTime,
     /// Commits that an approved script made, or a merge of one, with their repository. The others that count as
     /// reviewed are those in a repository's default branch.
     pub commits: BTreeSet<(String, String)>,
 }
 
+/// For booting the runner VM, the clone and the push, in addition to the script.
+const RUNNER_OVERHEAD_SECS: i64 = 15 * 60;
+const MAX_SCRIPT_SECS: i64 = 3600;
+const DEFAULT_SCRIPT_SECS: i64 = 1800;
+
 impl Review {
+    /// The longest that a script may run if it starts now.
+    fn longest_script(&self) -> Result<i64> {
+        let secs = (self.time.longest_runner(now_unix()) - RUNNER_OVERHEAD_SECS).min(MAX_SCRIPT_SECS);
+        ensure!(secs >= 60, "the job's budget or time does not last for another script. Report what is done and what is left, and finish");
+        Ok(secs)
+    }
+
     fn add(&mut self, repo: &str, sha: &str) {
         self.commits.insert((repo.to_ascii_lowercase(), sha.to_owned()));
     }
@@ -198,7 +214,7 @@ fn all_definitions() -> Value {
                 "branch": {"type": "string", "description": "The branch to push to"},
                 "script": {"type": "string"},
                 "force": {"type": "boolean", "description": "Replace the branch even if it has commits that HEAD does not contain"},
-                "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 3600}
+                "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Default 1800. The budget must last for it"}
             }}
         },
         {
@@ -306,6 +322,11 @@ impl Toolbox {
         match name {
             RUN_SCRIPT => {
                 ensure!(input["script"].as_str().is_some_and(|s| !s.trim().is_empty()), "script is required");
+                let longest = review.longest_script()?;
+                ensure!(
+                    input["timeout_secs"].as_i64().is_none_or(|t| t <= longest),
+                    "the job's budget and time last for a script of at most {longest} seconds: choose a smaller timeout_secs"
+                );
                 self.push_target(&format!("{}/{}", self.org, input["repo"].as_str().context("repo")?), input).await?;
             }
             GITHUB_WRITE => {
@@ -535,12 +556,17 @@ impl Toolbox {
     async fn run_script(&mut self, input: &Value) -> Result<String> {
         let target = self.push_target(&format!("{}/{}", self.org, input["repo"].as_str().context("repo")?), input).await?;
         let review = self.review.as_mut().context("only for reviewed changes")?;
+        let timeout = input["timeout_secs"].as_i64().unwrap_or(DEFAULT_SCRIPT_SECS).clamp(1, review.longest_script()?);
         review.runners += 1;
         let number = review.runners;
-        let mut vm = Client::runner(self.sup.clone(), review.job_id.clone(), number);
-        let result = make_commit(&mut vm, &target, input, &self.commit_trailer).await;
-        if let Err(e) = self.sup.runner(number, true).await {
-            tracing::warn!("the runner VM was not stopped; it ends by itself: {e:#}"); // or with the next one
+        let mut vm = Client::runner(self.sup.clone(), review.job_id.clone(), number, timeout + RUNNER_OVERHEAD_SECS);
+        let result = make_commit(&mut vm, &target, input, timeout as u64, &self.commit_trailer).await;
+        match self.sup.runner(number, true, 0).await {
+            Ok(reply) => {
+                review.time = reply.time;
+                self.deadline = reply.time.deadline() - REPORT_BEFORE_SECS;
+            }
+            Err(e) => tracing::warn!("the runner VM was not stopped; it ends by itself: {e:#}"), // or with the next one
         }
         let (output, pack) = result?;
         let (commit, message) = self.push(&target, &pack).await?;
@@ -605,7 +631,7 @@ struct Target {
 const SCRIPT: &str = ".ellmender-script";
 
 /// Have a new VM clone the repository, run the script there and pack the commit. Returns the script's output too.
-async fn make_commit(vm: &mut Client, target: &Target, input: &Value, trailer: &str) -> Result<(String, Pack)> {
+async fn make_commit(vm: &mut Client, target: &Target, input: &Value, timeout_secs: u64, trailer: &str) -> Result<(String, Pack)> {
     let script = input["script"].as_str().context("script")?;
     let failed = |e| match e {
         CallError::Failed(e) => e,
@@ -617,7 +643,7 @@ async fn make_commit(vm: &mut Client, target: &Target, input: &Value, trailer: &
     let run = Call::Bash {
         command: format!("exec {upstream}sh -eu ~/{SCRIPT}"),
         cwd: target.name.clone(),
-        timeout_secs: input["timeout_secs"].as_u64().unwrap_or(1800).clamp(1, 3600),
+        timeout_secs,
         network: true,
     };
     let output = vm.call(&run).await.map_err(failed)?.text;
@@ -738,7 +764,7 @@ impl Toolbox {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn tb() -> Toolbox {
@@ -751,6 +777,7 @@ mod tests {
             clones: BTreeMap::new(),
             pending_org_actions: vec![],
             finished: None,
+            deadline: i64::MAX,
             review: None,
         }
     }
@@ -758,10 +785,31 @@ mod tests {
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    pub fn plenty() -> ComputeTime {
+        ComputeTime { budget_end: now_unix() + 36_000, cap: now_unix() + 36_000, runner_price: 1.0 }
+    }
+
+    #[tokio::test]
+    async fn scripts_start_only_if_the_budget_lasts() {
+        let mut t = tb();
+        t.review = reviewed("approve");
+        let script = |secs: i64| json!({"repo": "audit", "branch": "b", "script": "x", "timeout_secs": secs});
+        for (left, timeout, why) in [
+            (36_000, 3600, "only allowed"), // passes, up to the check of the repository
+            (600 + 2 * (900 + 1000), 1200, "at most 1000 seconds"),
+            (600 + 2 * (900 + 1000), 900, "only allowed"),
+            (600 + 2 * 900, 1, "another script"),
+        ] {
+            t.review.as_mut().unwrap().time.budget_end = now_unix() + left + 1; // a second may pass
+            let e = t.gate(RUN_SCRIPT, &script(timeout), &mut Usage::default()).await.unwrap_err().to_string();
+            assert!(e.contains(why), "{left} {timeout}: {e}");
+        }
+    }
+
     fn reviewed(answer: &'static str) -> Option<Review> {
         let answer = format!(r#"{{"verdict": "{answer}", "reason": "because"}}"#);
         let reviewer = Reviewer::Stub(Box::new(move |_| answer.clone()));
-        Some(Review { reviewer, job_id: "j".into(), runners: 0, commits: [("ellmender/foo".to_string(), A.to_string())].into() })
+        Some(Review { reviewer, job_id: "j".into(), runners: 0, time: plenty(), commits: [("ellmender/foo".to_string(), A.to_string())].into() })
     }
 
     #[test]
@@ -898,7 +946,7 @@ mod tests {
             async move {
                 let _ = std::fs::remove_dir_all(work.join("foo")); // each script has its own VM
                 let mut vm = crate::sandbox::tests::local(sup, &work, base).await;
-                make_commit(&mut vm, &target, &json!({"script": script}), "T: u").await
+                make_commit(&mut vm, &target, &json!({"script": script}), 30, "T: u").await
             }
         };
         let commit = "test \"$(git branch --show-current)\" = main\necho \"$UPSTREAM_URL\" > f\ngit commit -qam 'Change f'\ngit log -1 --format=%B";

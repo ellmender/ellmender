@@ -58,7 +58,7 @@ pub struct SandboxRequest {
     pub lost: Option<u32>,
 }
 
-/// `POST /v1/worker/runner`, sealed proxy→supervisor. Answered with a [`SandboxStatus`].
+/// `POST /v1/worker/runner`, sealed proxy→supervisor. Answered with a [`RunnerReply`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunnerRequest {
     /// Runner VMs are numbered from 1 within a job. The first request with the next number starts that VM
@@ -67,6 +67,48 @@ pub struct RunnerRequest {
     /// The VM is no longer needed.
     #[serde(default)]
     pub stop: bool,
+    /// The longest that the VM may exist; it is deleted then. Only for the first request.
+    pub max_secs: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RunnerReply {
+    pub vm: SandboxStatus,
+    /// Changes when a VM has ended.
+    pub time: ComputeTime,
+}
+
+/// How long a job with runner VMs may take. Both ends are UNIX times.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ComputeTime {
+    /// When the two permanent VMs will have used up the grant's compute budget. Each runner VM brings this forward.
+    pub budget_end: i64,
+    /// The latest end, whatever the budget.
+    pub cap: i64,
+    /// Price of a runner VM relative to the two permanent ones.
+    pub runner_price: f64,
+}
+
+/// A worker must have made its final report this long before the job's deadline.
+pub const REPORT_BEFORE_SECS: i64 = 120;
+/// Left after a script at its longest, to merge its result and report.
+const AFTER_RUNNER_SECS: i64 = 10 * 60;
+
+impl ComputeTime {
+    pub fn deadline(&self) -> i64 {
+        self.budget_end.min(self.cap)
+    }
+
+    /// A runner VM existed for this long.
+    pub fn charge(&mut self, secs: i64) {
+        self.budget_end -= (secs as f64 * self.runner_price).ceil() as i64;
+    }
+
+    /// The longest that a runner VM started now may exist. The other VMs cost money at the same time.
+    pub fn longest_runner(&self, now: i64) -> i64 {
+        let affordable = (self.budget_end - AFTER_RUNNER_SECS - now) as f64 / (1.0 + self.runner_price);
+        (affordable as i64).min(self.cap - AFTER_RUNNER_SECS - now).max(0)
+    }
 }
 
 /// For jobs whose changes are reviewed.
@@ -75,9 +117,10 @@ pub struct ReviewSpec {
     pub reviewer_prompt_sha256: String,
     /// Number of the job's last runner VM, 0 if it had none.
     pub last_runner: u32,
+    pub time: ComputeTime,
 }
 
-/// Reply to a [`SandboxRequest`] or [`RunnerRequest`].
+/// Reply to a [`SandboxRequest`], and part of a [`RunnerReply`].
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SandboxStatus {
@@ -291,6 +334,22 @@ pub struct SealedRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runner_vms_bring_the_deadline_forward_by_what_they_cost() {
+        let time = ComputeTime { budget_end: 10_000, cap: 50_000, runner_price: 0.5 };
+        assert_eq!((time.deadline(), time.longest_runner(0)), (10_000, 6_266));
+        // Even at its longest, the budget holds and there is time left.
+        for now in [0, 1, 777, 5_000, 9_000, 9_400, 20_000] {
+            let (mut t, longest) = (time, time.longest_runner(now));
+            t.charge(longest);
+            assert!(longest == 0 || t.deadline() - (now + longest) >= AFTER_RUNNER_SECS - 1, "{now}");
+        }
+        // With budget to spare, runner VMs cost no time.
+        let mut rich = ComputeTime { cap: 5_000, ..time };
+        rich.charge(1_000);
+        assert_eq!((rich.deadline(), rich.longest_runner(0)), (5_000, 4_400));
+    }
 
     #[test]
     fn gce_evidence_survives_the_tagged_enum() {

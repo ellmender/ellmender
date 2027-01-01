@@ -9,6 +9,7 @@ use ellmender_core::github::{render_thread, Comment, Gh, StartingPoint, Thread};
 use ellmender_core::policy::{AwsCredentials, ComputeChoice};
 use ellmender_core::gcp::{GcpToken, SCOPE_COMPUTE};
 use ellmender_core::llm::Usage;
+use ellmender_core::protocol::ComputeTime;
 use ellmender_core::{now_unix, prompt, transcript};
 use serde_json::json;
 
@@ -161,11 +162,7 @@ async fn pick_grant(state: &AppState, gh: &Gh, grants: &[Arc<Grant>], chosen: bo
     let mut problems = Vec::new();
     let mut may_recover = false;
     for g in grants {
-        // A job with reviewed changes never costs more than with a runner VM all the time.
-        let price = g.secret.compute_usd_per_hour(&state.cfg.worker).and_then(|usd| {
-            Ok(usd + if state.cfg.review_changes { g.secret.runner_usd_per_hour(&state.cfg.worker)? } else { 0.0 })
-        });
-        let problem = match price {
+        let problem = match g.secret.compute_usd_per_hour(&state.cfg.worker) {
             Err(e) => format!("{e:#}"),
             Ok(usd_per_hour) => {
                 let (ledger, _) = Ledger::load(gh, &state.cfg, &g.header.grant_id).await?;
@@ -404,7 +401,8 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
     let chosen = options.grant.as_deref().map(|id| chosen_grant(req.grants, id)).transpose()?;
     let grants = chosen.map_or(req.grants, std::slice::from_ref);
     let (grant, remaining_usd, remaining_secs, choice) = pick_grant(state, gh, grants, chosen.is_some(), &new_grant_url).await?;
-    let max_secs = (cfg.max_job_minutes as i64 * 60).min(remaining_secs);
+    let cap_secs = cfg.max_job_minutes as i64 * 60;
+    let max_secs = cap_secs.min(remaining_secs);
     let job_id = match reserved {
         Some(id) => id.to_string(),
         None => {
@@ -445,7 +443,13 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
         review: cfg.review_changes,
         runner: Default::default(),
         runner_since: None,
+        runner_max_secs: 0,
         runner_seconds: 0,
+        time: ComputeTime {
+            budget_end: started_at.saturating_add(remaining_secs),
+            cap: started_at + cap_secs,
+            runner_price: runner_usd_per_hour / compute_usd_per_hour,
+        },
         runner_usd_per_hour,
         session: None,
         handshake: None,
@@ -552,8 +556,6 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
 const MAX_ATTEMPTS: u32 = 4;
 /// Most sandbox VMs that may be lost before a job gets no other.
 const MAX_SANDBOX_LOSSES: u32 = 6;
-/// A runner VM ends by itself after this time: longer than booting, the longest script and the push take.
-const MAX_RUNNER_SECS: i64 = 100 * 60;
 /// A job is not resumed with less time than this left.
 const MIN_RESUME_SECS: i64 = 15 * 60;
 /// A job whose worker VM has not been recorded after this long failed to launch.
@@ -579,7 +581,7 @@ async fn launch(state: &AppState, job: &Job, role: Role) -> Result<Option<Instan
         boot: BootInfo { job_id: job.id.clone(), supervisor_url: cfg.public_url.clone(), role },
         number,
         spot,
-        max_runtime_secs: if role == Role::Runner { left.min(MAX_RUNNER_SECS) } else { left } as u64,
+        max_runtime_secs: if role == Role::Runner { left.min(job.runner_max_secs) } else { left } as u64,
     };
     let handle = match job.secret.compute {
         ComputeChoice::Gcp => {
@@ -669,8 +671,9 @@ pub async fn replace_sandbox(state: &AppState, job_id: &str, lost: u32) -> Resul
 }
 
 /// The proxy wants runner VM `number`, or no longer needs it. Starts it if it is the next one, after
-/// ending the one before, so that a job has at most one. A repeated request changes nothing.
-pub async fn runner(state: &AppState, job_id: &str, number: u32, stop: bool) -> Result<()> {
+/// ending the one before, so that a job has at most one, and if the budget lasts for `max_secs` of it. A
+/// repeated request changes nothing.
+pub async fn runner(state: &AppState, job_id: &str, number: u32, stop: bool, max_secs: i64) -> Result<()> {
     let (mut old, mut start) = (None, false);
     let found = update(state, job_id, |j| {
         (old, start) = (None, false);
@@ -684,13 +687,21 @@ pub async fn runner(state: &AppState, job_id: &str, number: u32, stop: bool) -> 
             }
             return current;
         }
-        start = j.runner.number.checked_add(1) == Some(number);
-        if start {
-            old = j.stop_runner(now_unix());
-            j.runner = Sandbox { number, ..Default::default() };
-            j.runner_since = Some(now_unix());
+        if j.runner.number.checked_add(1) != Some(number) {
+            return false;
         }
-        start
+        old = j.stop_runner(now_unix());
+        start = (1..=j.time.longest_runner(now_unix())).contains(&max_secs);
+        j.runner = Sandbox {
+            number,
+            unavailable: (!start).then(|| "the job's budget or time does not last for it".to_string()),
+            ..Default::default()
+        };
+        if start {
+            j.runner_since = Some(now_unix());
+            j.runner_max_secs = max_secs;
+        }
+        true
     })
     .await?;
     let Some(job) = found else { return Ok(()) };
@@ -1074,7 +1085,9 @@ pub(crate) mod store_tests {
             review: false,
             runner: Default::default(),
             runner_since: None,
+            runner_max_secs: 0,
             runner_seconds: 0,
+            time: Default::default(),
             runner_usd_per_hour: 0.0,
             session: None,
             handshake: None,
@@ -1172,11 +1185,13 @@ pub(crate) mod store_tests {
         let mut state = Arc::into_inner(test_state(path.clone())).unwrap();
         state.cfg.insecure_dev_mode = true; // launches nothing
         let state = &state;
+        let end = now_unix() + 3600;
+        let time = ComputeTime { budget_end: end, cap: end + 9999, runner_price: 2.0 };
         save(state, &test_job("plain"), Expect::Absent).await.unwrap();
-        runner(state, "plain", 1, false).await.unwrap();
+        runner(state, "plain", 1, false, 600).await.unwrap();
         assert_eq!(load(state, "plain").await.unwrap().unwrap().0.runner.number, 0, "only for jobs with review");
 
-        save(state, &Job { review: true, ..test_job("j1") }, Expect::Absent).await.unwrap();
+        save(state, &Job { review: true, time, ..test_job("j1") }, Expect::Absent).await.unwrap();
         let job = || async { load(state, "j1").await.unwrap().unwrap().0 };
         let attest = || {
             update(state, "j1", |j| {
@@ -1185,25 +1200,33 @@ pub(crate) mod store_tests {
                 true
             })
         };
-        runner(state, "j1", 2, false).await.unwrap();
+        runner(state, "j1", 2, false, 600).await.unwrap();
         assert_eq!(job().await.runner.number, 0, "not the next number");
-        runner(state, "j1", 1, false).await.unwrap();
+        runner(state, "j1", 1, false, 600).await.unwrap();
         attest().await.unwrap();
-        runner(state, "j1", 1, false).await.unwrap(); // a repeated request changes nothing
+        runner(state, "j1", 1, false, 600).await.unwrap(); // a repeated request changes nothing
         assert!(job().await.runner.endpoint.is_some());
-        runner(state, "j1", 2, false).await.unwrap();
+        runner(state, "j1", 2, false, 600).await.unwrap();
         let j = job().await;
         assert!(j.runner.number == 2 && j.runner.endpoint.is_none() && j.runner.unavailable.is_none(), "a new VM");
         assert!((60..70).contains(&j.runner_seconds), "{}", j.runner_seconds);
         attest().await.unwrap();
-        runner(state, "j1", 1, true).await.unwrap(); // late, about the one before
+        runner(state, "j1", 1, true, 0).await.unwrap(); // late, about the one before
         assert!(job().await.runner.endpoint.is_some());
         for _ in 0..2 {
-            runner(state, "j1", 2, true).await.unwrap();
+            runner(state, "j1", 2, true, 0).await.unwrap();
             let j = job().await;
             assert!(j.runner.endpoint.is_none() && j.runner.unavailable.is_some(), "it is never used again");
             assert!((120..135).contains(&j.runner_seconds_until(now_unix() + 999)), "a stopped one costs nothing");
+            assert_eq!(j.deadline, end - 2 * j.runner_seconds, "earlier by what they cost");
         }
+        runner(state, "j1", 3, false, 1000).await.unwrap();
+        let j = job().await;
+        assert!(j.runner.number == 3 && j.runner.unavailable.is_some() && j.runner_since.is_none(), "the budget does not last for it");
+        runner(state, "j1", 4, false, 800).await.unwrap();
+        let j = job().await;
+        assert!(j.runner.unavailable.is_none());
+        assert_eq!(j.runner_seconds_until(now_unix() + 9999), j.runner_seconds + 800, "it is deleted then");
         let _ = std::fs::remove_file(&path);
     }
 

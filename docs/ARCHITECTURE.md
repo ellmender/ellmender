@@ -262,8 +262,9 @@ To accept a contributor's pull request, the agent therefore writes the change in
 
 A refusal comes with a reason, and the agent may propose again until the budget is used up. Without a clear verdict
 nothing happens. Verdicts are in the transcript, an approval before it takes effect. The job's record has the hash of the reviewer's
-prompt. The LLM usage of reviews and the time of runner VMs count toward the grant's budget; a job's deadline is
-computed as if a runner VM existed all the time. The supervisor refuses workers that do not know reviews.
+prompt. The LLM usage of reviews and the time of runner VMs count toward the grant's budget. The
+deadline follows from the price of the two permanent VMs, and each runner VM brings it forward by what it cost. A script starts only if
+the budget lasts for its `timeout_secs`, with time to boot before it and to finish the job after it (`ComputeTime`). The supervisor refuses workers that do not know reviews.
 
 Files that a script builds cannot be attached to GitHub releases yet.
 
