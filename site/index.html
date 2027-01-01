@@ -86,10 +86,10 @@
       <legend>Who provides the AI model?</legend>
       <div class="choices">
         <label data-provider="anthropic-api"><input type="radio" name="llm" value="anthropic-api"> Claude: Anthropic API</label>
-        <label data-provider="anthropic-bedrock"><input type="radio" name="llm" value="anthropic-bedrock"> Claude: Amazon Bedrock</label>
-        <label data-provider="anthropic-vertex"><input type="radio" name="llm" value="anthropic-vertex"> Claude: Google Vertex AI</label>
+        <label data-provider="anthropic-bedrock"><input type="radio" name="llm" value="anthropic-bedrock"> Claude: Amazon Bedrock <span class="hint">(untested)</span></label>
+        <label data-provider="anthropic-vertex"><input type="radio" name="llm" value="anthropic-vertex"> Claude: Google Vertex AI <span class="hint">(untested)</span></label>
         <label data-provider="openai-api"><input type="radio" name="llm" value="openai-api"> GPT: OpenAI API</label>
-        <label data-provider="openai-bedrock"><input type="radio" name="llm" value="openai-bedrock"> GPT: Amazon Bedrock</label>
+        <label data-provider="openai-bedrock"><input type="radio" name="llm" value="openai-bedrock"> GPT: Amazon Bedrock <span class="hint">(untested)</span></label>
         <label data-provider="openai-chatgpt"><input type="radio" name="llm" value="openai-chatgpt"> GPT: ChatGPT plan (Codex CLI login)</label>
       </div>
       <p class="hint">The ellmender uses the best model it knows from this provider, now <code id="model"></code>. When a better one

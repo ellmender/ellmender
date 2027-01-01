@@ -37,12 +37,12 @@ same budget. The record of each job names its model.
 
 * *Claude, Anthropic API* (`anthropic-api`): an API key from the Claude Console. Use a workspace with a
   spend limit.
-* *Claude or GPT, Amazon Bedrock* (`anthropic-bedrock`, `openai-bedrock`): uses the AWS credentials below.
+* *Claude or GPT, Amazon Bedrock* (`anthropic-bedrock`, `openai-bedrock`; untested): uses the AWS credentials below.
   Permission: `bedrock:InvokeModel*`. Requests go to `bedrock-runtime` in `us-east-1` with the model's global
   inference profile, so AWS may process them in any commercial region. If your organization blocks regions
   with a service control policy, it must allow this
   ([AWS documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)).
-* *Claude, Google Vertex AI* (`anthropic-vertex`): uses the GCP service account below. Enable the Vertex AI
+* *Claude, Google Vertex AI* (`anthropic-vertex`; untested): uses the GCP service account below. Enable the Vertex AI
   API. Role: `roles/aiplatform.user`.
 * *GPT, OpenAI API* (`openai-api`): a Platform API key, billed at API prices (not a
   ChatGPT plan). Use a project with a budget limit.
