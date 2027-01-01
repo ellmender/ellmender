@@ -49,3 +49,21 @@ let sha = resolve_ref(gh, &full, git_ref).await?;
 - Org action publishes npm (and PyPI) packages built from any commit of any in-scope repository, with no release provenance check (HIGH, CWE-345), `crates/supervisor/src/org_actions.rs:279`
   - Fingerprint: `v3:28dab3906e04f80d9dfaf48ad013f1a25f5b9614a162d0d11097b9692367107a`
   - Fix (not verified): Publish only commits reachable from the repository default branch, or from a tag that matches the release naming, checked in code before dispatch and again before publish. Alternatively require explicit human approval per release, and restrict publishable repositories to an allow-list.
+
+## Human verdict
+
+- Verdict: false positive
+- By: felixhuttmann, 2027-01-01
+- Reason: The purpose of the ellmender is that an LLM acts autonomously, including actions that may be dangerous, and
+  releasing a package is one of them. The scan takes the missing check of the branch, tag or review for a gap in a
+  release gate, but which commit is released is deliberately the agent's decision. Requiring the default branch or a
+  tag would not stop a manipulated agent, because it can write both itself (see F1). The ellmender must also support
+  legacy repositories whose maintainer used to publish from their own laptop, and which lack GitHub build attestations
+  or PyPI / npm trusted publishing, so it cannot require those. What code does enforce is where a job can publish:
+  only under the name that belongs to a repository in its scope (`job_repo` in `crates/supervisor/src/org_actions.rs`,
+  `check_release` in `pypi.rs`, `inspect` in `npm.rs`), and never with the registry token in its hands. With
+  `review_changes`, which the scanned commit did not have yet, a build or release must also name a commit that
+  `run_script` pushed in this job or that is in the default branch, and a reviewer must approve it (`check` and
+  `check_commit` in `crates/worker/src/tools.rs`). Without it, there is deliberately no such check.
+- Documented in: docs/THREAT_MODEL.md, "Residual risks", the item about releases, and "Adversaries and mitigations",
+  the row about the PyPI and npm tokens

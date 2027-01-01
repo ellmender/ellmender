@@ -28,3 +28,31 @@
 ```
 let v = self.sup.gh().await?.api(m, path, body.as_ref()).await?;
 ```
+
+## Human verdict
+
+- Verdict: false positive
+- By: felixhuttmann, 2027-01-01
+- Reason: The purpose of the ellmender is that an LLM agent is trusted to perform privileged operations. Either the
+  agent's actions can be made trustworthy, or the idea of the ellmender is moot. The scan takes the refusal of
+  `git_push` to push to a default branch for a security boundary that the `github` tool bypasses. It is not one:
+  direct writes to the default branch of a maintained repository, forced ref updates, and merges of other people's
+  pull requests are intended (docs/ARCHITECTURE.md, step 9, the `git_push` and `github` bullets), although the code of
+  `git_push` still refuses the default branch. The limits are elsewhere. GitHub restricts the job's token to the job's
+  repositories, without administration permission (`worker_permissions` in `crates/core/src/github.rs`). Reserved
+  repositories are not among them, and the token for the ellmender's own source cannot write contents
+  (`source_permissions`). A job cannot rewrite the history of `audit` and `transcripts`. With `review_changes`, which
+  the scanned commit did not have yet, the API cannot be used to write files or move branches to other commits by
+  hand, only a commit that an approved script pushed can be merged, and other changes except comments need the
+  reviewer's approval (`check` and `write_kind` in `crates/worker/src/tools.rs`). Without it, the agent's judgment is
+  deliberately the only gate.
+
+  The finding also says that `%2e%2e` in a path gets past the check for `..` in `github_json`. That is correct, and
+  still so without `review_changes`: a call can leave `/repos/<org>/<repo>/`, reach `POST /graphql`, or create a
+  commit without the transcript link. But nobody gains anything that matters from it. GitHub enforces the token's
+  repositories and permissions on every endpoint, so GraphQL adds other operations, not more access. This also holds
+  for the source repository's token. The transcript is still published before the call, and the link in the commit is
+  "a convenience, not evidence" (docs/ARCHITECTURE.md). With `review_changes`, `is_read_or_comment` and `write_kind`
+  refuse such paths for writes.
+- Documented in: docs/THREAT_MODEL.md, "Residual risks", the item about the powers of a maintainer;
+  docs/ARCHITECTURE.md, step 9
