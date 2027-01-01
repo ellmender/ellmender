@@ -1,6 +1,7 @@
 import { sealEnvelope } from "./envelope.js";
 import { parseBeneficiaries } from "./beneficiaries.js";
 import { awsSetup, awsTerraform, gcpSetup, gcpTerraform } from "./federation.js";
+import { threadUrl } from "./links.js";
 import { prefill } from "./prefill.js";
 import { DEFAULT_AWS_REGION, DEFAULT_GCP_REGION, gcpRegions, gcpZone } from "./regions.js";
 import { authorizeUrl, currentSession, endSession, saveSession, signInReturn } from "./signin.js";
@@ -387,7 +388,10 @@ form.addEventListener("submit", async (ev) => {
     $("r-model").textContent = [res.model, res.model_note].filter(Boolean).join(". ");
     $("r-audit").href = res.audit_url;
     $("r-audit").textContent = res.audit_url;
-    $("r-start").textContent = res.started_on || "nothing yet: waiting for a mention";
+    const startedOn = threadUrl(res.started_on);
+    $("r-start").replaceChildren(startedOn
+      ? Object.assign(document.createElement("a"), { href: startedOn, target: "_blank", rel: "noopener", textContent: startedOn })
+      : res.started_on || "nothing yet: waiting for a mention");
     if (res.live_token) localStorage.setItem(liveKey(res.grant_id), res.live_token);
     $("r-live").textContent = res.live_token
       ? "Yes, in this browser: open a job in the viewer (linked in the ellmender's reply) and choose “Watch it live”."
