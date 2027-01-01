@@ -95,6 +95,35 @@ resource "google_compute_image" "worker" {
   depends_on = [google_project_service.apis]
 }
 
+# Version 9 measures the worker program before it starts it. Copied from our funder project, like version 8.
+resource "google_compute_image" "worker_v9" {
+  name              = "ellmender-worker-v9"
+  description       = "Ellmender worker (deploy/worker-image). Contains no credentials."
+  source_image      = "projects/ellmender-workspace/global/images/ellmender-worker-v9"
+  storage_locations = ["us"]
+  guest_os_features {
+    type = "UEFI_COMPATIBLE"
+  }
+  shielded_instance_initial_state {
+    dbs {
+      content   = filebase64("${path.module}/ellmender-worker-v9.der")
+      file_type = "X509"
+    }
+  }
+  lifecycle {
+    prevent_destroy = true
+    # See above. The source may be deleted.
+    ignore_changes = [shielded_instance_initial_state]
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_compute_image_iam_member" "worker_v9_public" {
+  image  = google_compute_image.worker_v9.name
+  role   = "roles/compute.imageUser"
+  member = "allAuthenticatedUsers"
+}
+
 # Public: anyone with a Google account can boot it in their own project. We pay only for storing it.
 resource "google_compute_image_iam_member" "worker_public" {
   image  = google_compute_image.worker.name
@@ -119,7 +148,7 @@ module "supervisor" {
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1
-  depends_on          = [google_project_service.apis, google_compute_image_iam_member.worker_public]
+  depends_on          = [google_project_service.apis, google_compute_image_iam_member.worker_public, google_compute_image_iam_member.worker_v9_public]
 }
 
 # The secret with the pypi.org token was created by hand.
