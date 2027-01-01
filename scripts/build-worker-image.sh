@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the image that VMs of jobs boot (deploy/measured-boot-runner) with the local Docker. The same commit gives the same files on every
-# machine; .github/workflows/worker-image.yml builds the published ones. On a machine that is not amd64, Docker
+# Builds the image that VMs of jobs boot (deploy/measured-boot-runner) with the local Docker. The same commit gives the same measurements on
+# every machine, and for AWS the same files; .github/workflows/worker-image.yml builds the published ones. On a machine that is not amd64, Docker
 # must be able to run amd64 containers (QEMU's binfmt_misc handlers).
 # Usage: scripts/build-worker-image.sh aws|gcp <name>, for example: aws measured-boot-runner-3
 # Writes to target/worker-image/: the disk (<name>.vmdk or <name>.tar.gz), <name>.json, which describes it with its boot

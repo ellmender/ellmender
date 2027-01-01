@@ -3,7 +3,7 @@
 # directory at /out. Only the guest stages are amd64; everything else runs on the architecture of the builder,
 # which BuildKit sets as BUILDPLATFORM, and which Docker's older builder needs as a --build-arg.
 #
-# Every build must give the same image, on either architecture (README.md): base images are pinned by digest, Debian packages
+# Every build must give the same image, up to the signature for Google Cloud, on either architecture (README.md): base images are pinned by digest, Debian packages
 # by the date in debian.sources, Go modules by lock file.
 ARG PLATFORM=gcp
 ARG BUILDPLATFORM
@@ -68,12 +68,11 @@ ARG SOURCE_DATE_EPOCH
 COPY deploy/measured-boot-runner/debian.sources /etc/apt/sources.list.d/debian.sources
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        cryptsetup-bin dosfstools e2fsprogs faketime gdisk libarchive13t64 mtools openssl python3-pefile qemu-utils sbsigntool systemd-ukify \
+        cryptsetup-bin dosfstools e2fsprogs gdisk libarchive13t64 mtools openssl python3-pefile qemu-utils sbsigntool systemd-ukify \
     && apt-get clean \
     && find /var/lib/apt/lists -type f -delete
 COPY --from=guest / /guest
 COPY deploy/measured-boot-runner/build-disk.sh /usr/local/bin/build-disk
 COPY deploy/measured-boot-runner/measure-uki.py /usr/local/bin/measure-uki
-COPY deploy/measured-boot-runner/secure-boot-not-secret.pem /usr/local/share/
 ENV PLATFORM=$PLATFORM SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 ENTRYPOINT ["/usr/local/bin/build-disk"]

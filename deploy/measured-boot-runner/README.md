@@ -75,13 +75,17 @@ gh attestation verify measured-boot-runner-gcp.json --repo ellmender/ellmender \
 The `.json` files matter most, because they contain the boot measurements. A running VM proves its PCR 4, 12 and 13, and the provenance
 says which commit gives these values. So nobody has to trust whoever imported the disk into a cloud, or the image that the cloud lists.
 
-**Reproducible builds: that the builder did nothing else.** The same commit gives the same files, byte for byte:
+**Reproducible builds: that the builder did nothing else.** The same commit gives the same measurements, and for AWS the
+same files, byte for byte:
 
 ```sh
-git checkout $tag && scripts/build-worker-image.sh gcp measured-boot-runner-gcp    # then compare target/worker-image/ with the release
+git checkout $tag && scripts/build-worker-image.sh gcp measured-boot-runner-gcp    # then compare the pcrs in target/worker-image/*.json with the release
 ```
 
-The workflow itself builds each image on an amd64 and on an arm64 machine, and publishes nothing if they differ.
+The disk for Google Cloud differs in its signature, for which each build makes a key and deletes it. PCR 4 leaves the signature out. It covers the
+kernel, the initrd and the command line, and that contains the dm-verity hash of the root file system.
+
+The workflow itself builds each image on an amd64 and on an arm64 machine, and publishes nothing if these differ.
 
 GitHub runs the builder, so the provenance alone means trusting GitHub. An attested VM as the builder would not help: its own image would have
 to come from somewhere.
@@ -101,10 +105,7 @@ To stay reproducible, nothing in the build may depend on when or where it runs:
 * `debian.sources` names one moment of snapshot.debian.org, and the `Dockerfile` pins the base images by digest, and `go.sum` the Go modules. **Updates, security updates included, come only by changing these**: the date in `debian.sources`, the same date as
   `SOURCE_DATE_EPOCH`, and the digests.
 * `build-disk.sh` sets every timestamp, UUID, salt and file order.
-* The signing key is public ([`secure-boot-not-secret.pem`](secure-boot-not-secret.pem)). Google Cloud boots an image with Secure Boot only if
-  it is signed. PCR 4 leaves the signature out, but the disk contains it: with a secret key, others could rebuild only the measurements, not
-  the same file. So Secure Boot says nothing about what booted; PCR 4, 12 and 13
-  do. AWS boots without it.
+* Only the signature for Google Cloud's Secure Boot differs. Nothing relies on it: PCR 4, 12 and 13 say what booted. AWS boots without it.
 
 To publish, push the tag, and import the disks of the release:
 

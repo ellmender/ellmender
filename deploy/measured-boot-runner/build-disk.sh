@@ -1,6 +1,6 @@
 #!/bin/bash
-# Turns the guest's files into a disk image. The same files give the same image, byte for byte: everything that the tools
-# would take from the clock, a random number generator or the machine is set here.
+# Turns the guest's files into a disk image. The same files give the same image, byte for byte, except for the signature that Google
+# Cloud needs: everything else that the tools would take from the clock, a random number generator or the machine is set here.
 set -euo pipefail
 umask 077
 # UTF-8: a certificate in the guest has an accent in its name, and mkfs.ext4 refuses it otherwise.
@@ -53,15 +53,16 @@ ukify build --linux="$kernel" --initrd=/guest/boot/runner-initrd \
     --stub=/guest/usr/lib/systemd/boot/efi/linuxx64.efi.stub \
     --cmdline="$cmdline" --output=runner.efi
 case "$PLATFORM" in
-    # Google Cloud boots only what is signed. Not for security: the key is public (secure-boot-not-secret.pem). The signature
-    # contains the time, and does not change the measurements.
+    # Google Cloud boots only what is signed. Each build makes its own key, and deletes it. So the signature differs, but the
+    # measurements leave it out.
     gcp)
-        key=/usr/local/share/secure-boot-not-secret.pem
-        faketime -f "$(date -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')" \
-            sbsign --key "$key" --cert "$key" --output=signed.efi runner.efi
+        openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
+            -subj '/CN=measured-boot-runner Secure Boot/' -keyout signing.key -out signing.pem
+        sbsign --key signing.key --cert signing.pem --output=signed.efi runner.efi
+        rm signing.key
         mv signed.efi runner.efi
-        sbverify --cert "$key" runner.efi
-        openssl x509 -in "$key" -outform DER -out /out/secure-boot.der
+        sbverify --cert signing.pem runner.efi
+        openssl x509 -in signing.pem -outform DER -out /out/secure-boot.der
         measure-uki runner.efi --bank sha256 --secure-boot > /out/measurements.json ;;
     aws) measure-uki runner.efi --bank sha384 > /out/measurements.json ;;
     *) exit 1 ;;

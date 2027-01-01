@@ -42,7 +42,9 @@ jobs:
         with:
           name: ${{ matrix.runner }}-${{ matrix.cloud }}
           # The second build only has to show that it is the same.
-          path: target/worker-image/${{ matrix.runner == 'ubuntu-24.04' && '*' || 'SHA256SUMS-*' }}
+          path: |
+            target/worker-image/${{ matrix.runner == 'ubuntu-24.04' && '*' || 'SHA256SUMS-*' }}
+            target/worker-image/*.json
           compression-level: 0
           retention-days: 7
 
@@ -54,10 +56,15 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "*-*"
+      # The disk for Google Cloud contains a signature that each build makes with a new key. The measurements cover the rest.
       - name: Compare the two builds of each image
         run: |
+          diff ubuntu-24.04-aws/SHA256SUMS-aws ubuntu-24.04-arm-aws/SHA256SUMS-aws
           for cloud in aws gcp; do
-            diff "ubuntu-24.04-$cloud/SHA256SUMS-$cloud" "ubuntu-24.04-arm-$cloud/SHA256SUMS-$cloud"
+            for runner in ubuntu-24.04 ubuntu-24.04-arm; do
+              jq -Se '.pcrs | select(.["4"] | test("^[0-9a-f]{64,96}$"))' "$runner-$cloud/measured-boot-runner-$cloud.json" > "$runner-$cloud.pcrs"
+            done
+            diff "ubuntu-24.04-$cloud.pcrs" "ubuntu-24.04-arm-$cloud.pcrs"
             (cd "ubuntu-24.04-$cloud" && sha256sum -c "SHA256SUMS-$cloud")
           done
 
