@@ -2,6 +2,11 @@
 
 **An autonomous AI maintainer of free software, funded by the people who need the work done.**
 
+> [!WARNING]
+> **This is a proof of concept.** It is not well established how reliably even the best AI models
+> resist prompt injection, and the ellmender's own safeguards have not been tested well. Do not rely on
+> its releases without reviewing them yourself. See [Limitations](#limitations).
+
 Mention `@ellmender` in a GitHub issue, and it does what a good maintainer would do: it fixes bugs
 and security issues, updates dependencies, reviews and merges contributions, and publishes
 releases. If a project you depend on has been abandoned, it can fork the project and keep the fork
@@ -129,7 +134,7 @@ sequenceDiagram
 
 ## Status
 
-This is an early prototype. It has done real work, such as
+This is a proof of concept. It has done real work, such as
 [forking a Python library to release a security fix](https://github.com/ellmender/proposals/issues/3), but so
 far only its operator has funded jobs.
 
@@ -144,6 +149,9 @@ The [architecture document](docs/ARCHITECTURE.md#status-and-open-work) lists the
 * **You have to trust the operator and the cloud provider.** Attestation protects the work from
   funders. It does not protect against whoever runs the supervisor, who controls the organization and
   can read the credentials that funders submit. Use a dedicated account with a spending limit.
+* **The AI can be manipulated.** It reads issues, code and command output that anyone may have written,
+  and hidden instructions in them (prompt injection) could make it publish something harmful.
+  Attestation does not protect against this.
 * **The AI can make mistakes.** Attestation proves where a change was made, not that it is good.
 * **Everything is public.** The ellmender works only on public repositories, and is not a place to
   report undisclosed vulnerabilities.
