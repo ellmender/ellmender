@@ -36,9 +36,9 @@ max_org_actions_per_job = 3
 # "Reviewed changes"). Costs more LLM usage, and a fresh VM for each approved script.
 review_changes = false
 
-# Published, reproducibly built worker releases (deploy/worker-image).
+# The published images (deploy/measured-boot-runner).
 [worker]
-gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
+gcp_image = "projects/ellmender-releases/global/images/measured-boot-runner-1"
 # Each job runs on two VMs: a sandbox VM that builds and tests, and a small proxy VM that runs the
 # agent loop and holds the credentials.
 gcp_machine_type = "e2-standard-2"   # sandbox; any Shielded VM machine type

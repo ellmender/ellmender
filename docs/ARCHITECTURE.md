@@ -70,15 +70,18 @@
 6. **Launch** (`compute.rs`) of both VMs at the same time. On GCP: a Shielded VM (Secure Boot, vTPM, any machine type, hard
    `maxRunDuration`, deleted on termination, no service account) booted from the published worker
    image. On AWS: an EC2 instance from the published attestable worker AMI (UEFI, NitroTPM),
-   terminated on power-off. Neither image offers interactive access (`deploy/worker-image`).
-   Each VM also gets a blank scratch disk, which the image encrypts with a key generated at
+   terminated on power-off. Neither image offers interactive access (`deploy/measured-boot-runner`).
+   Each VM also gets a blank scratch disk, which the boot script encrypts with a key generated at
    boot. Before attesting, the worker checks that every mount is in memory, on the read-only
    dm-verity root or on that encrypted disk (`worker/src/storage.rs`). Tools and the agent may
    therefore write anything to the work directory.
-   Instance metadata / user data carries only the job id, the role, and the URLs of the supervisor and the worker program.
+   The image only measures the boot script in the metadata (`core/src/worker-boot.sh`) into PCR 8 and runs it. The script sets up
+   the disk, downloads the worker program, checks its SHA-256, and runs it. For ChatGPT plans it also downloads Codex CLI,
+   pinned by its hash, and mounts it with dm-verity. What differs between VMs is in metadata attributes (GCP) or instance tags
+   (AWS), and is not measured: the job id, the role, the supervisor's URL, and whether Codex is needed.
    The supervisor's configuration lists the programs by SHA-256 (`[[worker.programs]]`). A job keeps the first one of when it
    started for all its VMs, so a deployment does not disturb it as long as the program stays in the list.
-   The image's `start-worker` downloads the program, extends PCR 8 with its SHA-256, and only then runs it.
+   The same goes for the boot script, which contains the program's URL and SHA-256 and is part of the job's record.
 7. **Attestation** (`attest.rs`, `seal.rs`). The worker generates an X25519 key and obtains
    evidence whose nonce is `SHA256(context ‖ supervisor URL ‖ job_id ‖ role ‖ worker_pk)`:
    * GCP (`vtpm.rs`): a TPM2 quote over PCRs 0–15 with the nonce as `extraData`, signed by the
@@ -92,7 +95,7 @@
      reference measurements of the worker AMI (PCR4 + PCR12, or PCR7).
 
    Exactly one VM can attest per role and attempt. The supervisor requires PCR 8 to show
-   exactly the job's worker program, which must still be in the list. As soon as a VM has its evidence, and before it talks to
+   exactly the job's boot script, whose worker program must still be in the list. As soon as a VM has its evidence, and before it talks to
    the supervisor, it extends PCR 8 again. So it can attest only once, and code running there later, even as
    root and with access to the TPM, can never attest as a proxy or for another job.
 8. **Job hand-off.** The sandbox VM gets only a random channel key; the proxy gets the same key
@@ -398,7 +401,8 @@ Not yet done or not yet verified:
 * **The access check** for a new model, and the fallback to an older one, are tested only with simulated answers.
 * **Other ways to pay for the model** (Anthropic API, OpenAI API, Bedrock, Vertex AI) have not been
   used in a live job.
-* **Reproducible worker builds** and publication of image ids and PCRs.
+* **Reproducible builds** of the image, and publication of image ids and PCRs. Until then, one has to trust whoever built an image
+  that its PCR4 belongs to this recipe.
 * **The Lambda deployment** has not been applied to a real AWS account. The DynamoDB backend
   (hand-written JSON protocol and SigV4) is not tested against DynamoDB.
 * **Context management** for very long jobs (compaction) is not implemented. Jobs are bounded by

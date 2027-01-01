@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use ellmender_core::compute::{self, BootInfo, InstanceHandle, Launch, Role};
+use ellmender_core::compute::{self, BootInfo, InstanceHandle, Launch, Role, WorkerProgram};
 use ellmender_core::envelope::{Budget, ThreadKind};
 use ellmender_core::github::{render_thread, Comment, Gh, StartingPoint, Thread};
 use ellmender_core::policy::{AwsCredentials, ComputeChoice};
@@ -456,6 +456,7 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
         session: None,
         handshake: None,
         attested: None,
+        boot_script: worker.as_ref().map(WorkerProgram::boot_script),
         worker,
         prompts: Default::default(),
         github_repos: Vec::new(),
@@ -503,6 +504,8 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
         "changes_reviewed": job.review,
         "supervisor_version": env!("CARGO_PKG_VERSION"),
         "worker": job.worker,
+        // What PCR 8 of its VMs shows.
+        "boot_script": job.boot_script,
         "worker_vms": cfg.worker,
         "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
     });
@@ -586,8 +589,9 @@ async fn launch(state: &AppState, job: &Job, role: Role) -> Result<Option<Instan
             job_id: job.id.clone(),
             supervisor_url: cfg.public_url.clone(),
             role,
-            worker_url: job.worker.as_ref().context("the job has no worker program")?.url.clone(),
+            codex: role == Role::Proxy && job.secret.llm == ellmender_core::policy::Provider::OpenaiChatgpt,
         },
+        script: job.boot_script()?,
         number,
         spot,
         max_runtime_secs: if role == Role::Runner { left.min(job.runner_max_secs) } else { left } as u64,
@@ -1106,6 +1110,7 @@ pub(crate) mod store_tests {
             handshake: None,
             attested: None,
             worker: None,
+            boot_script: None,
             prompts: Default::default(),
             github_repos: vec![],
             usage: Default::default(),

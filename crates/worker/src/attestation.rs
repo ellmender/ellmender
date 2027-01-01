@@ -2,14 +2,11 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
-use ellmender_core::compute::BootInfo;
 use ellmender_core::protocol::Evidence;
 use ellmender_core::vtpm::GceEvidence;
 
-const GCE_METADATA: &str = "http://metadata.google.internal/computeMetadata/v1";
 /// AWS's NitroTPM attestation utility (package `aws-nitro-tpm-tools`), baked into the worker AMI.
 const NITRO_TPM_ATTEST: &str = "/usr/bin/nitro-tpm-attest";
-const IMDS: &str = "http://169.254.169.254";
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Platform {
@@ -64,28 +61,6 @@ async fn nitro_tpm_attest(nonce: &[u8; 32], worker_pk: &[u8; 32]) -> Result<Vec<
     bail!("nitro-tpm-attest failed: {last}")
 }
 
-/// On AWS the job id, supervisor URL and role arrive as instance user data (IMDSv2). The funder can
-/// change it, so it is untrusted: see [`boot_info_from_gce_metadata`].
-pub async fn boot_info_from_imds(http: &reqwest::Client) -> Result<BootInfo> {
-    let token = http
-        .put(format!("{IMDS}/latest/api/token"))
-        .header("x-aws-ec2-metadata-token-ttl-seconds", "300")
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let user_data = http
-        .get(format!("{IMDS}/latest/user-data"))
-        .header("x-aws-ec2-metadata-token", token)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    serde_json::from_slice(&user_data).context("user data is not ellmender boot info")
-}
-
 async fn run(cmd: &str, args: &[&str]) -> Result<Vec<u8>> {
     let out = tokio::process::Command::new(cmd).args(args).output().await.with_context(|| format!("running {cmd}"))?;
     ensure!(out.status.success(), "{cmd} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -94,29 +69,8 @@ async fn run(cmd: &str, args: &[&str]) -> Result<Vec<u8>> {
 
 /// Quote the PCRs with the signing key provisioned for this VM by Compute Engine.
 async fn gce_quote(nonce: &[u8; 32]) -> Result<GceEvidence> {
-    let output = run("/usr/bin/ellmender-gcp-quote", &[&hex::encode(nonce)]).await?;
-    serde_json::from_slice(&output).context("invalid vTPM quote from ellmender-gcp-quote")
-}
-
-/// On GCP the boot info consists of instance metadata attributes. The funder can change them, so they
-/// are untrusted. The evidence contains all of them, or for the program, its hash: with a wrong value, the supervisor does not accept it.
-pub async fn boot_info_from_gce_metadata(http: &reqwest::Client) -> Result<BootInfo> {
-    let get = |attr: &'static str| async move {
-        http.get(format!("{GCE_METADATA}/instance/attributes/{attr}"))
-            .header("Metadata-Flavor", "Google")
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await
-            .map_err(anyhow::Error::from)
-    };
-    Ok(BootInfo {
-        job_id: get("ellmender-job-id").await?,
-        supervisor_url: get("ellmender-supervisor-url").await?,
-        role: get("ellmender-role").await?.parse()?,
-        worker_url: get("ellmender-worker-url").await?,
-    })
+    let output = run("/usr/bin/gcp-tpm-quote", &[&hex::encode(nonce)]).await?;
+    serde_json::from_slice(&output).context("invalid vTPM quote from gcp-tpm-quote")
 }
 
 /// Give up attesting, irrevocably until the VM reboots: the supervisor accepts no further evidence

@@ -1,0 +1,19 @@
+# Runs the script from the VM's metadata once per boot, then powers the VM off. An EC2 instance that was launched with
+# InstanceInitiatedShutdownBehavior=terminate is then gone; a stopped VM on Google Cloud has to be deleted.
+# The owner of the cloud account can read the console, and so everything that the script prints.
+[Unit]
+Description=Run the measured script from the VM's metadata
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# There is no time limit: a script that needs one sets it itself (RuntimeMaxSec would have no effect on this type).
+Type=oneshot
+# MEASURED_BOOT_PLATFORM=aws or gcp, fixed when the image is built.
+EnvironmentFile=/usr/lib/measured-boot-runner/platform.env
+ExecStart=/usr/lib/measured-boot-runner/run-measured-script
+ExecStopPost=/usr/bin/systemctl --no-block poweroff
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

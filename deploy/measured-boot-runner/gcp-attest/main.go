@@ -23,11 +23,11 @@ func main() {
 
 func run() error {
 	if len(os.Args) != 2 {
-		return errors.New("expected a hex-encoded job nonce")
+		return errors.New("expected a hex-encoded nonce")
 	}
 	nonce, err := hex.DecodeString(os.Args[1])
 	if err != nil || len(nonce) != 32 {
-		return errors.New("expected a 32-byte job nonce")
+		return errors.New("expected a 32-byte nonce")
 	}
 	tpm, err := tpm2.OpenTPM("/dev/tpmrm0")
 	if err != nil {
@@ -58,7 +58,7 @@ func run() error {
 	for index, value := range quote.Pcrs.Pcrs {
 		pcrs[index] = hex.EncodeToString(value)
 	}
-	// Match the worker protocol's unpadded URL-safe encoding.
+	// Byte strings are unpadded URL-safe base64.
 	out := struct {
 		CertChain []string          `json:"cert_chain"`
 		Quote     string            `json:"quote"`

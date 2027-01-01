@@ -1,0 +1,41 @@
+#!/bin/sh
+# Measures the script in the VM's metadata into the TPM, and runs it. That is all this image does.
+#
+# Google Cloud: the metadata attribute "measured-boot-script". AWS: the user data.
+#
+# Whoever owns the cloud account can have it run anything, but PCR 8 then says so. Nothing may run or interpret any
+# part of the script before it is measured.
+set -eu
+dir=/run/measured-boot-runner
+install -d -m 0700 "$dir"
+
+metadata() {
+  curl -fsS --noproxy '*' --retry 5 --retry-all-errors --connect-timeout 5 --max-time 30 "$@"
+}
+case "$MEASURED_BOOT_PLATFORM" in
+  gcp)
+    metadata -H 'Metadata-Flavor: Google' -o "$dir/script" \
+      http://metadata.google.internal/computeMetadata/v1/instance/attributes/measured-boot-script
+    ;;
+  aws)
+    token=$(metadata -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)
+    metadata -H "X-aws-ec2-metadata-token: $token" -o "$dir/script" http://169.254.169.254/latest/user-data
+    ;;
+  *) echo "unknown platform" >&2; exit 1 ;;
+esac
+[ -s "$dir/script" ] || { echo "the metadata contains no script" >&2; exit 1; }
+
+# Extends PCR 8 of every active bank with that bank's hash of the script. Not with tpm2_pcrevent, which would do the same but
+# has the TPM hash the script: NitroTPM fails at that if it is longer than 1024 bytes.
+tpm2_getcap pcrs > "$dir/banks"
+banks=$(sed -n 's/^ *- \(sha[0-9]*\): \[ *[0-9].*/\1/p' "$dir/banks")
+[ -n "$banks" ] || { echo "the TPM has no active PCR banks" >&2; exit 1; }
+for bank in $banks; do
+  hash=$("${bank}sum" < "$dir/script")
+  tpm2_pcrextend "8:$bank=${hash%% *}"
+done
+echo "measured script: sha256=$(sha256sum < "$dir/script" | cut -d ' ' -f 1)"
+# Public, and handy for finding out what to expect of this image: PCR 4 is the image, PCR 8 the script.
+tpm2_pcrread sha256:4,8,12,13+sha384:4,8,12,13 || true
+chmod 0700 "$dir/script"
+exec "$dir/script"

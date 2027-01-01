@@ -17,7 +17,7 @@ max_job_minutes = 180
 max_org_actions_per_job = 3
 
 [worker]
-gcp_image = "projects/ellmender-releases/global/images/ellmender-worker-1-0-0"
+gcp_image = "projects/ellmender-releases/global/images/measured-boot-runner-1"
 gcp_machine_type = "e2-standard-2"
 scratch_disk_gb = 100
 aws_instance_type = "m8i.large"

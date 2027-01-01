@@ -16,8 +16,8 @@ use crate::sigv4;
 /// Static, operator-published facts about the worker release.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerRelease {
-    /// The published, attestable GCE worker image, e.g.
-    /// `projects/ellmender-releases/global/images/ellmender-worker-1-0-0` (UEFI, Shielded VM
+    /// The published, attestable GCE image (`deploy/measured-boot-runner`), e.g.
+    /// `projects/ellmender-releases/global/images/measured-boot-runner-1` (UEFI, Shielded VM
     /// compatible, no guest agent). Its reference PCRs are in the supervisor config.
     pub gcp_image: String,
     /// Machine type of the sandbox VM, which builds and tests. The defaults are small (2 vCPUs, 8 GB) so
@@ -29,7 +29,7 @@ pub struct WorkerRelease {
     #[serde(default = "default_gcp_proxy_machine")]
     pub gcp_proxy_machine_type: String,
     /// Public *attestable* AMI per AWS region (UEFI boot, NitroTPM v2.0, no interactive access)
-    /// that boots straight into the worker. Its reference PCRs are in the supervisor config.
+    /// with the same image. Its reference PCRs are in the supervisor config.
     #[serde(default)]
     pub aws_amis: std::collections::BTreeMap<String, String>,
     #[serde(default = "default_aws_instance")]
@@ -37,8 +37,7 @@ pub struct WorkerRelease {
     #[serde(default = "default_aws_proxy_instance")]
     pub aws_proxy_instance_type: String,
     /// Size of the blank scratch disk attached to the sandbox VM (the proxy VM gets a small one).
-    /// The image encrypts it with a key
-    /// generated at boot (`deploy/worker-image`), so snapshots of it are unreadable.
+    /// The boot script encrypts it with a key generated at boot, so snapshots of it are unreadable.
     #[serde(default = "default_scratch_disk_gb")]
     pub scratch_disk_gb: u32,
     /// The worker programs that may run, the one for new jobs first.
@@ -46,8 +45,9 @@ pub struct WorkerRelease {
     pub programs: Vec<WorkerProgram>,
 }
 
-/// A worker program. The image does not contain it: it downloads the one that the VM's metadata names, and measures it
-/// before it starts it. The supervisor accepts a VM only with the program that it chose for the job.
+/// A worker program. The image does not contain it: it measures and runs the boot script in the VM's metadata
+/// ([`Self::boot_script`]), which downloads the program and checks its hash. The supervisor accepts a VM only with the
+/// script of the program that it chose for the job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerProgram {
@@ -60,11 +60,19 @@ pub struct WorkerProgram {
     pub until: Option<time::OffsetDateTime>,
 }
 
+impl WorkerProgram {
+    /// What the image measures and runs. The same for all VMs of all jobs with this program: what differs is in the
+    /// rest of the metadata ([`BootInfo`]).
+    pub fn boot_script(&self) -> String {
+        include_str!("worker-boot.sh").replace("@WORKER_URL@", &self.url).replace("@WORKER_SHA256@", &self.sha256)
+    }
+}
+
 impl WorkerRelease {
     /// Whether the list makes sense. An empty one does, but no job can run.
     pub fn check_programs(&self) -> Result<()> {
         for p in &self.programs {
-            // `start-worker` accepts no other URLs.
+            // It becomes part of a shell script.
             let path = p.url.strip_prefix("https://").with_context(|| format!("the URL of worker {} must be https", p.version))?;
             ensure!(path.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~/:".contains(&c)), "the URL of worker {} has special characters", p.version);
             ensure!(
@@ -82,8 +90,7 @@ impl WorkerRelease {
     }
 }
 
-/// Device names under which the image finds the scratch disk:
-/// GCP `/dev/disk/by-id/google-ellmender-scratch`, AWS `/dev/sdb` (NVMe, symlinked by udev).
+/// Names of the scratch disk. The boot script takes the disk that has no partitions, whatever it is called.
 pub const GCP_SCRATCH_DEVICE_NAME: &str = "ellmender-scratch";
 pub const AWS_SCRATCH_DEVICE_NAME: &str = "/dev/sdb";
 
@@ -142,27 +149,41 @@ impl std::str::FromStr for Role {
     }
 }
 
-/// Information the worker needs on boot. Non-secret: it is visible to the funder.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The parameters of the boot script (`worker-boot.sh`): metadata attributes on GCP, instance tags on AWS.
+/// Non-secret, and not measured: the funder can see and change them.
+#[derive(Debug, Clone)]
 pub struct BootInfo {
     pub job_id: String,
     pub supervisor_url: String,
     pub role: Role,
-    /// For `start-worker` in the image ([`WorkerProgram::url`]).
-    pub worker_url: String,
+    /// Whether this VM needs Codex CLI.
+    pub codex: bool,
+}
+
+impl BootInfo {
+    fn parameters(&self) -> [(&'static str, String); 4] {
+        [
+            ("ellmender-job-id", self.job_id.clone()),
+            ("ellmender-supervisor-url", self.supervisor_url.clone()),
+            ("ellmender-role", self.role.name().into()),
+            ("ellmender-codex", if self.codex { "yes" } else { "no" }.into()),
+        ]
+    }
 }
 
 /// One VM to launch.
 #[derive(Debug, Clone)]
 pub struct Launch {
     pub boot: BootInfo,
+    /// [`WorkerProgram::boot_script`]
+    pub script: String,
     /// 1 for the job's first VM of this role, then counting up.
     pub number: u32,
     pub spot: bool,
     pub max_runtime_secs: u64,
 }
 
-/// The proxy needs little space, but the image requires a scratch disk.
+/// The proxy needs little space, but the boot script requires a scratch disk.
 const PROXY_SCRATCH_DISK_GB: u32 = 10;
 
 impl WorkerRelease {
@@ -198,7 +219,7 @@ pub fn instance_name(job_id: &str, role: Role, number: u32) -> String {
 /// Create a Shielded VM from the published worker image. The VM proves what it booted with a
 /// vTPM quote, so nothing about this request has to be trusted. It gets no service account: the
 /// worker needs no Google credentials, and code it runs finds none on the metadata server. The
-/// metadata carries only the [`BootInfo`] (funder-visible and funder-modifiable).
+/// metadata carries only the boot script and the [`BootInfo`] (funder-visible and funder-modifiable).
 /// If the VM exists, because an earlier request got through, that is a success too.
 pub async fn launch_gcp(
     http: &reqwest::Client,
@@ -212,6 +233,13 @@ pub async fn launch_gcp(
     let name = instance_name(&boot.job_id, boot.role, launch.number);
     let machine_type = release.vm_type(ComputeChoice::Gcp, boot.role);
     let project = &token.project_id;
+    let mut metadata = vec![
+        serde_json::json!({"key": "measured-boot-script", "value": launch.script}),
+        // Defense in depth; the image has no guest agent or serial getty anyway.
+        serde_json::json!({"key": "serial-port-enable", "value": "false"}),
+        serde_json::json!({"key": "block-project-ssh-keys", "value": "true"}),
+    ];
+    metadata.extend(boot.parameters().into_iter().map(|(key, value)| serde_json::json!({"key": key, "value": value})));
     let body = serde_json::json!({
         "name": name,
         "machineType": format!("zones/{zone}/machineTypes/{machine_type}"),
@@ -240,15 +268,7 @@ pub async fn launch_gcp(
         "networkInterfaces": [{"network": "global/networks/default", "accessConfigs": [{"type": "ONE_TO_ONE_NAT"}]}],
         "serviceAccounts": [],
         "labels": {"ellmender-job": boot.job_id.to_ascii_lowercase().chars().take(63).collect::<String>()},
-        "metadata": {"items": [
-            {"key": "ellmender-job-id", "value": boot.job_id},
-            {"key": "ellmender-supervisor-url", "value": boot.supervisor_url},
-            {"key": "ellmender-role", "value": boot.role.name()},
-            {"key": "ellmender-worker-url", "value": boot.worker_url},
-            // Defense in depth; the image has no guest agent or serial getty anyway.
-            {"key": "serial-port-enable", "value": "false"},
-            {"key": "block-project-ssh-keys", "value": "true"},
-        ]},
+        "metadata": {"items": metadata},
     });
     let url = format!("https://compute.googleapis.com/compute/v1/projects/{project}/zones/{zone}/instances");
     let resp = http.post(url).bearer_auth(&token.access_token).json(&body).send().await?;
@@ -260,8 +280,8 @@ pub async fn launch_gcp(
 
 /// Launch an EC2 instance from the published attestable worker AMI. NitroTPM is enabled by the
 /// AMI itself (`TpmSupport = v2.0`, UEFI); the instance proves what it booted via attestation, so
-/// nothing about this request has to be trusted.  The user data is funder-visible and
-/// funder-modifiable: it carries only the [`BootInfo`]. A repeated request returns the
+/// nothing about this request has to be trusted. The user data is the boot script, and the
+/// [`BootInfo`] is in instance tags (funder-visible and funder-modifiable). A repeated request returns the
 /// instance that the first one launched (`ClientToken`).
 pub async fn launch_aws(
     http: &reqwest::Client,
@@ -276,7 +296,7 @@ pub async fn launch_aws(
         .aws_amis
         .get(region)
         .with_context(|| format!("no published ellmender worker AMI for {region}"))?;
-    let user_data = base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(boot)?);
+    let user_data = base64::engine::general_purpose::STANDARD.encode(&launch.script);
     let mut params: Vec<(&str, String)> = vec![
         ("Action", "RunInstances".into()),
         ("Version", "2016-11-15".into()),
@@ -287,18 +307,28 @@ pub async fn launch_aws(
         ("ClientToken", instance_name(&boot.job_id, boot.role, launch.number)),
         ("InstanceInitiatedShutdownBehavior", "terminate".into()),
         ("MetadataOptions.HttpTokens", "required".into()),
+        ("MetadataOptions.InstanceMetadataTags", "enabled".into()),
         ("UserData", user_data),
         ("TagSpecification.1.ResourceType", "instance".into()),
         ("TagSpecification.1.Tag.1.Key", "ellmender-job".into()),
         ("TagSpecification.1.Tag.1.Value", boot.job_id.clone()),
         ("TagSpecification.1.Tag.2.Key", "Name".into()),
         ("TagSpecification.1.Tag.2.Value", instance_name(&boot.job_id, boot.role, launch.number)),
-        // Blank scratch disk, encrypted by the image with a key generated at boot.
+        // Blank scratch disk, encrypted by the boot script with a key generated at boot.
         ("BlockDeviceMapping.1.DeviceName", AWS_SCRATCH_DEVICE_NAME.into()),
         ("BlockDeviceMapping.1.Ebs.VolumeSize", release.disk_gb(boot.role).to_string()),
         ("BlockDeviceMapping.1.Ebs.VolumeType", "gp3".into()),
         ("BlockDeviceMapping.1.Ebs.DeleteOnTermination", "true".into()),
     ];
+    const TAGS: [(&str, &str); 4] = [
+        ("TagSpecification.1.Tag.3.Key", "TagSpecification.1.Tag.3.Value"),
+        ("TagSpecification.1.Tag.4.Key", "TagSpecification.1.Tag.4.Value"),
+        ("TagSpecification.1.Tag.5.Key", "TagSpecification.1.Tag.5.Value"),
+        ("TagSpecification.1.Tag.6.Key", "TagSpecification.1.Tag.6.Value"),
+    ];
+    for ((key, value), (name, content)) in TAGS.into_iter().zip(boot.parameters()) {
+        params.extend([(key, name.to_owned()), (value, content)]);
+    }
     if launch.spot {
         params.push(("InstanceMarketOptions.MarketType", "spot".into()));
         params.push(("InstanceMarketOptions.SpotOptions.SpotInstanceType", "one-time".into()));
@@ -402,6 +432,17 @@ mod tests {
 
     fn release(programs: &str) -> WorkerRelease {
         toml::from_str(&format!("gcp_image = \"i\"\n{programs}")).unwrap()
+    }
+
+    #[test]
+    fn the_boot_script_pins_the_program() {
+        let p = WorkerProgram { version: "1".into(), url: "https://x/1".into(), sha256: "a".repeat(64), until: None };
+        let script = p.boot_script();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("\nworker_url='https://x/1'\n") && script.contains(&format!("\nworker_sha256='{}'\n", p.sha256)));
+        assert!(!script.contains("@WORKER"));
+        // The limit of AWS user data.
+        assert!(script.len() < 16 * 1024);
     }
 
     #[test]

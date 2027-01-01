@@ -1,4 +1,4 @@
-module ellmender/gcp-attest
+module measured-boot-runner/gcp-attest
 
 go 1.21
 

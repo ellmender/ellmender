@@ -21,7 +21,7 @@ mod tools;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use base64::Engine;
 use clap::Parser;
 use ellmender_core::compute::Role;
@@ -38,15 +38,14 @@ use tools::Gate;
 #[derive(Parser)]
 #[command(version, about = "ellmender worker (runs inside the attested worker VM)")]
 struct Cli {
-    /// Job id. Read from instance metadata (GCP) or user data (AWS) when not given.
+    // The boot script (core/src/worker-boot.sh) sets these from the VM's metadata.
     #[arg(long, env = "ELLMENDER_JOB_ID")]
-    job_id: Option<String>,
-    /// Supervisor URL. Read from instance metadata (GCP) or user data (AWS) when not given.
+    job_id: String,
     #[arg(long, env = "ELLMENDER_SUPERVISOR_URL")]
-    supervisor_url: Option<String>,
-    /// proxy, sandbox or runner. Read from instance metadata (GCP) or user data (AWS) when not given.
+    supervisor_url: String,
+    /// proxy, sandbox or runner
     #[arg(long, env = "ELLMENDER_ROLE")]
-    role: Option<Role>,
+    role: Role,
     #[arg(long, value_enum, env = "ELLMENDER_PLATFORM", default_value = "gcp-shielded-vm")]
     platform: attestation::Platform,
     #[arg(long, env = "ELLMENDER_WORKDIR", default_value = "/work")]
@@ -70,21 +69,11 @@ async fn main() -> Result<()> {
         let set = <codex::ToolSet as clap::ValueEnum>::from_str(set, false).map_err(anyhow::Error::msg)?;
         return codex::bridge(Path::new(args.get(2).context("mcp-bridge needs the socket path")?), set).await;
     }
-    let mut cli = Cli::parse();
+    let cli = Cli::parse();
     let http = reqwest::Client::builder().user_agent("ellmender-worker").timeout(std::time::Duration::from_secs(900)).build()?;
-    if cli.job_id.is_none() || cli.supervisor_url.is_none() || cli.role.is_none() {
-        let boot = match cli.platform {
-            attestation::Platform::AwsNitroTpm => attestation::boot_info_from_imds(&http).await?,
-            attestation::Platform::GcpShieldedVm => attestation::boot_info_from_gce_metadata(&http).await?,
-            attestation::Platform::InsecureDev => bail!("--job-id, --supervisor-url and --role are required"),
-        };
-        cli.job_id.get_or_insert(boot.job_id);
-        cli.supervisor_url.get_or_insert(boot.supervisor_url);
-        cli.role.get_or_insert(boot.role);
-    }
-    let job_id = cli.job_id.clone().expect("set above");
-    let role = cli.role.expect("set above");
-    let url = cli.supervisor_url.as_deref().expect("set above").trim_end_matches('/').to_string();
+    let job_id = cli.job_id.clone();
+    let role = cli.role;
+    let url = cli.supervisor_url.trim_end_matches('/').to_string();
     // The funder can change this URL, and then only gets a worker for their own purposes: the evidence names it
     // (`binding_nonce`), and there is no second evidence (`attestation::retire`).
     anyhow::ensure!(

@@ -15,7 +15,7 @@ and development instructions out of it.
 | `site/` | The client-side funding page. |
 | `viewer/` | The client-side job viewer (GitHub Pages): shows records and transcripts straight from the public repositories. |
 | `deploy/terraform` | Terraform modules for the supervisor (AWS Lambda, Google Cloud), the GitHub organization, and the main instance. |
-| `deploy/worker-image` | The worker image: unit, crypttab, fstab, requirements. |
+| `deploy/measured-boot-runner` | The image that VMs of jobs boot. General purpose: it measures a script from the metadata into the TPM and runs it. |
 | `docs/` | Architecture, threat model, funder guide, operator guide. |
 
 ## Conventions
@@ -30,7 +30,7 @@ cargo test --workspace --locked     # unit tests (crypto vectors, policy, attest
 node --test tests/js/*.test.mjs     # funding page and job viewer
 ./scripts/compat-test.sh            # browser envelope code ↔ Rust decryption, end to end
 ./scripts/lambda-contract-test.sh   # the supervisor against a mock Lambda Runtime API
-./scripts/start-worker-test.sh      # the image's start-worker with a software TPM (Docker)
+./scripts/measured-boot-test.sh     # the image's run-measured-script and the worker's boot script with a software TPM (Docker)
 ./scripts/terraform-setup-test.sh   # the setup commands shown to funders
 (cd deploy/terraform/modules/supervisor-aws && terraform init -backend=false && terraform test)   # mock provider; same for supervisor-gcp
 cargo run -p ellmender-supervisor -- constitution   # constitution hash

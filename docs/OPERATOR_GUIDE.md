@@ -96,7 +96,7 @@ setting of the whole AWS account; `outbound_web_identity_federation = false` lea
 
 ## 3. Worker releases
 
-Build the worker image reproducibly as described in `deploy/worker-image/README.md`. One recipe
+Build the image as described in `deploy/measured-boot-runner/README.md`. One recipe
 produces both outputs:
 
 * **GCP**: a GCE image (`worker.gcp_image`) accessible from the sponsor project and the image's
@@ -119,12 +119,13 @@ its providers move to it, and running jobs keep theirs. Some funders have to ena
 ([funder guide](FUNDER_GUIDE.md#enable-each-new-model)); until they have, their jobs use the next model in the list.
 Remove an old model to stop that.
 
-Publish the recipe, the image ids and the measurements, so that anyone can rebuild and compare.
+Publish the recipe, the image ids and the measurements. Builds are not reproducible yet, so others cannot check the
+measurements by building the image themselves.
 
 ### The worker program
 
-The images do not contain the worker. The supervisor's configuration lists the programs it accepts, and tells each VM
-which one to download:
+The images do not contain the worker. They run a boot script (`crates/core/src/worker-boot.sh`), which the supervisor passes to each
+VM, and which downloads the worker. The supervisor's configuration lists the programs it accepts:
 
 ```toml
 [[worker.programs]]               # the first one is for new jobs

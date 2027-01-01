@@ -1,0 +1,3 @@
+# The root is the dm-verity device that the initrd sets up from the root hash on the measured kernel command line.
+# It includes /var: systemd.volatile=state has no effect here.
+tmpfs  /tmp  tmpfs  rw,nosuid,nodev,mode=1777,size=25%  0 0

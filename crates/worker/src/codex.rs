@@ -33,7 +33,8 @@ use crate::supervisor::Supervisor;
 
 /// Private directory for Codex's home and the tool socket. `/run` is a tmpfs.
 const RUNTIME_DIR: &str = "/run/ellmender-codex";
-const CODEX: &str = "/usr/bin/codex";
+/// Mounted by the boot script (`core/src/worker-boot.sh`), which also pins its version.
+const CODEX: &str = "/run/codex/bin/codex";
 /// Size of the record for a new Codex after a redaction. Codex refuses prompts over 1 MiB.
 const MAX_RECORD_BYTES: usize = 400_000;
 /// A job stops after this many redactions: the model probably runs into the same thing each time.

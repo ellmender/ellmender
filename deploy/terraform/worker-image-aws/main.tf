@@ -2,7 +2,7 @@
 # account for this alone. It runs no VMs and holds no secrets, and pays only for storing the image,
 # well under $1 a month.
 #
-#   ../../../scripts/build-worker-image.sh aws <name>      # e.g. ellmender-worker-1; needs only Docker
+#   ../../../scripts/build-worker-image.sh aws <name>      # e.g. measured-boot-runner-1; needs only Docker
 #   terraform init && terraform apply                      # with credentials of the account (e.g. AWS_PROFILE)
 #   ../../../scripts/test-aws-worker-image.sh <name> <worker URL>   # boots it once and checks what it measures
 #   git add images terraform.tfstate                       # and commit
@@ -153,12 +153,12 @@ resource "aws_ebs_snapshot_copy" "region" {
 }
 
 # NitroTPM and UEFI are properties of the AMI: whoever boots it gets both. No Secure Boot keys: PCR4 and
-# PCR12 pin what booted (deploy/worker-image/README.md).
+# PCR12 pin what booted (deploy/measured-boot-runner/README.md).
 resource "aws_ami" "worker" {
   for_each            = local.amis
   region              = each.value.region
   name                = each.value.image
-  description         = "Ellmender worker. Contains no credentials. https://github.com/ellmender/ellmender"
+  description         = lookup(local.images[each.value.image], "description", "Ellmender worker. Contains no credentials. https://github.com/ellmender/ellmender")
   architecture        = "x86_64"
   virtualization_type = "hvm"
   boot_mode           = "uefi"

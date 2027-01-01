@@ -76,10 +76,13 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
 
     let worker_pk: [u8; 32] = base64_url(&req.worker_pk)?.try_into().map_err(|_| anyhow!("bad worker key").context(Refused))?;
     let nonce = binding_nonce(&state.cfg.public_url, &job.id, req.role, &worker_pk);
-    let program = || -> Result<&str> {
+    let script = job.boot_script().unwrap_or_default();
+    // What the VM may have measured before it started the worker.
+    let accepted = || -> Result<[&str; 2]> {
         let program = job.worker.as_ref().context("the job has no worker program").context(Refused)?;
         ensure!(state.cfg.worker.allows(program, now_unix()), anyhow!("worker {} is no longer accepted", program.version).context(Refused));
-        Ok(&program.sha256)
+        // A VM from before the image measured scripts shows the program's hash. Remove that once no job has one.
+        Ok([&script, &program.sha256])
     };
     let attested = match &req.evidence {
         Evidence::GcpShieldedVm(ev) => {
@@ -91,9 +94,9 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
             if ev.cert_chain.is_empty() {
                 let zone = &job.secret.gcp.as_ref().context("GCP credentials")?.zone;
                 let signing_key = ellmender_core::compute::gcp_signing_key(&state.http, &token, zone, &name).await?;
-                ellmender_core::vtpm::verify_gce_identity(ev, policy, &nonce, &token.project_id, &signing_key, program()?).context(Refused)?
+                ellmender_core::vtpm::verify_gce_identity(ev, policy, &nonce, &token.project_id, &signing_key, &accepted()?).context(Refused)?
             } else {
-                ellmender_core::vtpm::verify_gce(ev, policy, &nonce, &token.project_id, &name, program()?, now_unix()).context(Refused)?
+                ellmender_core::vtpm::verify_gce(ev, policy, &nonce, &token.project_id, &name, &accepted()?, now_unix()).context(Refused)?
             }
         }
         Evidence::AwsNitroTpm { document } => {
@@ -101,7 +104,7 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
             let policy = state.cfg.aws_attestation.as_ref().context("AWS attestation is not configured")?;
             // The VM must be the instance that was launched for this job and role.
             let instance = aws_instance(&job, req.role)?;
-            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, instance, program()?, now_unix()).context(Refused)?
+            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, instance, &accepted()?, now_unix()).context(Refused)?
         }
         Evidence::InsecureDev => {
             ensure!(state.cfg.insecure_dev_mode, anyhow!("unattested workers are not accepted").context(Refused));

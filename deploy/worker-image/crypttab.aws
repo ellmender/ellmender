@@ -1,3 +1,0 @@
-# /etc/crypttab of the AWS worker image; see crypttab.gcp. A udev rule (Dockerfile) links the blank EBS
-# volume, which the supervisor attaches to every worker, to this name.
-scratch /dev/disk/ellmender-scratch /dev/urandom plain,cipher=aes-xts-plain64,size=512,sector-size=4096,tmp=ext4

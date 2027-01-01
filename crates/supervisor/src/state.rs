@@ -182,6 +182,10 @@ pub struct Job {
     /// The program of all its VMs, chosen when the job started. None only in insecure dev mode.
     #[serde(default)]
     pub worker: Option<WorkerProgram>,
+    /// What its VMs run ([`WorkerProgram::boot_script`]), from when the job started: another version of the supervisor
+    /// may have another one. None in older records.
+    #[serde(default)]
+    pub boot_script: Option<String>,
     /// What the proxy said about its prompts.
     #[serde(default)]
     pub prompts: Prompts,
@@ -218,6 +222,14 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn boot_script(&self) -> Result<String> {
+        match (&self.boot_script, &self.worker) {
+            (Some(script), _) => Ok(script.clone()),
+            (None, Some(worker)) => Ok(worker.boot_script()),
+            (None, None) => anyhow::bail!("the job has no worker program"),
+        }
+    }
+
     pub fn requester(&self) -> &str {
         if self.requester.is_empty() { &self.header.beneficiaries[0] } else { &self.requester }
     }
