@@ -247,6 +247,7 @@ pub fn verify_gce(
     expected_nonce: &[u8; 32],
     expected_project: &str,
     expected_instance: &str,
+    worker_sha256: &str,
     now_unix: i64,
 ) -> Result<AttestedWorker> {
     ensure!(ev.cert_chain.len() >= 2, "certificate chain too short");
@@ -271,7 +272,7 @@ pub fn verify_gce(
     ensure!(instance.project_id == expected_project, "worker runs in project {:?}, not the funder's", instance.project_id);
     ensure!(instance.instance_name == expected_instance, "attestation is from another instance ({:?})", instance.instance_name);
 
-    verify_quote(ev, policy, expected_nonce, &instance.project_id, rsa_key(leaf)?)
+    verify_quote(ev, policy, expected_nonce, &instance.project_id, rsa_key(leaf)?, worker_sha256)
 }
 
 /// Verify a quote with the key fetched by the supervisor from Compute Engine for this job's VM.
@@ -281,11 +282,12 @@ pub fn verify_gce_identity(
     expected_nonce: &[u8; 32],
     project: &str,
     signing_key_pem: &str,
+    worker_sha256: &str,
 ) -> Result<AttestedWorker> {
     use rsa::pkcs8::DecodePublicKey;
     ensure!(ev.cert_chain.is_empty(), "unexpected certificate chain for Compute Engine identity");
     let key = rsa::RsaPublicKey::from_public_key_pem(signing_key_pem.trim()).context("invalid Compute Engine signing key")?;
-    verify_quote(ev, policy, expected_nonce, project, key)
+    verify_quote(ev, policy, expected_nonce, project, key, worker_sha256)
 }
 
 fn verify_quote(
@@ -294,6 +296,7 @@ fn verify_quote(
     expected_nonce: &[u8; 32],
     project: &str,
     signing_key: rsa::RsaPublicKey,
+    worker_sha256: &str,
 ) -> Result<AttestedWorker> {
     use rsa::signature::Verifier as _;
     let signature = rsa::pkcs1v15::Signature::try_from(ev.signature.as_slice()).context("bad quote signature size")?;
@@ -304,7 +307,7 @@ fn verify_quote(
     ensure!(pcr_digest(&ev.pcrs, &quote.pcrs)? == quote.pcr_digest, "reported PCR values do not match the quote");
     let quoted: BTreeMap<u64, String> =
         quote.pcrs.iter().map(|i| (*i as u64, ev.pcrs[i].to_ascii_lowercase())).collect();
-    crate::attest::ensure_untainted(&quoted)?;
+    crate::attest::ensure_worker(&quoted, worker_sha256)?;
     let measurement = policy.reference_measurements.iter()
         .filter(|reference| reference.contains_key("4") || reference.contains_key("11"))
         .find_map(|reference| match_reference(std::slice::from_ref(reference), &quoted));
@@ -327,6 +330,7 @@ fn verify_quote(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attest::WORKER;
     use std::str::FromStr;
     use std::time::Duration;
     use x509_cert::builder::{Builder, CertificateBuilder, Profile};
@@ -425,7 +429,7 @@ mod tests {
 
     fn pcrs(pcr4: u8) -> BTreeMap<u32, String> {
         let mut m = all_pcrs(pcr4);
-        m.insert(crate::attest::TAINT_PCR, hex::encode([0; 32]));
+        m.insert(crate::attest::WORKER_PCR, crate::attest::worker_pcr::<Sha256>(WORKER));
         m
     }
 
@@ -461,7 +465,7 @@ mod tests {
     fn accepts_valid_evidence() {
         let p = pki("funder-proj", "ellmender-worker-1");
         let nonce = [9u8; 32];
-        let w = verify_gce(&evidence(&p, &nonce, &pcrs(0xaa)), &policy(&p), &nonce, "funder-proj", "ellmender-worker-1", crate::now_unix())
+        let w = verify_gce(&evidence(&p, &nonce, &pcrs(0xaa)), &policy(&p), &nonce, "funder-proj", "ellmender-worker-1", WORKER, crate::now_unix())
             .unwrap();
         assert_eq!(w.cloud_account.as_deref(), Some("funder-proj"));
         assert_eq!(w.measurement, format!("pcr4={}", hex::encode([0xaa; 32])));
@@ -479,15 +483,15 @@ mod tests {
         ev.cert_chain.clear();
         let pem = p.ak.to_public_key().to_public_key_pem(LineEnding::LF).unwrap();
         let policy = policy(&p);
-        assert!(verify_gce_identity(&ev, &policy, &nonce, "funder-proj", &pem).is_ok());
-        assert!(verify_gce_identity(&ev, &policy, &[8; 32], "funder-proj", &pem).is_err());
+        assert!(verify_gce_identity(&ev, &policy, &nonce, "funder-proj", &pem, WORKER).is_ok());
+        assert!(verify_gce_identity(&ev, &policy, &[8; 32], "funder-proj", &pem, WORKER).is_err());
         let wrong_key = pki("funder-proj", "other-vm").ak.to_public_key().to_public_key_pem(LineEnding::LF).unwrap();
-        assert!(verify_gce_identity(&ev, &policy, &nonce, "funder-proj", &wrong_key).is_err());
+        assert!(verify_gce_identity(&ev, &policy, &nonce, "funder-proj", &wrong_key, WORKER).is_err());
         let secure_boot_only = GcpTpmPolicy {
             reference_measurements: vec![BTreeMap::from([("7".to_owned(), ev.pcrs[&7].clone())])],
             ..policy
         };
-        assert!(verify_gce_identity(&ev, &secure_boot_only, &nonce, "funder-proj", &pem).is_err());
+        assert!(verify_gce_identity(&ev, &secure_boot_only, &nonce, "funder-proj", &pem, WORKER).is_err());
     }
 
     #[test]
@@ -497,7 +501,7 @@ mod tests {
         let now = crate::now_unix();
         let pol = policy(&p);
         let check = |ev: &GceEvidence, project: &str, name: &str| {
-            verify_gce(ev, &pol, &nonce, project, name, now).map_err(|e| format!("{e:#}"))
+            verify_gce(ev, &pol, &nonce, project, name, WORKER, now).map_err(|e| format!("{e:#}"))
         };
         let fails = |r: Result<AttestedWorker, String>, why: &str| {
             let e = r.expect_err(why);
@@ -507,7 +511,7 @@ mod tests {
 
         fails(check(&evidence(&p, &[8; 32], &pcrs(0xaa)), "funder-proj", "ellmender-worker-1"), "nonce does not bind");
         fails(check(&evidence(&p, &nonce, &pcrs(0xbb)), "funder-proj", "ellmender-worker-1"), "not running a published");
-        fails(check(&evidence(&p, &nonce, &all_pcrs(0xaa)), "funder-proj", "ellmender-worker-1"), "untrusted code");
+        fails(check(&evidence(&p, &nonce, &all_pcrs(0xaa)), "funder-proj", "ellmender-worker-1"), "another worker program");
         fails(check(&good, "other-proj", "ellmender-worker-1"), "not the funder");
         fails(check(&good, "funder-proj", "ellmender-worker-2"), "another instance");
 

@@ -5,7 +5,7 @@
 //! anyone may have written, and holds no credentials. If the operator has changes reviewed, each approved
 //! script also gets a **runner** VM of its own: a sandbox that has run nothing else.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,45 @@ pub struct WorkerRelease {
     /// generated at boot (`deploy/worker-image`), so snapshots of it are unreadable.
     #[serde(default = "default_scratch_disk_gb")]
     pub scratch_disk_gb: u32,
+    /// The worker programs that may run, the one for new jobs first.
+    #[serde(default, skip_serializing)]
+    pub programs: Vec<WorkerProgram>,
+}
+
+/// A worker program. The image does not contain it: it downloads the one that the VM's metadata names, and measures it
+/// before it starts it. The supervisor accepts a VM only with the program that it chose for the job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerProgram {
+    pub version: String,
+    /// Anyone may serve it: only `sha256` counts.
+    pub url: String,
+    pub sha256: String,
+    /// No VM is accepted with it from then on.
+    #[serde(default, with = "time::serde::rfc3339::option", skip_serializing_if = "Option::is_none")]
+    pub until: Option<time::OffsetDateTime>,
+}
+
+impl WorkerRelease {
+    /// Whether the list makes sense. An empty one does, but no job can run.
+    pub fn check_programs(&self) -> Result<()> {
+        for p in &self.programs {
+            // `start-worker` accepts no other URLs.
+            let path = p.url.strip_prefix("https://").with_context(|| format!("the URL of worker {} must be https", p.version))?;
+            ensure!(path.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~/:".contains(&c)), "the URL of worker {} has special characters", p.version);
+            ensure!(
+                p.sha256.len() == 64 && p.sha256.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
+                "the sha256 of worker {} must be 64 lowercase hex digits", p.version
+            );
+        }
+        ensure!(self.programs.first().is_none_or(|p| p.until.is_none()), "the first worker is for new jobs, so it cannot have an end (until)");
+        Ok(())
+    }
+
+    /// Whether VMs with the program of a job are still accepted.
+    pub fn allows(&self, program: &WorkerProgram, now: i64) -> bool {
+        self.programs.iter().any(|p| p.sha256 == program.sha256 && p.until.is_none_or(|t| now < t.unix_timestamp()))
+    }
 }
 
 /// Device names under which the image finds the scratch disk:
@@ -109,6 +148,8 @@ pub struct BootInfo {
     pub job_id: String,
     pub supervisor_url: String,
     pub role: Role,
+    /// For `start-worker` in the image ([`WorkerProgram::url`]).
+    pub worker_url: String,
 }
 
 /// One VM to launch.
@@ -157,7 +198,7 @@ pub fn instance_name(job_id: &str, role: Role, number: u32) -> String {
 /// Create a Shielded VM from the published worker image. The VM proves what it booted with a
 /// vTPM quote, so nothing about this request has to be trusted. It gets no service account: the
 /// worker needs no Google credentials, and code it runs finds none on the metadata server. The
-/// metadata carries only the job id and supervisor URL (funder-visible and funder-modifiable).
+/// metadata carries only the [`BootInfo`] (funder-visible and funder-modifiable).
 /// If the VM exists, because an earlier request got through, that is a success too.
 pub async fn launch_gcp(
     http: &reqwest::Client,
@@ -203,6 +244,7 @@ pub async fn launch_gcp(
             {"key": "ellmender-job-id", "value": boot.job_id},
             {"key": "ellmender-supervisor-url", "value": boot.supervisor_url},
             {"key": "ellmender-role", "value": boot.role.name()},
+            {"key": "ellmender-worker-url", "value": boot.worker_url},
             // Defense in depth; the image has no guest agent or serial getty anyway.
             {"key": "serial-port-enable", "value": "false"},
             {"key": "block-project-ssh-keys", "value": "true"},
@@ -219,7 +261,7 @@ pub async fn launch_gcp(
 /// Launch an EC2 instance from the published attestable worker AMI. NitroTPM is enabled by the
 /// AMI itself (`TpmSupport = v2.0`, UEFI); the instance proves what it booted via attestation, so
 /// nothing about this request has to be trusted.  The user data is funder-visible and
-/// funder-modifiable: it carries only the job id and supervisor URL. A repeated request returns the
+/// funder-modifiable: it carries only the [`BootInfo`]. A repeated request returns the
 /// instance that the first one launched (`ClientToken`).
 pub async fn launch_aws(
     http: &reqwest::Client,
@@ -352,4 +394,37 @@ pub async fn terminate(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(programs: &str) -> WorkerRelease {
+        toml::from_str(&format!("gcp_image = \"i\"\n{programs}")).unwrap()
+    }
+
+    #[test]
+    fn worker_programs_are_listed_with_an_optional_end() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let entry = |version: &str, url: &str, sha256: &str, more: &str| format!("[[programs]]\nversion = \"{version}\"\nurl = \"{url}\"\nsha256 = \"{sha256}\"\n{more}\n");
+        let r = release(&(entry("2", "https://x/2", &a, "") + &entry("1", "https://x/1", &b, "until = \"2027-01-02T00:00:00Z\"")));
+        r.check_programs().unwrap();
+        let end = 1_798_848_000;
+        assert!(r.allows(&r.programs[0], end) && r.allows(&r.programs[1], end - 1) && !r.allows(&r.programs[1], end));
+        // A job keeps its program; what counts is what the list says now.
+        let old = WorkerProgram { until: None, ..r.programs[1].clone() };
+        assert!(!r.allows(&old, end));
+        assert!(!r.allows(&WorkerProgram { sha256: "c".repeat(64), ..old }, 0));
+        assert!(!serde_json::to_string(&r).unwrap().contains("programs"));
+        for bad in [
+            entry("2", "http://x/2", &a, ""),
+            entry("2", "https://x/2?y", &a, ""),
+            entry("2", "https://x/2", &a.to_uppercase(), ""),
+            entry("2", "https://x/2", "latest", ""),
+            entry("2", "https://x/2", &a, "until = \"2027-01-02T00:00:00Z\""),
+        ] {
+            assert!(release(&bad).check_programs().is_err(), "{bad}");
+        }
+    }
 }

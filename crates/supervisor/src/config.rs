@@ -153,6 +153,7 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Config = toml::from_str(text)?;
         anyhow::ensure!(cfg.public_url.starts_with("https://") || cfg.insecure_dev_mode, "public_url must be https");
+        cfg.worker.check_programs().context("[[worker.programs]]")?;
         cfg.llm.check().context("[llm]")?;
         anyhow::ensure!(
             !ellmender_core::prices::by_region(&cfg.worker, ComputeChoice::Gcp).is_empty(),

@@ -670,8 +670,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_codex_reaches_only_the_toolbox() {
-        let auth_path = std::env::var("ELLMENDER_TEST_CODEX_AUTH").expect("ELLMENDER_TEST_CODEX_AUTH");
-        let auth: Value = serde_json::from_slice(&std::fs::read(auth_path).unwrap()).unwrap();
+        let auth = test_login();
         let exe = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("ellmender-worker");
         assert!(exe.exists(), "build the worker binary first");
         let dir = exe.parent().unwrap().join("codex-live-test"); // target/debug, never committed
@@ -718,9 +717,19 @@ mod tests {
         assert!(stdout.contains("banana-42"));
     }
 
+    /// The login for live tests. Codex would refresh an expired one in the test's copy, which uses up the refresh token of
+    /// the original and so logs its owner out.
+    fn test_login() -> Value {
+        let path = std::env::var("ELLMENDER_TEST_CODEX_AUTH").expect("ELLMENDER_TEST_CODEX_AUTH");
+        let auth: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let claims = auth["tokens"]["access_token"].as_str().and_then(|t| t.split('.').nth(1)).expect("an access token");
+        let claims: Value = serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+        assert!(claims["exp"].as_i64().unwrap() > now_unix() + 1800, "the login has expired: run `codex` once to refresh it, then try again");
+        auth
+    }
+
     fn live() -> (Value, PathBuf, PathBuf) {
-        let auth_path = std::env::var("ELLMENDER_TEST_CODEX_AUTH").expect("ELLMENDER_TEST_CODEX_AUTH");
-        let auth: Value = serde_json::from_slice(&std::fs::read(auth_path).unwrap()).unwrap();
+        let auth = test_login();
         let auth = ellmender_core::chatgpt::for_worker(&auth, time::OffsetDateTime::now_utc()).unwrap();
         let exe = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("ellmender-worker");
         assert!(exe.exists(), "build the worker binary first");
@@ -823,8 +832,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_codex_continues_after_a_redaction() {
-        let auth_path = std::env::var("ELLMENDER_TEST_CODEX_AUTH").expect("ELLMENDER_TEST_CODEX_AUTH");
-        let auth: Value = serde_json::from_slice(&std::fs::read(auth_path).unwrap()).unwrap();
+        let auth = test_login();
         let auth = ellmender_core::chatgpt::for_worker(&auth, time::OffsetDateTime::now_utc()).unwrap();
         let exe = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("ellmender-worker");
         assert!(exe.exists(), "build the worker binary first");

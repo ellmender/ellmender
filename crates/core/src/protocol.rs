@@ -31,9 +31,9 @@ pub struct Hello {
     /// b64url X25519 public key; bound into the evidence via [`crate::seal::binding_nonce`].
     pub worker_pk: String,
     pub evidence: Evidence,
-    /// This worker release knows [`ReviewSpec`]. An older one would ignore it and act without review.
-    #[serde(default)]
-    pub can_review: bool,
+    /// SHA-256 of the prompts in this worker, for the job's record. The attested program is what is trusted.
+    pub constitution_sha256: String,
+    pub reviewer_prompt_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,7 +114,6 @@ impl ComputeTime {
 /// For jobs whose changes are reviewed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewSpec {
-    pub reviewer_prompt_sha256: String,
     /// Number of the job's last runner VM, 0 if it had none.
     pub last_runner: u32,
     pub time: ComputeTime,
@@ -148,7 +147,6 @@ pub struct JobSpec {
     /// Where the proxy publishes the transcript (`transcript`).
     pub transcripts_repo: String,
     pub transcripts_dir: String,
-    pub system_prompt_sha256: String,
     pub llm: LlmAccess,
     pub credentials: Credentials,
     pub max_llm_usd: f64,

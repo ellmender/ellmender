@@ -1,14 +1,40 @@
 #!/bin/sh
-# Downloads the current worker release and runs it. The URL is fixed in the image: the funder
-# controls the VM's metadata, so nothing outside the image may choose what runs here. The
-# release repository is reserved (no job can write to it). Fails closed: no download, no job.
+# Downloads the worker program that the VM's metadata names, measures it into the TPM, and runs it.
+#
+# The funder can change the metadata, and so make this run anything. But PCR 8 then says so: the supervisor
+# sends a job only to a VM whose evidence shows the program that it chose (ellmender_core::attest::WORKER_PCR).
+# Nothing may run the program, or interpret any part of it, before it is measured.
 set -eu
-url=https://github.com/ellmender/ellmender/releases/latest/download/ellmender-worker-x86_64-linux
 dir=/run/ellmender-bin
-install -d -m 0755 "$dir"
-effective=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
-  --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 \
-  -o "$dir/ellmender-worker" -w '%{url_effective}' "$url")
-chmod 0755 "$dir/ellmender-worker"
-echo "worker release: ${effective%%\?*} sha256=$(sha256sum "$dir/ellmender-worker" | cut -d' ' -f1)"
+install -d -m 0700 "$dir"
+
+metadata() {
+  curl -fsS --noproxy '*' --retry 5 --retry-all-errors --connect-timeout 5 --max-time 30 "$@"
+}
+case "$ELLMENDER_PLATFORM" in
+  gcp-shielded-vm)
+    url=$(metadata -H 'Metadata-Flavor: Google' \
+      http://metadata.google.internal/computeMetadata/v1/instance/attributes/ellmender-worker-url)
+    ;;
+  aws-nitro-tpm)
+    token=$(metadata -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)
+    url=$(metadata -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/user-data |
+      sed -n 's/.*"worker_url":"\([^"]*\)".*/\1/p')
+    ;;
+  *) echo "unknown platform" >&2; exit 1 ;;
+esac
+case "$url" in
+  *[!A-Za-z0-9._~/:-]*) echo "the worker URL has special characters" >&2; exit 1 ;;
+  https://?*) ;;
+  *) echo "the worker URL is not https" >&2; exit 1 ;;
+esac
+
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 --globoff -fsSL --max-filesize 200000000 \
+  --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 -o "$dir/ellmender-worker" "$url"
+sha256=$(sha256sum < "$dir/ellmender-worker" | cut -d ' ' -f 1)
+# Extends PCR 8 of every bank with that bank's hash of these 64 characters.
+printf %s "$sha256" > "$dir/sha256"
+tpm2_pcrevent 8 "$dir/sha256" > /dev/null
+echo "worker program: $url sha256=$sha256"
+chmod 0700 "$dir/ellmender-worker"
 exec "$dir/ellmender-worker" "$@"

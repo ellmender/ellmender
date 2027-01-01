@@ -121,6 +121,32 @@ Remove an old model to stop that.
 
 Publish the recipe, the image ids and the measurements, so that anyone can rebuild and compare.
 
+### The worker program
+
+The images do not contain the worker. The supervisor's configuration lists the programs it accepts, and tells each VM
+which one to download:
+
+```toml
+[[worker.programs]]               # the first one is for new jobs
+version = "1.1.0"
+url = "https://github.com/<org>/<repository>/releases/download/worker-v1.1.0/ellmender-worker-x86_64-linux"
+sha256 = "<64 hex digits>"        # in the release notes
+
+[[worker.programs]]               # jobs that started with it may finish
+version = "1.0.0"
+url = "…"
+sha256 = "…"
+until = "2027-01-31T18:00:00Z"    # at least max_job_minutes after the deployment
+```
+
+To deploy a worker, push a tag `worker-v<version>`. `.github/workflows/worker-release.yml` publishes the program, which
+changes nothing yet. Then put it first in the list, give the one before an `until`, and deploy the supervisor. All VMs of a job get the
+program that was first when the job started. Without an old entry, its running jobs cannot start further VMs. To go back,
+put the old one first again. Delete expired entries at some time.
+
+A supervisor must still understand every worker in its list. Keep changes of `crates/core/src/protocol.rs` compatible
+for one release (`#[serde(default)]` for new fields).
+
 ## 3a. PyPI releases (optional)
 
 Forks of Python packages are released to PyPI as `<project_prefix><repo>` (default
@@ -191,12 +217,12 @@ With `source_fork`, jobs can propose changes to the ellmender itself:
 VMs ([how it works](ARCHITECTURE.md#reviewed-changes), [what it cannot do](THREAT_MODEL.md#residual-risks)). It makes jobs
 slower and more expensive: each change costs a review, and each approved script a fresh VM of the sandbox VM's type.
 
-Release a worker that supports it first: the supervisor refuses older ones in such jobs, and they fail. The setting applies to jobs that
-start after it was changed. Everything that is in a default branch by then counts as reviewed.
+The setting applies to jobs that start after it was changed. Everything that is in a default branch by then counts as reviewed.
 
 ## 4. Constitution changes
 
-The constitution is compiled into both binaries, and its hash is published with every job.
+The constitution is compiled into the worker program, and its hash is published in the result of every job. A change takes effect with a
+new worker in `[[worker.programs]]`. The supervisor need not have the same one.
 Change it only through a public PR to this repository. Release a new supervisor **and** worker
 together: a worker refuses to run under a supervisor with a different constitution.
 

@@ -33,6 +33,7 @@ der.workspace = true
 percent-encoding.workspace = true
 
 [dev-dependencies]
+toml.workspace = true
 x509-cert = { version = "0.2", features = ["builder"] }
 p384 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }

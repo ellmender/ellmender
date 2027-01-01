@@ -7,7 +7,7 @@ and development instructions out of it.
 
 | Path | What |
 |---|---|
-| `prompts/constitution.md` | The system prompt. Its SHA-256 is published with every job. |
+| `prompts/constitution.md` | The system prompt, compiled into the worker. Its SHA-256 is published with every job's result. |
 | `prompts/reviewer.md`, `prompts/reviewed-work.md` | For jobs with `review_changes`: the reviewer's task, and how the maintainer agent works there. |
 | `crates/core` | Envelope crypto, policy, SigV4, GCP auth, identity introspection, LLM clients, attestation verification, VM launch, GitHub client, worker channel. |
 | `crates/supervisor` | The daemon: funding endpoint and grant store, webhooks and catch-up, job orchestration, worker API, audit log and ledger, org-action policy, takedowns. |
@@ -30,6 +30,7 @@ cargo test --workspace --locked     # unit tests (crypto vectors, policy, attest
 node --test tests/js/*.test.mjs     # funding page and job viewer
 ./scripts/compat-test.sh            # browser envelope code ↔ Rust decryption, end to end
 ./scripts/lambda-contract-test.sh   # the supervisor against a mock Lambda Runtime API
+./scripts/start-worker-test.sh      # the image's start-worker with a software TPM (Docker)
 ./scripts/terraform-setup-test.sh   # the setup commands shown to funders
 (cd deploy/terraform/modules/supervisor-aws && terraform init -backend=false && terraform test)   # mock provider; same for supervisor-gcp
 cargo run -p ellmender-supervisor -- constitution   # constitution hash

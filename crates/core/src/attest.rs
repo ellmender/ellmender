@@ -42,19 +42,33 @@ pub fn match_reference(references: &[std::collections::BTreeMap<String, String>]
         .map(|r| r.iter().map(|(i, v)| format!("pcr{i}={v}")).collect::<Vec<_>>().join(","))
 }
 
-/// The PCR that a sandbox VM extends after it has attested and before it runs any untrusted code.
+/// The PCR that says which worker program a VM has started. PCRs cannot be set, only extended, until a reboot.
 ///
-/// Sandbox VMs boot the same image as proxy VMs and run code that anyone may have written, as
-/// root, with access to the TPM. A PCR cannot be reset without a reboot, so requiring it to be
-/// zero means that such code can never attest: not as another job's worker, nor as a proxy.
+/// 1. The image (`start-worker`) extends it with the program's SHA-256 before it starts the program. What
+///    the metadata told the image to download, and from where, does therefore not matter.
+/// 2. The worker extends it again as soon as it has its evidence, before it talks to the supervisor or runs
+///    anything. A VM can attest only once: neither untrusted code in a sandbox VM, which is root and can use the TPM, nor someone
+///    who takes over a proxy can get evidence for another job.
+///
 /// Boot leaves PCR 8 alone (only GRUB uses it; the images boot a unified kernel image).
-pub const TAINT_PCR: u32 = 8;
+pub const WORKER_PCR: u32 = 8;
 
-/// Refuse evidence of a VM that has run untrusted code since it booted.
-pub fn ensure_untainted(pcrs: &std::collections::BTreeMap<u64, String>) -> Result<()> {
-    let value = pcrs.get(&(TAINT_PCR as u64)).with_context(|| format!("evidence lacks PCR{TAINT_PCR}"))?;
-    ensure!(!value.is_empty() && value.bytes().all(|b| b == b'0'), "this VM has run untrusted code (PCR{TAINT_PCR}={value})");
+/// Refuse evidence of a VM that has not started exactly this program, or has attested before.
+pub fn ensure_worker(pcrs: &std::collections::BTreeMap<u64, String>, worker_sha256: &str) -> Result<()> {
+    let value = pcrs.get(&(WORKER_PCR as u64)).with_context(|| format!("evidence lacks PCR{WORKER_PCR}"))?;
+    let want = match value.len() {
+        64 => worker_pcr::<Sha256>(worker_sha256),
+        96 => worker_pcr::<sha2::Sha384>(worker_sha256),
+        _ => bail!("PCR{WORKER_PCR} has an unexpected size"),
+    };
+    ensure!(value.eq_ignore_ascii_case(&want), "this VM runs another worker program, or has attested before (PCR{WORKER_PCR}={value}, expected {want})");
     Ok(())
+}
+
+/// PCR 8 after `tpm2_pcrevent` with the hex digits of the program's SHA-256, in the bank with this hash.
+pub(crate) fn worker_pcr<H: Digest>(worker_sha256: &str) -> String {
+    let event = H::digest(worker_sha256);
+    hex::encode(H::new().chain_update(vec![0u8; event.len()]).chain_update(&event).finalize())
 }
 
 /// SHA-256 fingerprint of the AWS Nitro attestation root certificate (Root-G1, commercial
@@ -85,13 +99,14 @@ impl AwsTpmPolicy {
 
 /// Verify a NitroTPM attestation document (COSE_Sign1 / CBOR, signed by the AWS Nitro PKI).
 ///
-/// Binding: the worker requests the document with `nonce = binding_nonce(job, worker_pk)` and
+/// Binding: the worker requests the document with `nonce = binding_nonce(…)` and
 /// `user_data = worker_pk`. (`public_key` is not used: the AWS tooling accepts only RSA keys there.)
 pub fn verify_nitrotpm_document(
     doc: &[u8],
     policy: &AwsTpmPolicy,
     expected_nonce: &[u8; 32],
     expected_worker_pk: &[u8; 32],
+    worker_sha256: &str,
     now_unix: i64,
 ) -> Result<AttestedWorker> {
     use ciborium::value::Value;
@@ -178,7 +193,7 @@ pub fn verify_nitrotpm_document(
         .iter()
         .filter_map(|(k, v)| Some((u64::try_from(k.as_integer()?).ok()?, hex::encode(v.as_bytes()?))))
         .collect();
-    ensure_untainted(&pcrs)?;
+    ensure_worker(&pcrs, worker_sha256)?;
     let Some(measurement) = match_reference(&policy.reference_measurements, &pcrs) else {
         bail!(
             "instance is not running a published ellmender worker AMI (PCR4={}, PCR7={}, PCR12={})",
@@ -202,14 +217,25 @@ fn verifying_key(cert: &x509_cert::Certificate) -> Result<p384::ecdsa::Verifying
     p384::ecdsa::VerifyingKey::from_sec1_bytes(raw).map_err(|_| anyhow!("certificate key is not P-384"))
 }
 
+/// For tests: the SHA-256 of a worker program.
+#[cfg(test)]
+pub(crate) const WORKER: &str = "1f6b0c3e8a4d5f7290b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f50617";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The expected values are those of `tpm2_pcrevent` and `tpm2_pcrread` with a software TPM: scripts/start-worker-test.sh.
+    #[test]
+    fn the_worker_pcr_is_what_a_tpm_computes() {
+        assert_eq!(worker_pcr::<Sha256>(WORKER), "2b36208595ee435527ece75da7b7cf15cc0683b962061209754ed74f414299a2");
+        assert_eq!(worker_pcr::<sha2::Sha384>(WORKER), "aedba9a5958d4f50302eac6e675bb7edbde6361d1c5f5238b0a3ce01399210a1107f4ffa20d259b6bc138998b05d4f81");
+    }
+
     #[test]
     fn nitrotpm_rejects_garbage() {
         let p = AwsTpmPolicy::new(vec![]);
-        assert!(verify_nitrotpm_document(b"\x01\x02", &p, &[0; 32], &[0; 32], 0).is_err());
+        assert!(verify_nitrotpm_document(b"\x01\x02", &p, &[0; 32], &[0; 32], WORKER, 0).is_err());
     }
 }
 
@@ -273,12 +299,13 @@ mod nitrotpm_tests {
     }
 
     fn document(pki: &Pki, nonce: &[u8], user_data: &[u8], pcr4: u8, now: i64) -> Vec<u8> {
-        document_with(pki, nonce, user_data, pcr4, 0, now)
+        document_with(pki, nonce, user_data, pcr4, &worker_pcr::<sha2::Sha384>(WORKER), now)
     }
 
-    fn document_with(pki: &Pki, nonce: &[u8], user_data: &[u8], pcr4: u8, pcr8: u8, now: i64) -> Vec<u8> {
-        let pcrs: Vec<(Value, Value)> =
-            [(4u8, pcr4), (7, 7), (8, pcr8), (12, 12)].iter().map(|(i, b)| (Value::from(*i as u64), Value::Bytes(vec![*b; 48]))).collect();
+    fn document_with(pki: &Pki, nonce: &[u8], user_data: &[u8], pcr4: u8, pcr8: &str, now: i64) -> Vec<u8> {
+        let mut pcrs: Vec<(Value, Value)> =
+            [(4u8, pcr4), (7, 7), (12, 12)].iter().map(|(i, b)| (Value::from(*i as u64), Value::Bytes(vec![*b; 48]))).collect();
+        pcrs.push((Value::from(8u64), Value::Bytes(hex::decode(pcr8).unwrap())));
         let payload = Value::Map(vec![
             (Value::Text("module_id".into()), Value::Text("i-0123".into())),
             (Value::Text("timestamp".into()), Value::from((now * 1000) as u64)),
@@ -329,7 +356,7 @@ mod nitrotpm_tests {
         let now = crate::now_unix();
         let (nonce, pk) = ([1u8; 32], [2u8; 32]);
         let doc = document(&pki, &nonce, &pk, 4, now);
-        let w = verify_nitrotpm_document(&doc, &policy(&pki), &nonce, &pk, now).unwrap();
+        let w = verify_nitrotpm_document(&doc, &policy(&pki), &nonce, &pk, WORKER, now).unwrap();
         assert_eq!(w.platform, "aws-nitrotpm");
         assert!(w.measurement.contains("pcr4="));
     }
@@ -341,25 +368,27 @@ mod nitrotpm_tests {
         let (nonce, pk) = ([1u8; 32], [2u8; 32]);
         let p = policy(&pki);
         let doc = document(&pki, &nonce, &pk, 4, now);
-        assert!(verify_nitrotpm_document(&doc, &p, &[9; 32], &pk, now).is_err(), "nonce");
-        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &[9; 32], now).is_err(), "worker key");
-        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &pk, now + 3600).is_err(), "stale");
+        assert!(verify_nitrotpm_document(&doc, &p, &[9; 32], &pk, WORKER, now).is_err(), "nonce");
+        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &[9; 32], WORKER, now).is_err(), "worker key");
+        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &pk, WORKER, now + 3600).is_err(), "stale");
         let other_ami = document(&pki, &nonce, &pk, 5, now);
-        assert!(verify_nitrotpm_document(&other_ami, &p, &nonce, &pk, now).is_err(), "unpublished AMI");
-        let tainted = document_with(&pki, &nonce, &pk, 4, 1, now);
-        let e = verify_nitrotpm_document(&tainted, &p, &nonce, &pk, now).unwrap_err();
-        assert!(e.to_string().contains("untrusted code"), "{e}");
+        assert!(verify_nitrotpm_document(&other_ami, &p, &nonce, &pk, WORKER, now).is_err(), "unpublished AMI");
+        for pcr8 in ["0".repeat(96), "1".repeat(96), worker_pcr::<sha2::Sha384>(&"b".repeat(64))] {
+            let other = document_with(&pki, &nonce, &pk, 4, &pcr8, now);
+            let e = verify_nitrotpm_document(&other, &p, &nonce, &pk, WORKER, now).unwrap_err();
+            assert!(e.to_string().contains("another worker program"), "{e}");
+        }
         let mut wrong_root = p.clone();
         wrong_root.root_cert_sha256 = AWS_NITRO_ROOT_G1_SHA256.into();
-        assert!(verify_nitrotpm_document(&doc, &wrong_root, &nonce, &pk, now).is_err(), "root pin");
+        assert!(verify_nitrotpm_document(&doc, &wrong_root, &nonce, &pk, WORKER, now).is_err(), "root pin");
         let mut tampered = doc.clone();
         let n = tampered.len();
         tampered[n - 1] ^= 1;
-        assert!(verify_nitrotpm_document(&tampered, &p, &nonce, &pk, now).is_err(), "signature");
+        assert!(verify_nitrotpm_document(&tampered, &p, &nonce, &pk, WORKER, now).is_err(), "signature");
         // A chain signed by a different PKI with the pinned root swapped in must fail.
         let evil = pki_with_foreign_leaf(&pki);
         let forged = document(&evil, &nonce, &pk, 4, now);
-        assert!(verify_nitrotpm_document(&forged, &p, &nonce, &pk, now).is_err(), "foreign leaf");
+        assert!(verify_nitrotpm_document(&forged, &p, &nonce, &pk, WORKER, now).is_err(), "foreign leaf");
     }
 
     fn pki_with_foreign_leaf(real: &Pki) -> Pki {

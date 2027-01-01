@@ -84,11 +84,12 @@ async fn main() -> Result<()> {
     let job_id = cli.job_id.clone().expect("set above");
     let role = cli.role.expect("set above");
     let url = cli.supervisor_url.as_deref().expect("set above").trim_end_matches('/').to_string();
-    // A release may pin its supervisor at build time, so that a funder cannot point the worker
-    // at another server through VM metadata / user data.
-    if let Some(pinned) = option_env!("ELLMENDER_PINNED_SUPERVISOR_URL") {
-        anyhow::ensure!(url == pinned.trim_end_matches('/'), "this worker release only talks to {pinned}");
-    }
+    // The funder can change this URL, and then only gets a worker for their own purposes: the evidence names it
+    // (`binding_nonce`), and there is no second evidence (`attestation::retire`).
+    anyhow::ensure!(
+        url.starts_with("https://") || matches!(cli.platform, attestation::Platform::InsecureDev),
+        "the supervisor URL must be https"
+    );
 
     // Nothing written in this VM may reach storage the funder can read: every mount must be in
     // memory, read-only dm-verity, or encrypted with a key generated at boot (storage.rs).
@@ -107,8 +108,9 @@ async fn main() -> Result<()> {
     // Attest with a fresh key, bound to this job and role.
     let key = WorkerKey::generate();
     let pk = key.public();
-    let nonce = binding_nonce(&job_id, role, &pk);
+    let nonce = binding_nonce(&url, &job_id, role, &pk);
     let evidence = attestation::evidence(cli.platform, &nonce, &pk).await?;
+    attestation::retire(cli.platform).await?;
     if let ellmender_core::protocol::Evidence::GcpShieldedVm(ev) = &evidence {
         // Boot measurements are public; operators pin them from this line (worker-image README).
         let pcr = |i: u32| ev.pcrs.get(&i).map(String::as_str).unwrap_or("-");
@@ -120,15 +122,14 @@ async fn main() -> Result<()> {
         address: listener.is_some().then(sandbox::server::internal_address).transpose()?,
         worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pk),
         evidence,
-        can_review: true,
+        constitution_sha256: prompt::constitution_sha256(),
+        reviewer_prompt_sha256: prompt::reviewer_sha256(),
     };
     let hello_resp: HelloResponse =
         supervisor::post(&http, &format!("{url}/v1/worker/hello"), &hello, supervisor::MAX_TRIES).await.context("attesting")?;
     let session = key.accept(&hello_resp.supervisor_epk)?;
     if let Some(listener) = listener {
         let spec: SandboxSpec = session.open_json(Direction::SupervisorToWorker, &job_id, &hello_resp.job)?;
-        // From here on this VM runs untrusted code, and must never attest again.
-        attestation::taint(cli.platform).await?;
         tracing::info!("{} ready", role.name());
         let server = sandbox::server::Server {
             job_id,
@@ -141,10 +142,6 @@ async fn main() -> Result<()> {
         return sandbox::server::serve(server, listener).await;
     }
     let spec: JobSpec = session.open_json(Direction::SupervisorToWorker, &job_id, &hello_resp.job)?;
-    anyhow::ensure!(
-        spec.system_prompt_sha256 == prompt::constitution_sha256(),
-        "supervisor and worker disagree on the constitution"
-    );
     tracing::info!(job = %spec.job_id, repo = %spec.repo, "job received");
 
     let sup = Arc::new(Supervisor::new(http.clone(), url, job_id.clone(), session, spec.credentials.clone()));
@@ -174,7 +171,6 @@ async fn run(
     let (system, review) = match &spec.review {
         None => (system, None),
         Some(r) => {
-            anyhow::ensure!(r.reviewer_prompt_sha256 == prompt::reviewer_sha256(), "supervisor and worker disagree on the reviewer's prompt");
             let reviewer = review::Reviewer::new(http.clone(), sup.clone(), spec.llm.clone(), prompt::reviewer_prompt(&spec.org), cli.workdir.clone());
             let review = tools::Review { reviewer, job_id: spec.job_id.clone(), runners: r.last_runner, time: r.time, commits: Default::default() };
             (format!("{system}\n{}", prompt::REVIEWED_WORK), Some(review))

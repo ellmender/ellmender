@@ -15,7 +15,7 @@ Type=oneshot
 Environment=RUST_LOG=info
 # ELLMENDER_PLATFORM=aws-nitro-tpm or gcp-shielded-vm, fixed at image build time.
 EnvironmentFile=/usr/lib/ellmender/platform.env
-# The worker binary is downloaded at every boot from the latest GitHub release (start-worker).
+# Downloads, measures and runs the worker program that the metadata names.
 ExecStart=/usr/lib/ellmender/start-worker --workdir /var/lib/ellmender/work
 ExecStopPost=/usr/bin/systemctl --no-block poweroff
 # Hard ceiling independent of the supervisor's watchdog.

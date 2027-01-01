@@ -10,7 +10,7 @@ use ellmender_core::policy::{AwsCredentials, ComputeChoice};
 use ellmender_core::gcp::{GcpToken, SCOPE_COMPUTE};
 use ellmender_core::llm::Usage;
 use ellmender_core::protocol::ComputeTime;
-use ellmender_core::{now_unix, prompt, transcript};
+use ellmender_core::{now_unix, transcript};
 use serde_json::json;
 
 use crate::models::{self, Choice, NoModel};
@@ -417,6 +417,8 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
     };
     let started_at: i64 = job_id.split('-').next().unwrap_or_default().parse().context("job id")?;
 
+    let worker = cfg.worker.programs.first().cloned();
+    anyhow::ensure!(worker.is_some() || cfg.insecure_dev_mode, "no worker program is configured ([[worker.programs]])");
     let secret = grant.secret.clone();
     let compute_usd_per_hour = secret.compute_usd_per_hour(&cfg.worker)?;
     let runner_usd_per_hour = if cfg.review_changes { secret.runner_usd_per_hour(&cfg.worker)? } else { 0.0 };
@@ -454,6 +456,8 @@ async fn create(state: &AppState, gh: &Gh, req: &Request<'_>, tkey: &str, reserv
         session: None,
         handshake: None,
         attested: None,
+        worker,
+        prompts: Default::default(),
         github_repos: Vec::new(),
         usage: Default::default(),
         usage_base: Default::default(),
@@ -496,10 +500,10 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
         "llm_provider": job.secret.llm,
         "compute_provider": job.secret.compute,
         "spot": job.header.spot,
-        "constitution_sha256": prompt::constitution_sha256(),
-        "reviewer_prompt_sha256": job.review.then(prompt::reviewer_sha256),
+        "changes_reviewed": job.review,
         "supervisor_version": env!("CARGO_PKG_VERSION"),
-        "worker_release": cfg.worker,
+        "worker": job.worker,
+        "worker_vms": cfg.worker,
         "attestation": if cfg.insecure_dev_mode { "UNATTESTED (insecure_dev_mode)" } else { "required" },
     });
     let viewer_url = cfg.viewer_job_url(&job.audit_dir);
@@ -507,7 +511,7 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
         "# ellmender job `{job_id}`\n\nThis record was published **before** the job acted.\n\n\
          - Request: <{}> by {}\n- Paid by: {}\n- Transcript: {}\n- Outcome: [result]({}), once the job has ended\n\n\
          ```json\n{}\n```\n\n## User prompt (verbatim)\n\n`````text\n{}\n`````\n\n\
-         The system prompt is the constitution with SHA-256 `{}` plus the job facts above.\n",
+         The system prompt is the constitution in worker {} plus the job facts above.\n",
         req.focus_url().as_deref().unwrap_or(&job.thread.url),
         audit::person(req.requester),
         audit::grant_link(cfg, grant_id),
@@ -515,7 +519,7 @@ async fn announce(state: &AppState, gh: &Gh, req: &Request<'_>, job: &Job) -> Re
         audit::result_url(cfg, &job.audit_dir),
         serde_json::to_string_pretty(&record)?,
         job.prompt,
-        prompt::constitution_sha256(),
+        job.worker.as_ref().map_or("(unknown)", |w| &w.version),
     );
     if !audit::write_record(gh, cfg, &job.audit_dir, &record_md, job_id).await? {
         return Err(refusal("the same post has just started another job; mention me again in a minute"));
@@ -578,7 +582,12 @@ async fn launch(state: &AppState, job: &Job, role: Role) -> Result<Option<Instan
         return Ok(None);
     }
     let launch = Launch {
-        boot: BootInfo { job_id: job.id.clone(), supervisor_url: cfg.public_url.clone(), role },
+        boot: BootInfo {
+            job_id: job.id.clone(),
+            supervisor_url: cfg.public_url.clone(),
+            role,
+            worker_url: job.worker.as_ref().context("the job has no worker program")?.url.clone(),
+        },
         number,
         spot,
         max_runtime_secs: if role == Role::Runner { left.min(job.runner_max_secs) } else { left } as u64,
@@ -932,9 +941,13 @@ pub async fn complete_finish(state: &Arc<AppState>, job_id: &str) -> Result<()> 
         } else {
             String::new()
         };
+        let program = job.worker.as_ref().map_or_else(String::new, |w| {
+            let reviewer = if job.review { format!(", reviewer's prompt `{}`", job.prompts.reviewer) } else { String::new() };
+            format!("- worker: {} (`{}`), with constitution `{}`{reviewer}\n", w.version, w.sha256, job.prompts.constitution)
+        });
         let result = format!(
             "# Result of job `{job_id}`\n\nWork on <{}> for {}, paid by {}. See the [request]({}) and the transcript {}.\n\n- finished by: {}\n- estimated LLM cost: ${usd:.2}\n- tokens: {} in ({} of them cache-write) / {} out / {} cache-read\n\
-             - compute: {} min, ${compute_usd:.2} at on-demand list prices\n- proxy VMs: {}, sandbox VMs lost: {}\n- attested proxy: `{}`\n- attested sandbox: `{}`\n{runners}\n## Summary\n\n{}\n",
+             - compute: {} min, ${compute_usd:.2} at on-demand list prices\n- proxy VMs: {}, sandbox VMs lost: {}\n- attested proxy: `{}`\n- attested sandbox: `{}`\n{runners}{program}\n## Summary\n\n{}\n",
             job.thread.url,
             audit::person(&job.requester),
             audit::grant_link(cfg, &job.header.grant_id),
@@ -1092,6 +1105,8 @@ pub(crate) mod store_tests {
             session: None,
             handshake: None,
             attested: None,
+            worker: None,
+            prompts: Default::default(),
             github_repos: vec![],
             usage: Default::default(),
             usage_base: Default::default(),

@@ -13,11 +13,11 @@ use ellmender_core::llm::LlmAccess;
 use ellmender_core::policy::ComputeChoice;
 use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, ReviewSpec, RunnerReply, RunnerRequest, REPORT_BEFORE_SECS, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
-use ellmender_core::{now_unix, prompt, transcript};
+use ellmender_core::{now_unix, transcript};
 
 use crate::audit::Takedowns;
 use crate::jobs;
-use crate::state::{AppState, BookedReport, Endpoint, Handshake, Job, Sandbox};
+use crate::state::{AppState, BookedReport, Endpoint, Handshake, Job, Prompts, Sandbox};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
@@ -56,15 +56,16 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
             (job.runner.endpoint.as_ref().map(|e| e.worker_pk.as_str()), job.runner.number)
         }
     };
-    ensure!(
-        req.role != Role::Proxy || !job.review || req.can_review,
-        anyhow!("changes are reviewed here, which this worker release does not support").context(Refused)
-    );
     let taken = || anyhow!("another {} VM has attested for this job", req.role.name()).context(Refused);
     ensure!(taken_by.is_none_or(|pk| pk == req.worker_pk), taken());
 
     let worker_pk: [u8; 32] = base64_url(&req.worker_pk)?.try_into().map_err(|_| anyhow!("bad worker key").context(Refused))?;
-    let nonce = binding_nonce(&job.id, req.role, &worker_pk);
+    let nonce = binding_nonce(&state.cfg.public_url, &job.id, req.role, &worker_pk);
+    let program = || -> Result<&str> {
+        let program = job.worker.as_ref().context("the job has no worker program").context(Refused)?;
+        ensure!(state.cfg.worker.allows(program, now_unix()), anyhow!("worker {} is no longer accepted", program.version).context(Refused));
+        Ok(&program.sha256)
+    };
     let attested = match &req.evidence {
         Evidence::GcpShieldedVm(ev) => {
             ensure!(job.secret.compute == ComputeChoice::Gcp, anyhow!("job runs on AWS").context(Refused));
@@ -75,15 +76,15 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
             if ev.cert_chain.is_empty() {
                 let zone = &job.secret.gcp.as_ref().context("GCP credentials")?.zone;
                 let signing_key = ellmender_core::compute::gcp_signing_key(&state.http, &token, zone, &name).await?;
-                ellmender_core::vtpm::verify_gce_identity(ev, policy, &nonce, &token.project_id, &signing_key).context(Refused)?
+                ellmender_core::vtpm::verify_gce_identity(ev, policy, &nonce, &token.project_id, &signing_key, program()?).context(Refused)?
             } else {
-                ellmender_core::vtpm::verify_gce(ev, policy, &nonce, &token.project_id, &name, now_unix()).context(Refused)?
+                ellmender_core::vtpm::verify_gce(ev, policy, &nonce, &token.project_id, &name, program()?, now_unix()).context(Refused)?
             }
         }
         Evidence::AwsNitroTpm { document } => {
             ensure!(job.secret.compute == ComputeChoice::Aws, anyhow!("job runs on GCP").context(Refused));
             let policy = state.cfg.aws_attestation.as_ref().context("AWS attestation is not configured")?;
-            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, now_unix()).context(Refused)?
+            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, program()?, now_unix()).context(Refused)?
         }
         Evidence::InsecureDev => {
             ensure!(state.cfg.insecure_dev_mode, anyhow!("unattested workers are not accepted").context(Refused));
@@ -139,6 +140,7 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
             j.session = Some(session.clone());
             j.handshake = Some(handshake.clone());
             j.attested = Some(attested.clone());
+            j.prompts = Prompts { constitution: req.constitution_sha256.clone(), reviewer: req.reviewer_prompt_sha256.clone() };
         }
         channel = j.session.clone().zip(j.handshake.clone()).filter(|(_, h)| h.worker_pk == req.worker_pk);
         new
@@ -171,14 +173,13 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         audit_url: job.audit_url.clone(),
         transcripts_repo,
         transcripts_dir: job.audit_dir.clone(),
-        system_prompt_sha256: prompt::constitution_sha256(),
         llm,
         credentials,
         max_llm_usd: (job.max_llm_usd - job.usage_base.usd(job.model())).max(0.0),
         deadline: job.deadline - REPORT_BEFORE_SECS,
         attempt: job.attempts,
         resume_context,
-        review: job.review.then(|| ReviewSpec { reviewer_prompt_sha256: prompt::reviewer_sha256(), last_runner: job.runner.number, time: job.time }),
+        review: job.review.then(|| ReviewSpec { last_runner: job.runner.number, time: job.time }),
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &spec)?;
     jobs::update(state, &job.id, |j| {

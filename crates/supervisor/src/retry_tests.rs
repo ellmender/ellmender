@@ -217,17 +217,14 @@ async fn attested(s: &Setup) -> (String, WorkerKey, Session) {
 }
 
 async fn hello(s: &Setup, id: &str, key: &WorkerKey) -> Result<(Session, JobSpec), (StatusCode, String)> {
-    hello_from(s, id, key, false).await
-}
-
-async fn hello_from(s: &Setup, id: &str, key: &WorkerKey, can_review: bool) -> Result<(Session, JobSpec), (StatusCode, String)> {
     let hello = Hello {
         job_id: id.into(),
         role: Role::Proxy,
         address: None,
         worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public()),
         evidence: Evidence::InsecureDev,
-        can_review,
+        constitution_sha256: "c".into(),
+        reviewer_prompt_sha256: "r".into(),
     };
     let Json(r) = worker_api::hello(State(s.state.clone()), Json(hello)).await?;
     let session = key.accept(&r.supervisor_epk).unwrap();
@@ -251,18 +248,16 @@ async fn only_the_same_proxy_can_attest_again() {
 }
 
 #[tokio::test]
-async fn reviewed_jobs_need_a_worker_that_can_review() {
+async fn runner_vms_exist_only_when_asked_for() {
     use ellmender_core::protocol::{RunnerReply, RunnerRequest, SandboxStatus, SealedRequest};
     let mut s = setup().await;
     Arc::get_mut(&mut s.state).unwrap().cfg.review_changes = true;
     run_queued(&s.state, mention(&s.state), None).await.unwrap();
     let id = jobs::list(&s.state).await.unwrap()[0].id.clone();
     let key = WorkerKey::generate();
-    let refused = hello_from(&s, &id, &key, false).await.unwrap_err();
-    assert!(refused.0 == StatusCode::FORBIDDEN && refused.1.contains("refused"), "{refused:?}");
-    let (session, spec) = hello_from(&s, &id, &key, true).await.unwrap();
-    let review = spec.review.unwrap();
-    assert_eq!((review.reviewer_prompt_sha256, review.last_runner), (ellmender_core::prompt::reviewer_sha256(), 0));
+    let (session, spec) = hello(&s, &id, &key).await.unwrap();
+    assert_eq!(spec.review.unwrap().last_runner, 0);
+    assert_eq!(jobs::list(&s.state).await.unwrap()[0].prompts.constitution, "c");
 
     // The proxy gets a runner VM when it asks, and not before.
     let runner = |key: &WorkerKey| Hello {
@@ -271,7 +266,8 @@ async fn reviewed_jobs_need_a_worker_that_can_review() {
         address: Some("10.0.0.3:7411".into()),
         worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public()),
         evidence: Evidence::InsecureDev,
-        can_review: true,
+        constitution_sha256: String::new(),
+        reviewer_prompt_sha256: String::new(),
     };
     let ask = |number, stop| {
         let body = session.seal_json(Direction::WorkerToSupervisor, &id, &RunnerRequest { number, stop, max_secs: 600 }).unwrap();

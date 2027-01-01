@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use ellmender_core::attest::AttestedWorker;
-use ellmender_core::compute::InstanceHandle;
+use ellmender_core::compute::{InstanceHandle, WorkerProgram};
 use ellmender_core::envelope::{Header, SupervisorKey};
 use ellmender_core::gcp::GcpToken;
 use ellmender_core::github::{App, Gh, Thread};
@@ -126,6 +126,13 @@ impl std::fmt::Debug for Endpoint {
     }
 }
 
+/// SHA-256 of the constitution and of the reviewer's prompt in a job's worker.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Prompts {
+    pub constitution: String,
+    pub reviewer: String,
+}
+
 /// An in-flight job, kept (encrypted) in the state store between requests.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
@@ -172,6 +179,12 @@ pub struct Job {
     #[serde(default)]
     pub handshake: Option<Handshake>,
     pub attested: Option<AttestedWorker>,
+    /// The program of all its VMs, chosen when the job started. None only in insecure dev mode.
+    #[serde(default)]
+    pub worker: Option<WorkerProgram>,
+    /// What the proxy said about its prompts.
+    #[serde(default)]
+    pub prompts: Prompts,
     pub github_repos: Vec<String>,
     /// Usage reported by the current proxy (proxies report cumulative usage for their attempt).
     pub usage: Usage,

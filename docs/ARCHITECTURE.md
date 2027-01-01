@@ -65,7 +65,7 @@
    `jobs/<YYYY>/<MM>/<DD>/<HH>-<MM>Z/<beneficiary>/<repo>/<trigger>` (UTC). `<trigger>` is the post
    that started the job, e.g. `issue-2` or `discussion-7-comment-8050`. If the same post starts
    another job within the same minute, that job is refused rather than the record replaced. It contains the verbatim user prompt, the grant and its funding identities, the
-   budget, the model, the constitution hash and the worker release. A comment in the thread links
+   budget, the model, and the worker program with its SHA-256 (the constitution is part of it). A comment in the thread links
    to it.
 6. **Launch** (`compute.rs`) of both VMs at the same time. On GCP: a Shielded VM (Secure Boot, vTPM, any machine type, hard
    `maxRunDuration`, deleted on termination, no service account) booted from the published worker
@@ -75,9 +75,12 @@
    boot. Before attesting, the worker checks that every mount is in memory, on the read-only
    dm-verity root or on that encrypted disk (`worker/src/storage.rs`). Tools and the agent may
    therefore write anything to the work directory.
-   Instance metadata / user data carries only the job id, the supervisor URL and the role.
+   Instance metadata / user data carries only the job id, the role, and the URLs of the supervisor and the worker program.
+   The supervisor's configuration lists the programs by SHA-256 (`[[worker.programs]]`). A job keeps the first one of when it
+   started for all its VMs, so a deployment does not disturb it as long as the program stays in the list.
+   The image's `start-worker` downloads the program, extends PCR 8 with its SHA-256, and only then runs it.
 7. **Attestation** (`attest.rs`, `seal.rs`). The worker generates an X25519 key and obtains
-   evidence whose nonce is `SHA256(context ‖ job_id ‖ role ‖ worker_pk)`:
+   evidence whose nonce is `SHA256(context ‖ supervisor URL ‖ job_id ‖ role ‖ worker_pk)`:
    * GCP (`vtpm.rs`): a TPM2 quote over PCRs 0–15 with the nonce as `extraData`, signed by the
      vTPM's attestation key. The supervisor fetches the signing key from Compute Engine for
      the expected project, zone, and instance name. It verifies the signature and nonce, checks
@@ -87,8 +90,9 @@
      in), freshness, the nonce, the worker key (in `user_data`), and the TPM PCRs against the
      published reference measurements of the worker AMI (PCR4 + PCR12, or PCR7).
 
-   Exactly one VM can attest per role and attempt. The sandbox VM then extends PCR 8 before it
-   accepts any call. The supervisor requires PCR 8 to be zero, so code running there, even as
+   Exactly one VM can attest per role and attempt. The supervisor requires PCR 8 to show
+   exactly the job's worker program, which must still be in the list. As soon as a VM has its evidence, and before it talks to
+   the supervisor, it extends PCR 8 again. So it can attest only once, and code running there later, even as
    root and with access to the TPM, can never attest as a proxy or for another job.
 8. **Job hand-off.** The sandbox VM gets only a random channel key; the proxy gets the same key
    and the sandbox's internal address when it asks for them (`/v1/worker/sandbox`). The
@@ -261,10 +265,10 @@ full id, such a commit or one in the default branch: GitHub also finds commits o
 To accept a contributor's pull request, the agent therefore writes the change into a script itself. Comments need no approval.
 
 A refusal comes with a reason, and the agent may propose again until the budget is used up. Without a clear verdict
-nothing happens. Verdicts are in the transcript, an approval before it takes effect. The job's record has the hash of the reviewer's
+nothing happens. Verdicts are in the transcript, an approval before it takes effect. The job's result has the hash of the reviewer's
 prompt. The LLM usage of reviews and the time of runner VMs count toward the grant's budget. The
 deadline follows from the price of the two permanent VMs, and each runner VM brings it forward by what it cost. A script starts only if
-the budget lasts for its `timeout_secs`, with time to boot before it and to finish the job after it (`ComputeTime`). The supervisor refuses workers that do not know reviews.
+the budget lasts for its `timeout_secs`, with time to boot before it and to finish the job after it (`ComputeTime`).
 
 Files that a script builds cannot be attached to GitHub releases yet.
 

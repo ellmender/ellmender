@@ -1,7 +1,7 @@
 //! The attestation-bound channel between the supervisor and a worker VM.
 //!
 //! 1. The worker generates an ephemeral X25519 key pair on boot.
-//! 2. It requests attestation evidence whose nonce is [`binding_nonce`]`(job_id, worker_pk)`.
+//! 2. It requests attestation evidence whose nonce is [`binding_nonce`].
 //!    The evidence therefore proves "*this* public key lives inside an attested worker image".
 //! 3. The supervisor verifies the evidence, performs ECDH with its own ephemeral key and derives
 //!    two directional keys. Secrets (LLM credentials, scoped GitHub token) are only ever sent
@@ -21,12 +21,16 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use crate::b64;
 use crate::compute::Role;
 
-const CONTEXT: &[u8] = b"ellmender-worker-channel-v2";
+const CONTEXT: &[u8] = b"ellmender-worker-channel-v3";
 
-/// Nonce placed into attestation evidence. 32 bytes. It binds what the VM claims to be.
-pub fn binding_nonce(job_id: &str, role: Role, worker_pk: &[u8; 32]) -> [u8; 32] {
+/// Nonce placed into attestation evidence. 32 bytes. It binds what the VM claims to be, and the supervisor that it
+/// talks to: whoever makes a worker talk to another server cannot pass its evidence on.
+pub fn binding_nonce(supervisor_url: &str, job_id: &str, role: Role, worker_pk: &[u8; 32]) -> [u8; 32] {
+    let url = supervisor_url.trim_end_matches('/');
     let mut h = Sha256::new();
     h.update(CONTEXT);
+    h.update((url.len() as u32).to_be_bytes());
+    h.update(url.as_bytes());
     h.update((job_id.len() as u32).to_be_bytes());
     h.update(job_id.as_bytes());
     h.update([role as u8]);
@@ -175,6 +179,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_names_the_supervisor() {
+        let nonce = |url: &str, job: &str, role| binding_nonce(url, job, role, &[1; 32]);
+        let real = nonce("https://s.test", "j", Role::Proxy);
+        assert_eq!(real, nonce("https://s.test/", "j", Role::Proxy));
+        for other in [nonce("https://evil.test", "j", Role::Proxy), nonce("https://s.test", "k", Role::Proxy), nonce("https://s.test", "j", Role::Sandbox), nonce("https://s.tes", "tj", Role::Proxy)] {
+            assert_ne!(real, other);
+        }
+    }
 
     #[test]
     fn channel_roundtrip() {

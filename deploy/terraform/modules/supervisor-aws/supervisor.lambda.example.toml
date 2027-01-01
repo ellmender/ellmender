@@ -40,6 +40,11 @@ aws_proxy_instance_type = "t8i.small"
 [worker.aws_amis]
 # Published attestable worker AMIs.
 # "us-east-1" = "ami-0123456789abcdef0"
+# The worker programs that VMs may run, by version (operator guide, 3). The first is for new jobs.
+# [[worker.programs]]
+# version = "1.0.0"
+# url = "https://github.com/ellmender/ellmender/releases/download/worker-v1.0.0/ellmender-worker-x86_64-linux"
+# sha256 = "<64 hex digits>"
 
 # Google's vTPM CA and the reference measurements of the published GCE worker image.
 # [gcp_attestation]

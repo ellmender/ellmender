@@ -65,7 +65,7 @@ async fn nitro_tpm_attest(nonce: &[u8; 32], worker_pk: &[u8; 32]) -> Result<Vec<
 }
 
 /// On AWS the job id, supervisor URL and role arrive as instance user data (IMDSv2). The funder can
-/// change it, so it is treated as untrusted: a wrong value can only make attestation fail.
+/// change it, so it is untrusted: see [`boot_info_from_gce_metadata`].
 pub async fn boot_info_from_imds(http: &reqwest::Client) -> Result<BootInfo> {
     let token = http
         .put(format!("{IMDS}/latest/api/token"))
@@ -98,8 +98,8 @@ async fn gce_quote(nonce: &[u8; 32]) -> Result<GceEvidence> {
     serde_json::from_slice(&output).context("invalid vTPM quote from ellmender-gcp-quote")
 }
 
-/// On GCP the job id, supervisor URL and role are instance metadata attributes. The funder can change
-/// them, so they are untrusted: a wrong value can only make attestation fail.
+/// On GCP the boot info consists of instance metadata attributes. The funder can change them, so they
+/// are untrusted. The evidence contains all of them, or for the program, its hash: with a wrong value, the supervisor does not accept it.
 pub async fn boot_info_from_gce_metadata(http: &reqwest::Client) -> Result<BootInfo> {
     let get = |attr: &'static str| async move {
         http.get(format!("{GCE_METADATA}/instance/attributes/{attr}"))
@@ -115,18 +115,19 @@ pub async fn boot_info_from_gce_metadata(http: &reqwest::Client) -> Result<BootI
         job_id: get("ellmender-job-id").await?,
         supervisor_url: get("ellmender-supervisor-url").await?,
         role: get("ellmender-role").await?.parse()?,
+        worker_url: get("ellmender-worker-url").await?,
     })
 }
 
-/// Mark this VM, irrevocably until it reboots, as one that runs untrusted code: the supervisor
-/// accepts no further evidence from it (`ellmender_core::attest::TAINT_PCR`).
-pub async fn taint(platform: Platform) -> Result<()> {
+/// Give up attesting, irrevocably until the VM reboots: the supervisor accepts no further evidence
+/// from it (`ellmender_core::attest::WORKER_PCR`).
+pub async fn retire(platform: Platform) -> Result<()> {
     // The bank that the platform's evidence reports.
     let digest = match platform {
         Platform::GcpShieldedVm => format!("sha256={}", "1".repeat(64)),
         Platform::AwsNitroTpm => format!("sha384={}", "1".repeat(96)),
         Platform::InsecureDev => return Ok(()),
     };
-    run("/usr/bin/tpm2_pcrextend", &[&format!("{}:{digest}", ellmender_core::attest::TAINT_PCR)]).await?;
+    run("/usr/bin/tpm2_pcrextend", &[&format!("{}:{digest}", ellmender_core::attest::WORKER_PCR)]).await?;
     Ok(())
 }

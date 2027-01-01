@@ -31,12 +31,13 @@ The image must:
   signed PE binary) whose command line carries the dm-verity root hash. The firmware measures the
   UKI into PCR4, so PCR4 pins kernel, initrd, command line and, through dm-verity, the whole root
   filesystem. With systemd-stub, PCR11 does the same.
-* **leave PCR 8 at zero**: the sandbox VM extends it to give up attesting (`attest::TAINT_PCR`).
+* **leave PCR 8 at zero** until `start-worker` measures the worker program into it (`attest::WORKER_PCR`).
+* have nothing but `start-worker` read the metadata's worker URL, and run no downloaded code before it is measured.
 * **not rely on PCR7 alone**. On GCE the default Secure Boot database trusts Microsoft-signed
   shims, so PCR7 says little about what booted. On AWS, PCR7 is enough only with a custom
   Secure Boot database that contains just the release signing key.
 * have a read-only root filesystem with `start-worker` (this directory) as
-  `/usr/lib/ellmender/start-worker`, `curl`, `git`, `unshare` (util-linux), `tpm2_pcrextend`
+  `/usr/lib/ellmender/start-worker`, `curl`, `git`, `unshare` (util-linux), `tpm2_pcrevent`, `tpm2_pcrextend`
   (tpm2-tools) and the toolchains the maintained projects need, plus
   * AWS: `/usr/bin/nitro-tpm-attest` (from AWS’s NitroTPM-Tools),
   * GCP: `ellmender-gcp-quote`, built from `gcp-attest/` using Google’s go-tpm-tools,
@@ -46,7 +47,7 @@ The image must:
   Connect, no Google guest agent or OS Login), no getty on any console, no cloud-init /
   startup-script handling, and no emergency shell in the initrd (`rd.shell=0 rd.emergency=poweroff`): the funder has the
   serial console, and can make the boot fail by damaging the root disk. Instance metadata and user data are read only by the worker, as boot
-  information (job id, supervisor URL and role),
+  information (job id, role, and the URLs of supervisor and worker program),
 * make **every writable location** either memory or the encrypted scratch disk. The funder can
   snapshot every disk of the running VM, and tools and the agent may write anything anywhere, so
   this is not left to them. The worker checks it (`crates/worker/src/storage.rs`) once,
@@ -90,20 +91,18 @@ The image boots without Secure Boot. The measurements to pin are computed when i
 * **PCR12 and PCR13**: zero. The funder can boot a changed copy of the disk. systemd-stub would load extra command line
   options, credentials and system extensions from its EFI partition, and measures them there.
 
+## The worker program
+
+The image does not contain the worker. At every boot, `start-worker` downloads the program that the metadata names into
+memory, extends PCR 8 with its SHA-256, logs both on the console, and runs it. The funder controls the metadata, and
+can have the image run anything, but then the evidence says so and the supervisor sends no job. It accepts the
+programs in its configuration (`[[worker.programs]]`, docs/OPERATOR_GUIDE.md). A new worker needs no new image; that is only
+for changes to the OS, `start-worker`, the attestation helper or Codex CLI. The image names no organization or
+supervisor, so that other instances can use it.
+
+`scripts/start-worker-test.sh` tests `start-worker` with a software TPM.
+
 ## GCP
-
-### The worker binary
-
-The image does not contain the worker. At every boot, `start-worker` downloads the binary of the
-latest release of `ellmender/ellmender` (built by `.github/workflows/worker-release.yml` when a
-`worker-v*` tag is pushed) into memory, logs its release URL and SHA-256 on the console, and runs
-it. A new worker is therefore deployed by publishing a release; the image only needs rebuilding
-for changes to the OS, the attestation helper or Codex CLI. The URL is fixed in the image so that
-the funder, who controls the VM's metadata, cannot choose what an attested VM runs, and the
-release repository is reserved (`source_repo`), so no job can publish a worker. Attestation
-proves that the image booted; the image trusts GitHub's release for the binary.
-
-### Prototype with Codex
 
 Run `scripts/build-worker-image.sh gcp <name>`.
 
