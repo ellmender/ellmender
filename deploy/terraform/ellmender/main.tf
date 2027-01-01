@@ -142,6 +142,35 @@ resource "google_compute_image" "measured_boot_runner_2" {
   depends_on = [google_project_service.apis]
 }
 
+# Built by GitHub, with build provenance: the release measured-boot-runner-3.
+resource "google_compute_image" "measured_boot_runner_3" {
+  name              = "measured-boot-runner-3"
+  description       = google_compute_image.measured_boot_runner_2.description
+  source_image      = "projects/ellmender-workspace/global/images/measured-boot-runner-3"
+  storage_locations = ["us"]
+  guest_os_features {
+    type = "UEFI_COMPATIBLE"
+  }
+  shielded_instance_initial_state {
+    dbs {
+      content   = filebase64("${path.module}/measured-boot-runner-3.der")
+      file_type = "X509"
+    }
+  }
+  lifecycle {
+    prevent_destroy = true
+    # See above. The source may be deleted.
+    ignore_changes = [shielded_instance_initial_state]
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_compute_image_iam_member" "measured_boot_runner_3_public" {
+  image  = google_compute_image.measured_boot_runner_3.name
+  role   = "roles/compute.imageUser"
+  member = "allAuthenticatedUsers"
+}
+
 resource "google_compute_image_iam_member" "measured_boot_runner_2_public" {
   image  = google_compute_image.measured_boot_runner_2.name
   role   = "roles/compute.imageUser"
@@ -178,7 +207,7 @@ module "supervisor" {
   # One container at a time per service, to keep costs at a minimum.
   http_max_instances  = 1
   tasks_max_instances = 1
-  depends_on          = [google_project_service.apis, google_compute_image_iam_member.worker_public, google_compute_image_iam_member.worker_v9_public]
+  depends_on          = [google_project_service.apis, google_compute_image_iam_member.worker_public, google_compute_image_iam_member.worker_v9_public, google_compute_image_iam_member.measured_boot_runner_3_public]
 }
 
 # The secret with the pypi.org token was created by hand.

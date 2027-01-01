@@ -26,14 +26,14 @@ review_changes = true
 
 [worker]
 # Public; main.tf manages it.
-gcp_image = "projects/ellmender/global/images/measured-boot-runner-2"
+gcp_image = "projects/ellmender/global/images/measured-boot-runner-3"
 gcp_machine_type = "e2-standard-2"
 scratch_disk_gb = 100
 aws_instance_type = "m8i.large"
 aws_proxy_instance_type = "t8i.small"
-# measured-boot-runner-2, published by ../worker-image-aws
+# measured-boot-runner-3, published by ../worker-image-aws
 [worker.aws_amis]
-"us-east-1" = "ami-0a761be5ea99450d3"
+"us-east-1" = "ami-00bc63fddf704292d"
 
 # The worker programs that VMs may run. The first is for new jobs; running jobs keep theirs, so give the previous
 # one an `until` when you add a version (docs/OPERATOR_GUIDE.md, 3).
@@ -61,20 +61,23 @@ models = ["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"]
 # All providers of these models. Only openai-chatgpt has been used in a live job; the funding page marks the others as
 # untested. New accounts at Amazon Bedrock and Vertex AI often have no access to these models or no quota.
 
-# PCR4 (the signed unified kernel image) of measured-boot-runner-2, read from a boot with
-# scripts/test-gcp-worker-image.sh. Then that of ellmender-worker-v9, for jobs that started before 2027-01-02: remove it.
+# PCR4 (the unified kernel image) of measured-boot-runner-3, from the release of that name, whose build provenance GitHub signs
+# (deploy/measured-boot-runner/README.md). Then those of measured-boot-runner-2 and ellmender-worker-v9, for jobs that started before
+# 2027-01-02: remove them.
 # Zeros in PCR12 and PCR13 mean that nothing was added to the kernel image at boot: whoever owns the VM could put a longer command
 # line, credentials or system extensions on its EFI partition, and PCR4 would not show that.
 [gcp_attestation]
 reference_measurements = [
+  { "4" = "b11ffaa8f2d993d486ae1a3ec4c0b3e610177f95d60b2be2e322a05aa80c449c", "12" = "0000000000000000000000000000000000000000000000000000000000000000", "13" = "0000000000000000000000000000000000000000000000000000000000000000" },
   { "4" = "ce9e2dfd7319d47a0ca76510334265d76d87c6f9afd773bb6373c979f63c2c3f", "12" = "0000000000000000000000000000000000000000000000000000000000000000", "13" = "0000000000000000000000000000000000000000000000000000000000000000" },
   { "4" = "2feb38ec1f1266bb9bbed4f0329034c459bec9222c99845d26e41fe3143b1ca5", "12" = "0000000000000000000000000000000000000000000000000000000000000000", "13" = "0000000000000000000000000000000000000000000000000000000000000000" },
 ]
 
-# measured-boot-runner-2, then ellmender-worker-2 (../worker-image-aws/images), to be removed as above. PCR4 is the kernel image; zeros in PCR12 and PCR13 mean that
+# measured-boot-runner-3, then measured-boot-runner-2 and ellmender-worker-2 (../worker-image-aws/images), to be removed as above. PCR4 is the kernel image; zeros in PCR12 and PCR13 mean that
 # nothing was added to it at boot.
 [aws_attestation]
 reference_measurements = [
+  { "4" = "993df9508ebc049c1eb5484373f2417268f915c352e82275a2a078613e9388eb1e4e71489026ce6cc8543282412cd2e5", "12" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "13" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" },
   { "4" = "277e42048eae26227d8f39fd6cc0fd32bc94b6ca6bb2cdbf3a62b336e6cf97663c0a7b4f61f5f990e5e2ff2bc18ed5f0", "12" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "13" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" },
   { "4" = "1a35cf4cebd31ba9810d263dd6a666dda04653e353a01c23af4b2e4adfcdd7934cb97b4b80fc73c9eeb3ab325eaaf54c", "12" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "13" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" },
 ]
