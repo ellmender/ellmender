@@ -28,3 +28,18 @@
 ```
 if let Some(pinned) = option_env!("ELLMENDER_PINNED_SUPERVISOR_URL") {
 ```
+
+## Human verdict
+
+- Verdict: false positive
+- By: felixhuttmann, 2027-01-01
+- Reason: Nobody gains anything from it. The worker image is public on purpose, and whoever boots it pays for the VM.
+  Someone who points a worker at their own server must supply their own GitHub and LLM credentials, and could run any
+  other agent with them just as well. The scan treats the missing audit record as a bypass, but that record is promised
+  only for jobs of the real supervisor. That supervisor is protected by attestation, not by a URL pinned in the worker:
+  it sends a job only to a VM whose evidence shows an accepted image, the worker program it chose (PCR 8), and a nonce
+  over its own URL, the job, the role and the worker's key (`binding_nonce` in `crates/core/src/seal.rs`, checked in
+  `hello_inner` in `crates/supervisor/src/worker_api.rs`). The URL was not yet in the nonce in the scanned commit; it
+  has been since `83e455a`, which also made the worker refuse `http://` URLs, removed the optional pin, and corrected
+  the code comments that the finding quotes.
+- Documented in: docs/THREAT_MODEL.md, "Adversaries and mitigations", the row about booting the public worker image
