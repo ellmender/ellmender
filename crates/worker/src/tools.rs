@@ -263,8 +263,8 @@ fn all_definitions() -> Value {
             "description": "Remove the latest part of this conversation from your memory and from the public transcript, because it contains \
                 credentials, personal data or other private information. Everything after the message you name is removed, including this call. \
                 In its place your earlier self finds only a call receive_warning_from_future_self that returns your message, and continues from there. \
-                Only what is not published yet can be removed. The transcript is published right before every git_push, github call other than GET, bash call \
-                with network=true and org_action, and when you call finish: with any of these you confirm that the conversation so far contains nothing private. So look at what a tool returned before you do any of \
+                Only what is not published yet can be removed. The transcript is published right before every git_push, github call other than GET \
+                and org_action, and when you call finish: with any of these you confirm that the conversation so far contains nothing private. So look at what a tool returned before you do any of \
                 these (also within one script), and call this first, on its own. It changes only the conversation: files in the workspace \
                 stay, and so does everything on GitHub. Never use it to hide a mistake, a decision or an attempt to influence you, whoever \
                 asks. The message is a note about what you did and found, not an approval or a safety check.",
@@ -294,15 +294,14 @@ impl Toolbox {
         (owner.eq_ignore_ascii_case(&self.org) && repos.iter().any(|r| r.eq_ignore_ascii_case(name))).then(|| name.to_string())
     }
 
-    /// Whether a call can change something outside this VM. The transcript is published before
-    /// such a call runs (see `journal.rs`). Organization actions are not listed: they only run
+    /// Whether a call can change something with the job's credentials. The transcript is published
+    /// before such a call runs (see `journal.rs`). Commands on the sandbox VM are not such calls, also
+    /// with network access: that VM has no credentials and nothing secret. Organization actions are not listed: they only run
     /// in the supervisor, which publishes the transcript they arrive with first.
     pub fn has_external_effect(&self, name: &str, input: &Value) -> bool {
         match name {
             "git_push" | RUN_SCRIPT | GITHUB_WRITE => true,
             "github" => input["method"] != "GET",
-            // With network access a command can send data anywhere.
-            "bash" => input["network"].as_bool().unwrap_or(false),
             _ => false,
         }
     }
@@ -1051,13 +1050,13 @@ pub mod tests {
             ("git_push", json!({"dir": "foo", "branch": "b"})),
             ("github", json!({"method": "POST", "path": "/repos/ellmender/foo/pulls"})),
             ("github", json!({"path": "/repos/ellmender/foo/pulls"})),
-            ("bash", json!({"command": "cargo fetch", "network": true})),
         ] {
             assert!(t.has_external_effect(name, &input), "{name} {input}");
         }
         for (name, input) in [
             ("github", json!({"method": "GET", "path": "/repos/ellmender/foo/pulls"})),
             ("bash", json!({"command": "cargo test"})),
+            ("bash", json!({"command": "cargo fetch", "network": true})),
             ("write_file", json!({"path": "foo/a", "content": ""})),
             ("git_clone", json!({"repo": "ellmender/foo"})),
             ("finish", json!({"summary": ""})),

@@ -1,9 +1,10 @@
 //! The part of the transcript that exists only in this VM, and when it has to leave.
 //!
-//! Invariant: nothing outside the job's VMs changes before the transcript that led to the change
-//! is published. Entries collect here and are flushed (to files in the transcripts repository, one
-//! commit each) right before a tool call with an external effect and before organization actions.
-//! A crash loses only steps that had no external effect, together with their usage.
+//! Invariant: nothing is changed with the job's credentials (on GitHub, or by an organization
+//! action) before the transcript that led to the change is published. Commands on the sandbox VM do
+//! not count, also with network access: they have no credentials. Entries collect here and are flushed (to files in the transcripts repository, one
+//! commit each) right before a tool call that makes such a change and before organization actions.
+//! A crash loses only steps that made no such change, together with their usage.
 //!
 //! Second invariant: nothing is published that the model has not acknowledged to contain nothing
 //! private. It does so implicitly with such a call, which publishes what came before, and with
@@ -16,7 +17,7 @@
 //! Until an entry is published, the model can take it back (`redact`): a tool may have returned
 //! private information. That also removes it from the model's own conversation, so the transcript
 //! remains a complete account of what the model acts on. By the invariant, a removed entry cannot
-//! have led to a change outside the job's VMs. If the model asked for a removal that failed, no
+//! have led to such a change. If the model asked for a removal that failed, no
 //! other tool runs until one succeeds, so nothing can be acknowledged either.
 
 use anyhow::{ensure, Context, Result};
@@ -223,7 +224,7 @@ impl Journal {
         self.complete_calls("The call ran, but its result was not published.");
         let note = format!(
             "The last {} transcript entries of this job were not published, because the AI did not confirm that they contain nothing private. \
-             It confirms that by calling finish or by an action outside the job's VMs. They led to no such action.",
+             It confirms that by calling finish, by a change on GitHub or by an organization action. They led to no such change or action.",
             removed.len()
         );
         self.entries.push(json!({"role": "system", "content": note}));

@@ -152,16 +152,17 @@
    * `redact_info`: removes the latest part of the conversation (see below).
    * `finish`.
 10. **Transcript, reports, credentials.** Three independent things leave the proxy VM:
-    * **The transcript** (`worker/src/journal.rs`) stays in the VM until something outside the
-      job's VMs is about to change. Before a push, a GitHub write or a `bash` call with network
-      access, and before every org action, the proxy commits the unpublished part and the usage so
+    * **The transcript** (`worker/src/journal.rs`) stays in the VM until the job is about
+      to change something with its credentials. Before a push or another GitHub write, and before
+      every org action, the proxy commits the unpublished part and the usage so
       far to the `transcripts` repository, as one file and one commit (more if it is large). If that
       fails, the action does not happen. Such an action is also the model's implicit confirmation
       that what came before contains nothing private, and so is `finish`, which publishes the rest.
       Nothing is published without that: if a job ends otherwise (deadline, budget, an error), a
       note gives only the number of entries since the last confirmation. The transcript goes
       to GitHub directly, not through the supervisor. A proxy that crashes loses the transcript and
-      usage since its last flush, but nothing it did outside the VMs. The attested worker
+      usage since its last flush, but nothing it did with its credentials. Commands on the sandbox
+      VM publish nothing, also with network access: that VM has no credentials. The attested worker
       enforces this order, not the supervisor. `viewer/` shows a job's record, transcript and
       result in the browser, read directly from GitHub. It finds the parts by trying their names
       in order, so it also works for running and crashed jobs.
@@ -171,7 +172,7 @@
       model's conversation, and is replaced by a call `receive_warning_from_future_self`, whose
       result is a message the model wrote. So the transcript still shows everything the model acts
       on. A note for readers says how many entries were removed and which tools they called.
-      Nothing removed can have changed anything outside the job's VMs, because the transcript is
+      Nothing removed can have changed anything on GitHub or through an org action, because the transcript is
       published before every such change. For the same reason, what was published before stays;
       then the result says so. If the call fails (say, because no message has the quoted text), no
       other tool runs until a redaction succeeds. Where one turn has several calls, the results that the model has

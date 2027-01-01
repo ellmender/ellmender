@@ -952,18 +952,22 @@ mod flush_tests {
     async fn the_transcript_is_published_before_an_external_effect() {
         let work = std::env::temp_dir().join(format!("ellmender-flush-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
-        let marker = work.join("marker");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (sup, _) = at(format!("http://{}", listener.local_addr().unwrap()), credentials(&[], 3600));
+        let (sup, _) = at(format!("http://{}", listener.local_addr().unwrap()), credentials(&["foo"], 3600));
         let sup = std::sync::Arc::new(sup);
-        let at_report = marker.clone();
         let stub = tokio::spawn(async move {
             let mut seen = None;
             serve_json(&listener, |path, body| {
                 assert_eq!(path, "/repos/o/transcripts/contents/jobs/j/01-0001.json");
                 let content = base64::engine::general_purpose::STANDARD.decode(body["content"].as_str().unwrap()).unwrap();
-                seen = Some((serde_json::from_slice::<Part>(&content).unwrap(), at_report.exists()));
+                seen = Some(serde_json::from_slice::<Part>(&content).unwrap());
                 json!({"content": {"html_url": "u"}})
+            })
+            .await;
+            // Only then the effect.
+            serve_json(&listener, |path, body| {
+                assert_eq!((path, &body["title"]), ("/repos/ellmender/foo/issues", &json!("marker")));
+                json!({"number": 1})
             })
             .await;
             seen.unwrap()
@@ -984,31 +988,29 @@ mod flush_tests {
 
         // Local work stays local ...
         call(&mut tb, &sup, &mut journal, "write_file", json!({"path": "a", "content": "DB_PASSWORD=zebra-7731"})).await.unwrap();
+        // ... also with network access, as the sandbox has no credentials ...
+        call(&mut tb, &sup, &mut journal, "bash", json!({"command": "true", "network": true})).await.unwrap();
         assert!(!journal.is_sent(0));
-        // ... until a call with an external effect, which waits for the commit.
-        let touch = json!({"command": "touch marker", "network": true});
-        call(&mut tb, &sup, &mut journal, "bash", touch.clone()).await.unwrap();
-        assert!(marker.exists());
-        let (report, effect_happened) = stub.await.unwrap();
-        assert!(!effect_happened);
+        // ... until a change on GitHub, which waits for the commit.
+        let issue = json!({"method": "POST", "path": "/repos/ellmender/foo/issues", "body": {"title": "marker"}});
+        call(&mut tb, &sup, &mut journal, "github", issue.clone()).await.unwrap();
+        let report = stub.await.unwrap();
         assert_eq!(report.usage.output_tokens, 5);
-        assert_eq!(report.transcript.len(), 3, "write_file, its result, and the bash call");
+        assert_eq!(report.transcript.len(), 5, "write_file, bash, their results, and the github call");
         assert_eq!(report.transcript[0]["content"][0]["input"]["content"], "DB_PASSWORD=[credential removed: password]");
         assert_eq!(std::fs::read_to_string(work.join("a")).unwrap(), "DB_PASSWORD=zebra-7731", "the job itself is not affected");
         assert_eq!(journal.without_credentials("It is zebra-7731.").unwrap(), "It is [credential removed: password].");
-        assert_eq!(report.transcript[2]["content"][0]["input"]["command"], "touch marker");
-        assert!(!journal.is_sent(3), "the result of the call follows with the next flush");
+        assert_eq!(report.transcript[4]["content"][0]["input"], issue);
+        assert!(!journal.is_sent(5), "the result of the call follows with the next flush");
 
         // The result can still be redacted, without publishing anything.
-        let ask = json!({"back_until_excluding_message_containing_this_text": "touch marker", "message_to_earlier_self": "m"});
+        let ask = json!({"back_until_excluding_message_containing_this_text": "/repos/ellmender/foo/issues", "message_to_earlier_self": "m"});
         assert_eq!(call(&mut tb, &sup, &mut journal, REDACT, ask).await.unwrap(), Served::Redacted);
         assert!(continuation(&journal).1.ends_with("[assistant → receive_warning_from_future_self] {}\n[result] m"));
 
         // GitHub is gone now: without a published transcript there is no effect.
-        std::fs::remove_file(&marker).unwrap();
-        assert!(call(&mut tb, &sup, &mut journal, "bash", touch).await.is_err());
-        assert!(!marker.exists());
-        assert!(!journal.is_sent(3));
+        assert!(call(&mut tb, &sup, &mut journal, "github", issue).await.is_err());
+        assert!(!journal.is_sent(5));
         std::fs::remove_dir_all(&work).unwrap();
     }
 }
