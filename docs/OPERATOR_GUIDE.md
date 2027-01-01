@@ -223,8 +223,7 @@ The setting applies to jobs that start after it was changed. Everything that is 
 
 The constitution is compiled into the worker program, and its hash is published in the result of every job. A change takes effect with a
 new worker in `[[worker.programs]]`. The supervisor need not have the same one.
-Change it only through a public PR to this repository. Release a new supervisor **and** worker
-together: a worker refuses to run under a supervisor with a different constitution.
+Change it only through a public PR to this repository.
 
 ## 5. Legal
 

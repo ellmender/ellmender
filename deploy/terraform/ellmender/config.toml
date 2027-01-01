@@ -25,15 +25,22 @@ max_org_actions_per_job = 6
 review_changes = true
 
 [worker]
-# Prototype with Codex CLI (deploy/worker-image/README.md). Public; main.tf manages it.
-gcp_image = "projects/ellmender/global/images/ellmender-codex-worker-prototype-v8"
+# Public; main.tf manages it.
+gcp_image = "projects/ellmender/global/images/ellmender-worker-v9"
 gcp_machine_type = "e2-standard-2"
 scratch_disk_gb = 100
 aws_instance_type = "m8i.large"
 aws_proxy_instance_type = "t8i.small"
-# ellmender-worker-1, published by ../worker-image-aws
+# ellmender-worker-2, published by ../worker-image-aws
 [worker.aws_amis]
-"us-east-1" = "ami-0d73dbb37a40153e6"
+"us-east-1" = "ami-0d5dfd217cfe64a22"
+
+# The worker programs that VMs may run. The first is for new jobs; running jobs keep theirs, so give the previous
+# one an `until` when you add a version (docs/OPERATOR_GUIDE.md, 3).
+[[worker.programs]]
+version = "0.10.0"
+url = "https://github.com/ellmender/ellmender/releases/download/worker-v0.10.0/ellmender-worker-x86_64-linux"
+sha256 = "cc23aad4b06e4c0666b29f40e05dcd2687a37c2488e69114a2663ee426d20661"
 
 # Best first. Funders choose only a provider; each job uses the first model that its provider serves
 # and that the funder's account can use.
@@ -43,15 +50,15 @@ models = ["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"]
 # access to these models or no quota. To offer them again, remove this line.
 providers = ["anthropic-api", "openai-api", "openai-chatgpt"]
 
-# PCR4 (the signed unified kernel image) of ellmender-codex-worker-prototype-v8, read from its
-# first boot (Cloud Build 19dc0602-4e53-4f0a-85f8-eaf85fa91846).
+# PCR4 (the signed unified kernel image) of ellmender-worker-v9, read from a boot with
+# scripts/test-gcp-worker-image.sh.
 [gcp_attestation]
-reference_measurements = [ { "4" = "91a08d02368e34ddbe79eaaab5bc8808ed3d83ade145e38db333864bd4450c26" } ]
+reference_measurements = [ { "4" = "2feb38ec1f1266bb9bbed4f0329034c459bec9222c99845d26e41fe3143b1ca5" } ]
 
-# ellmender-worker-1 (../worker-image-aws/images). PCR4 is the kernel image; zeros in PCR12 and PCR13 mean that
+# ellmender-worker-2 (../worker-image-aws/images). PCR4 is the kernel image; zeros in PCR12 and PCR13 mean that
 # nothing was added to it at boot.
 [aws_attestation]
-reference_measurements = [ { "4" = "1d097ca579b4b2ae4330f0b8aab3db9f512aa291b889f5f0a1616a3c427652a46d64997c50d853c9ab9f1be78f969d81", "12" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "13" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" } ]
+reference_measurements = [ { "4" = "1a35cf4cebd31ba9810d263dd6a666dda04653e353a01c23af4b2e4adfcdd7934cb97b4b80fc73c9eeb3ab325eaaf54c", "12" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "13" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" } ]
 
 # Python releases (crates/supervisor/src/pypi.rs): repository <repo> publishes the PyPI project
 # ellmender-<repo>, built by the workflow of the reserved repository "dists". Each
