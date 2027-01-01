@@ -9,11 +9,12 @@ use ellmender_core::envelope::{ThreadKind, ThreadRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::mention::mentions;
 use crate::state::AppState;
 use crate::store::Expect;
 use crate::tasks::{dispatch, Task};
 
-/// A new post in a public thread of the organization.
+/// A new post in a public thread of the organization, or one that its author has edited to add a mention.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Post {
     pub repo: String,
@@ -28,17 +29,28 @@ pub struct Post {
     pub comment_id: Option<String>,
 }
 
-pub fn parse(event: &str, v: &Value) -> Option<Post> {
+/// The post of an event that can need work: a new post, or an edit by the post's author that adds the first
+/// mention of `handle`. Other edits are ignored: correcting a request must not start it again, and nobody
+/// else may make a request in the author's name.
+pub fn parse(event: &str, v: &Value, handle: &str) -> Option<Post> {
     let action = v["action"].as_str()?;
     let repo = v["repository"]["full_name"].as_str()?.to_string();
     let repo_is_public = v["repository"]["private"] == Value::Bool(false);
     let (thread_obj, kind, post, opening) = match (event, action) {
-        ("issue_comment", "created") => (&v["issue"], ThreadKind::Issue, &v["comment"], false),
-        ("issues", "opened") => (&v["issue"], ThreadKind::Issue, &v["issue"], true),
-        ("discussion", "created") => (&v["discussion"], ThreadKind::Discussion, &v["discussion"], true),
-        ("discussion_comment", "created") => (&v["discussion"], ThreadKind::Discussion, &v["comment"], false),
+        ("issue_comment", "created" | "edited") => (&v["issue"], ThreadKind::Issue, &v["comment"], false),
+        ("issues", "opened" | "edited") => (&v["issue"], ThreadKind::Issue, &v["issue"], true),
+        ("discussion", "created" | "edited") => (&v["discussion"], ThreadKind::Discussion, &v["discussion"], true),
+        ("discussion_comment", "created" | "edited") => (&v["discussion"], ThreadKind::Discussion, &v["comment"], false),
         _ => return None,
     };
+    if action == "edited" {
+        // Without `changes.body`, only the title was edited.
+        let before = v["changes"].get("body")?["from"].as_str().unwrap_or_default();
+        let by_author = post["user"]["id"].as_u64().is_some_and(|id| v["sender"]["id"].as_u64() == Some(id));
+        if !by_author || mentions(before, handle) || !mentions(post["body"].as_str().unwrap_or_default(), handle) {
+            return None;
+        }
+    }
     Some(Post {
         repo,
         repo_is_public,
@@ -61,7 +73,7 @@ pub async fn handle(State(state): State<Arc<AppState>>, headers: HeaderMap, body
     }
     let event = headers.get("x-github-event").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     let Ok(v) = serde_json::from_slice::<Value>(&body) else { return StatusCode::BAD_REQUEST };
-    let Some(post) = parse(&event, &v) else { return StatusCode::NO_CONTENT };
+    let Some(post) = parse(&event, &v, &state.cfg.mention) else { return StatusCode::NO_CONTENT };
     if post.author_is_bot || post.author.eq_ignore_ascii_case(&state.cfg.bot_login) {
         return StatusCode::NO_CONTENT;
     }
@@ -70,7 +82,8 @@ pub async fn handle(State(state): State<Arc<AppState>>, headers: HeaderMap, body
         return StatusCode::NO_CONTENT;
     }
     let task = if name.eq_ignore_ascii_case(&state.cfg.legal_repo) {
-        if !post.opening {
+        // An edit does not request the takedown again.
+        if !post.opening || v["action"] == "edited" {
             return StatusCode::NO_CONTENT;
         }
         Task::Takedown { post }
@@ -114,10 +127,47 @@ mod tests {
             "issue": {"number": 4},
             "comment": {"id": 77, "body": "hi", "user": {"login": "alice", "type": "User"}},
         });
-        let p = parse("issue_comment", &v).unwrap();
+        let p = parse("issue_comment", &v, "@ellmender").unwrap();
         assert_eq!(p.thread, ThreadRef { kind: ThreadKind::Issue, number: 4 });
         assert!(p.repo_is_public && !p.opening && !p.author_is_bot);
         assert_eq!(p.comment_id.as_deref(), Some("77"));
-        assert!(parse("issue_comment", &serde_json::json!({"action": "edited"})).is_none());
+        assert!(parse("issue_comment", &serde_json::json!({"action": "deleted"}), "@ellmender").is_none());
+    }
+
+    /// An edit of alice's post from `from` to `to`, by the user with the id `sender` (alice's is 1).
+    fn edit(event: &str, from: &str, to: &str, sender: u64) -> Option<Post> {
+        let post = serde_json::json!({"id": 77, "number": 4, "body": to, "user": {"login": "alice", "id": 1, "type": "User"}});
+        let v = serde_json::json!({
+            "action": "edited",
+            "repository": {"full_name": "ellmender/proposals", "private": false},
+            "issue": post, "discussion": post, "comment": post,
+            "changes": {"body": {"from": from}},
+            "sender": {"id": sender},
+        });
+        parse(event, &v, "@ellmender")
+    }
+
+    #[test]
+    fn an_edit_counts_if_the_author_adds_the_first_mention() {
+        for (event, opening) in [("issues", true), ("issue_comment", false), ("discussion", true), ("discussion_comment", false)] {
+            let p = edit(event, "please fix", "@ellmender please fix", 1).unwrap();
+            assert_eq!((p.author.as_str(), p.opening, p.comment_id.is_none()), ("alice", opening, opening), "{event}");
+            assert!(edit(event, "@ellmender plaese fix", "@ellmender please fix", 1).is_none(), "{event}: already mentioned");
+            assert!(edit(event, "@ellmender please fix", "please fix", 1).is_none(), "{event}: mention removed");
+            assert!(edit(event, "please fix", "please fix it", 1).is_none(), "{event}: no mention");
+            assert!(edit(event, "please fix", "@ellmender please fix", 2).is_none(), "{event}: edited by someone else");
+        }
+    }
+
+    #[test]
+    fn an_edit_of_the_title_does_not_count() {
+        let v = serde_json::json!({
+            "action": "edited",
+            "repository": {"full_name": "ellmender/proposals", "private": false},
+            "issue": {"number": 4, "body": "@ellmender hi", "user": {"login": "alice", "id": 1, "type": "User"}},
+            "changes": {"title": {"from": "old"}},
+            "sender": {"id": 1},
+        });
+        assert!(parse("issues", &v, "@ellmender").is_none());
     }
 }

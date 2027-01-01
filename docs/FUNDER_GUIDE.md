@@ -196,7 +196,8 @@ the **grant id** and the link to its public record.
 ## 4. While the grant runs
 
 Each mention by a beneficiary starts a job, paid by their newest grant that still
-has budget. The ellmender comments in the thread with links to the grant and the job's audit
+has budget. A beneficiary who forgot the mention can add it by editing their post; editing a post that already has one
+starts nothing. The ellmender comments in the thread with links to the grant and the job's audit
 record. The grant's record links to its page in the viewer, which shows what has been spent and every job it paid for.
 Spending is recorded in `ledger/<grant id>.json` in the audit repository.
 

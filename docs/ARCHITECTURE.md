@@ -45,7 +45,8 @@
      the state store together with the funder's GitHub id, and returns the grant id;
    * starts a job at the starting point, if there is one.
 2. **Request.** The beneficiary mentions the ellmender (`@ellmender` as a whole word) in an issue,
-   PR or discussion of a public repository of the organization. A mention by someone without a
+   PR or discussion of a public repository of the organization. Adding the first mention to a post by
+   editing it counts too, if its author does it; other edits are ignored. A mention by someone without a
    grant gets funding instructions once per thread and person, with a link that pre-fills the
    funding page.
 3. **Admission** (`supervisor/src/jobs.rs`). The webhook signature is verified and duplicates (by
