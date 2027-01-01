@@ -45,13 +45,18 @@ summary { cursor: pointer; font-weight: 600; }
 .account { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 /* Appears only if loading takes a while. */
 #loading { color: var(--muted); animation: appear 0s .2s both; }
-.spinner { display: inline-block; width: 1em; height: 1em; vertical-align: -.15em; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+.spinner, button[aria-busy="true"]::before { display: inline-block; width: 1em; height: 1em; vertical-align: -.15em; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }
 @keyframes appear { from { visibility: hidden; } }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+button:disabled { background: var(--line); color: var(--muted); border-color: var(--line); cursor: default; }
+button[aria-busy="true"]::before { content: ""; margin-right: .5em; border-color: color-mix(in srgb, var(--muted) 35%, transparent); border-top-color: var(--muted); }
+/* In place of the text: the table has no room for a wider button. */
+#grants button[aria-busy="true"] { position: relative; color: transparent; }
+#grants button[aria-busy="true"]::before { position: absolute; inset: 0; margin: auto; }
 dialog { max-width: min(640px, calc(100vw - 2rem)); padding: 1.25rem 1.5rem 1.5rem; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
 dialog h2 { margin-top: 0; }

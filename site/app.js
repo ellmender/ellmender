@@ -206,6 +206,12 @@ async function callSignedIn(method, path, options) {
   }
 }
 
+// While a request runs, which takes seconds if the supervisor has to start first.
+function setBusy(button, busy) {
+  button.disabled = busy;
+  button.setAttribute("aria-busy", String(busy));
+}
+
 const people = (logins) => logins.map((l) => "@" + l).join(", ");
 
 async function showGrants() {
@@ -224,14 +230,14 @@ async function showGrants() {
     const revoke = Object.assign(document.createElement("button"), { type: "button", className: "secondary", textContent: "Revoke" });
     revoke.addEventListener("click", async () => {
       if (!confirm(`Revoke the grant for ${people(g.beneficiaries)}? Running jobs it pays for are stopped.`)) return;
-      revoke.disabled = true;
+      setBusy(revoke, true);
       try {
         await callSignedIn("DELETE", `/v1/grants/${encodeURIComponent(g.grant_id)}`);
         $("revoke-status").textContent = `Grant ${g.grant_id} revoked. Running jobs it paid for are being stopped.`;
         await showGrants();
       } catch (e) {
         $("revoke-status").textContent = e.message || String(e);
-        revoke.disabled = false;
+        setBusy(revoke, false);
       }
     });
     const compute = g.budget.max_compute_usd ? `$${g.budget.max_compute_usd}` : `${g.budget.max_compute_hours} h`;
@@ -348,7 +354,7 @@ function buildSecret(f, codexAuth) {
 form.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   $("error").textContent = "";
-  $("submit").disabled = true;
+  setBusy($("submit"), true);
   try {
     const f = form;
     const now = Math.floor(Date.now() / 1000);
@@ -392,7 +398,7 @@ form.addEventListener("submit", async (ev) => {
   } catch (e) {
     $("error").textContent = e.message || String(e);
   } finally {
-    $("submit").disabled = false;
+    setBusy($("submit"), false);
   }
 });
 
