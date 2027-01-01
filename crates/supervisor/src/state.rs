@@ -146,6 +146,21 @@ pub struct Job {
     /// The proxy VM.
     pub instance: Option<InstanceHandle>,
     pub sandbox: Sandbox,
+    /// Every change has to be approved by a reviewer (`Config::review_changes` when the job started).
+    #[serde(default)]
+    pub review: bool,
+    /// The VM for the approved script that runs now or ran last. Number 0: there was none yet.
+    #[serde(default)]
+    pub runner: Sandbox,
+    /// When the current runner VM was requested.
+    #[serde(default)]
+    pub runner_since: Option<i64>,
+    /// How long earlier runner VMs existed.
+    #[serde(default)]
+    pub runner_seconds: i64,
+    /// At on-demand list prices.
+    #[serde(default)]
+    pub runner_usd_per_hour: f64,
     /// Set once the proxy has attested. A job accepts exactly one attested proxy per attempt.
     pub session: Option<Session>,
     #[serde(default)]
@@ -201,6 +216,19 @@ impl Job {
         let mut u = self.usage_base.clone();
         u.add(&self.usage);
         u
+    }
+
+    /// Retire the current runner VM, if there is one. Returns what has to be terminated.
+    pub fn stop_runner(&mut self, now: i64) -> Option<InstanceHandle> {
+        self.runner_seconds = self.runner_seconds_until(now);
+        self.runner_since = None;
+        self.runner.endpoint = None;
+        self.runner.unavailable.get_or_insert_with(|| "it was stopped".into());
+        self.runner.instance.take()
+    }
+
+    pub fn runner_seconds_until(&self, now: i64) -> i64 {
+        self.runner_seconds + self.runner_since.map_or(0, |since| (now - since).max(0))
     }
 
     /// Whether the next sandbox VM is a spot VM: as the grant says, until two were lost. The proxy

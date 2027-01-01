@@ -11,13 +11,13 @@ use ellmender_core::compute::{instance_name, Role};
 use ellmender_core::github::App;
 use ellmender_core::llm::LlmAccess;
 use ellmender_core::policy::ComputeChoice;
-use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest, SourceAccess};
+use ellmender_core::protocol::{Credentials, Evidence, Hello, HelloResponse, JobSpec, OrgAction, OrgActionResult, Report, ReportAck, ReportKind, ReviewSpec, RunnerRequest, SandboxRequest, SandboxSpec, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{binding_nonce, Direction, Session};
 use ellmender_core::{now_unix, prompt, transcript};
 
 use crate::audit::Takedowns;
 use crate::jobs;
-use crate::state::{AppState, BookedReport, Endpoint, Handshake, Job};
+use crate::state::{AppState, BookedReport, Endpoint, Handshake, Job, Sandbox};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
@@ -51,7 +51,15 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
     let (taken_by, number) = match req.role {
         Role::Proxy => (job.session.as_ref().map(|_| job.handshake.as_ref().map_or("", |h| &h.worker_pk)), job.attempts),
         Role::Sandbox => (job.sandbox.endpoint.as_ref().map(|e| e.worker_pk.as_str()), job.sandbox.number),
+        Role::Runner => {
+            ensure!(job.runner_since.is_some(), anyhow!("this job has no use for a runner VM").context(Refused));
+            (job.runner.endpoint.as_ref().map(|e| e.worker_pk.as_str()), job.runner.number)
+        }
     };
+    ensure!(
+        req.role != Role::Proxy || !job.review || req.can_review,
+        anyhow!("changes are reviewed here, which this worker release does not support").context(Refused)
+    );
     let taken = || anyhow!("another {} VM has attested for this job", req.role.name()).context(Refused);
     ensure!(taken_by.is_none_or(|pk| pk == req.worker_pk), taken());
 
@@ -91,7 +99,7 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
 
     let (session, supervisor_epk) = Session::initiate(&worker_pk)?;
 
-    if req.role == Role::Sandbox {
+    if req.role != Role::Proxy {
         let address: std::net::SocketAddr = req.address.as_deref().context("a sandbox must tell its address")?.parse()?;
         let mut channel_key = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut channel_key);
@@ -99,15 +107,17 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         let mut known = None;
         jobs::update(state, &job.id, |j| {
             known = None;
-            if j.finishing.is_some() || j.sandbox.number != number {
+            let retired = req.role == Role::Runner && j.runner_since.is_none();
+            let vm = if req.role == Role::Runner { &mut j.runner } else { &mut j.sandbox };
+            if j.finishing.is_some() || vm.number != number || retired {
                 return false;
             }
-            let new = j.sandbox.endpoint.is_none();
+            let new = vm.endpoint.is_none();
             if new {
-                j.sandbox.endpoint = Some(endpoint.clone());
-                j.sandbox.attested = Some(attested.clone());
+                vm.endpoint = Some(endpoint.clone());
+                vm.attested = Some(attested.clone());
             }
-            known = j.sandbox.endpoint.clone().filter(|e| e.worker_pk == req.worker_pk);
+            known = vm.endpoint.clone().filter(|e| e.worker_pk == req.worker_pk);
             new
         })
         .await?;
@@ -168,6 +178,7 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         deadline: job.deadline - 120,
         attempt: job.attempts,
         resume_context,
+        review: job.review.then(|| ReviewSpec { reviewer_prompt_sha256: prompt::reviewer_sha256(), last_runner: job.runner.number }),
     };
     let sealed = session.seal_json(Direction::SupervisorToWorker, &job.id, &spec)?;
     jobs::update(state, &job.id, |j| {
@@ -265,12 +276,31 @@ async fn sandbox_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<Seal
         jobs::replace_sandbox(state, &job.id, lost).await?;
         (job, _) = attested_job(state, &req.job_id).await?;
     }
-    let status = match (job.sandbox.unavailable, job.sandbox.endpoint) {
+    let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &status(job.sandbox))?;
+    Ok(SealedRequest { job_id: job.id, body })
+}
+
+fn status(vm: Sandbox) -> SandboxStatus {
+    match (vm.unavailable, vm.endpoint) {
         (Some(reason), _) => SandboxStatus::Unavailable { reason },
-        (None, Some(e)) => SandboxStatus::Ready { number: job.sandbox.number, address: e.address, channel_key: e.channel_key },
+        (None, Some(e)) => SandboxStatus::Ready { number: vm.number, address: e.address, channel_key: e.channel_key },
         (None, None) => SandboxStatus::Starting,
-    };
-    let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &status)?;
+    }
+}
+
+/// Start, find or stop the VM for an approved script.
+pub async fn runner(State(state): State<Arc<AppState>>, Json(req): Json<SealedRequest>) -> ApiResult<SealedRequest> {
+    runner_inner(&state, req).await.map(Json).map_err(reject)
+}
+
+async fn runner_inner(state: &Arc<AppState>, req: SealedRequest) -> Result<SealedRequest> {
+    let (job, session) = attested_job(state, &req.job_id).await?;
+    let request: RunnerRequest = session.open_json(Direction::WorkerToSupervisor, &job.id, &req.body).context(Refused)?;
+    ensure!(job.review, anyhow!("changes of this job are not reviewed").context(Refused));
+    jobs::runner(state, &job.id, request.number, request.stop).await?;
+    let (job, _) = attested_job(state, &req.job_id).await?;
+    ensure!(job.runner.number == request.number, anyhow!("the current runner VM has number {}", job.runner.number).context(Refused));
+    let body = session.seal_json(Direction::SupervisorToWorker, &job.id, &status(job.runner))?;
     Ok(SealedRequest { job_id: job.id, body })
 }
 

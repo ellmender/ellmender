@@ -4,20 +4,25 @@
 //! scoped GitHub token. It never executes or parses repository content: `bash`, the file tools and
 //! `git_clone` run on the sandbox VM (`sandbox`), which has no credentials. `git_push` takes a pack
 //! from there and sends it to GitHub itself (`push.rs`).
+//!
+//! If changes are reviewed (`review.rs`), `git_push` does not exist. Instead `run_script` has a new VM carry out a
+//! script that the reviewer approved, and pushes the commit that it made.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::Engine;
 use ellmender_core::github::has_status;
+use ellmender_core::llm::Usage;
 use ellmender_core::protocol::OrgAction;
 use serde_json::{json, Value};
 
 use crate::journal::REDACT;
 use crate::push;
+use crate::review::{is_reviewed, Reviewer, GITHUB_WRITE, ORG_ACTION, RUN_SCRIPT};
 use crate::sandbox::client::{CallError, Client};
-use crate::sandbox::{truncate, Call, Output};
+use crate::sandbox::{truncate, Call, Output, Pack};
 use crate::supervisor::{is_source, Supervisor};
 
 const GITHUB: &str = "https://github.com";
@@ -33,9 +38,88 @@ pub struct Toolbox {
     pub clones: BTreeMap<String, String>,
     pub pending_org_actions: Vec<OrgAction>,
     pub finished: Option<String>,
+    /// If set, changes need approval.
+    pub review: Option<Review>,
 }
 
-pub fn definitions() -> Value {
+/// The state of a job whose changes are reviewed.
+pub struct Review {
+    pub reviewer: Reviewer,
+    /// For the runner VMs.
+    pub job_id: String,
+    /// Number of the last runner VM.
+    pub runners: u32,
+    /// Commits that an approved script made, or a merge of one, with their repository. The others that count as
+    /// reviewed are those in a repository's default branch.
+    pub commits: BTreeSet<(String, String)>,
+}
+
+impl Review {
+    fn add(&mut self, repo: &str, sha: &str) {
+        self.commits.insert((repo.to_ascii_lowercase(), sha.to_owned()));
+    }
+
+    fn knows(&self, repo: &str, sha: &str) -> bool {
+        self.commits.contains(&(repo.to_ascii_lowercase(), sha.to_owned()))
+    }
+}
+
+/// Whether a call may run.
+#[derive(Debug, PartialEq)]
+pub enum Gate {
+    /// No approval is needed.
+    Open,
+    Approved(String),
+    Refused(String),
+}
+
+/// The tools of a job whose changes are reviewed, or not.
+pub fn definitions(reviewed: bool) -> Value {
+    let mut tools = all_definitions();
+    let list = tools.as_array_mut().expect("an array");
+    list.retain(|t| match t["name"].as_str() {
+        Some("git_push") => !reviewed,
+        Some(RUN_SCRIPT | GITHUB_WRITE) => reviewed,
+        _ => true,
+    });
+    if reviewed {
+        for t in list {
+            match t["name"].as_str() {
+                Some("github") => {
+                    t["description"] = json!(
+                        "Read from the GitHub REST API (https://api.github.com) with your scoped token: GET any path. The only writes are comments: \
+                         POST /repos/<org>/<repo>/issues/<number>/comments (also for pull requests), /pulls/<number>/comments or \
+                         /discussions/<number>/comments, with body {\"body\": \"…\"} (add \"reply_to_node_id\" to answer a discussion comment). \
+                         Everything else goes through github_write."
+                    );
+                    t["input_schema"]["properties"]["method"]["enum"] = json!(["GET", "POST"]);
+                }
+                Some("git_clone") => {
+                    t["description"] = json!(
+                        "Clone a public repository into the directory <name> of the workspace, to read, build and try things out. \
+                         Nothing in the workspace is ever pushed: changes are made by run_script."
+                    );
+                }
+                Some("bash") => {
+                    let text = t["description"].as_str().unwrap_or_default().replace("use git_clone / git_push / github", "use git_clone / github / github_write");
+                    t["description"] = json!(text);
+                }
+                Some(ORG_ACTION) => {
+                    let text = t["description"].as_str().unwrap_or_default();
+                    t["description"] = json!(format!("{REVIEWED_CALL} {text} ref must be a full commit id that run_script pushed or that is in the default branch."));
+                }
+                _ => {}
+            }
+        }
+    }
+    tools
+}
+
+/// Begins the description of the tools whose calls are reviewed.
+const REVIEWED_CALL: &str = "Needs the approval of a reviewer, who sees only this call, as you write it. Write all of it yourself: \
+    it cannot be called from a program.";
+
+fn all_definitions() -> Value {
     json!([
         {
             "name": "bash",
@@ -98,6 +182,36 @@ pub fn definitions() -> Value {
             "input_schema": {"type": "object", "additionalProperties": false, "required": ["method", "path"], "properties": {
                 "method": {"type": "string", "enum": ["GET", "POST", "PATCH", "PUT", "DELETE"]},
                 "path": {"type": "string"},
+                "body": {"type": "object"}
+            }}
+        },
+        {
+            "name": RUN_SCRIPT,
+            "description": format!("{REVIEWED_CALL} Runs a shell script in a new VM and pushes the commit that it leaves checked out (HEAD) to a branch. \
+                The script runs with `sh -eu` as root, with network access and without credentials, in a fresh clone of the repository with the default \
+                branch checked out. Nothing from your workspace is there. It must commit what it changes; git is configured, and a hook adds a link \
+                to this job's transcript to commit messages. For a fork, $UPSTREAM_URL is the clone URL of the original repository. If the \
+                script fails, nothing is pushed. To continue an existing branch, let the script check it out (`git checkout <branch>`). \
+                Pushing to the default branch is not allowed: open a pull request and merge it with github_write."),
+            "input_schema": {"type": "object", "additionalProperties": false, "required": ["repo", "branch", "script"], "properties": {
+                "repo": {"type": "string", "description": "Name of a repository of your organization"},
+                "branch": {"type": "string", "description": "The branch to push to"},
+                "script": {"type": "string"},
+                "force": {"type": "boolean", "description": "Replace the branch even if it has commits that HEAD does not contain"},
+                "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 3600}
+            }}
+        },
+        {
+            "name": GITHUB_WRITE,
+            "description": format!("{REVIEWED_CALL} Calls the GitHub REST API to change something in a repository of your organization: open, edit, review and \
+                merge pull requests, manage issues, labels, releases, tags and security advisories, delete branches, or bring a fork's branch up to date (POST …/merge-upstream). \
+                It cannot change files: use run_script. PUT …/pulls/<number>/merge needs body.sha, the head commit, which run_script must have \
+                pushed in this job (then the merge needs no further approval), and commit_message (except with merge_method \"rebase\"). A tag is made with \
+                POST …/git/refs. A new tag's sha and a release's target_commitish must be full ids of commits that run_script \
+                pushed or that are in the default branch."),
+            "input_schema": {"type": "object", "additionalProperties": false, "required": ["method", "path"], "properties": {
+                "method": {"type": "string", "enum": ["POST", "PATCH", "PUT", "DELETE"]},
+                "path": {"type": "string", "description": "/repos/<org>/<repo>/…, without a query"},
                 "body": {"type": "object"}
             }}
         },
@@ -169,7 +283,7 @@ impl Toolbox {
     /// in the supervisor, which publishes the transcript they arrive with first.
     pub fn has_external_effect(&self, name: &str, input: &Value) -> bool {
         match name {
-            "git_push" => true,
+            "git_push" | RUN_SCRIPT | GITHUB_WRITE => true,
             "github" => input["method"] != "GET",
             // With network access a command can send data anywhere.
             "bash" => input["network"].as_bool().unwrap_or(false),
@@ -177,7 +291,84 @@ impl Toolbox {
         }
     }
 
+    /// To be asked before every call. If this is an error, the call must not run either.
+    pub async fn gate(&self, name: &str, input: &Value, usage: &mut Usage) -> Result<Gate> {
+        let Some(review) = &self.review else { return Ok(Gate::Open) };
+        if !is_reviewed(name) || !self.check(review, name, input).await? {
+            return Ok(Gate::Open);
+        }
+        let verdict = review.reviewer.review(name, input, usage).await?;
+        Ok(if verdict.approved { Gate::Approved(verdict.reason) } else { Gate::Refused(verdict.reason) })
+    }
+
+    /// What needs no model to decide about a call that is reviewed. Returns whether it still needs the reviewer.
+    async fn check(&self, review: &Review, name: &str, input: &Value) -> Result<bool> {
+        match name {
+            RUN_SCRIPT => {
+                ensure!(input["script"].as_str().is_some_and(|s| !s.trim().is_empty()), "script is required");
+                self.push_target(&format!("{}/{}", self.org, input["repo"].as_str().context("repo")?), input).await?;
+            }
+            GITHUB_WRITE => {
+                let (method, path) = (input["method"].as_str().context("method")?, input["path"].as_str().context("path")?);
+                let (repo, kind) = write_kind(method, path, &input["body"])?;
+                let commit = match &kind {
+                    Write::Merge { sha } => {
+                        // A pull request can come from a branch that no script made, also of someone else.
+                        ensure!(
+                            review.knows(&repo, sha),
+                            "only a commit that run_script pushed in this job can be merged. Make the change with a script first"
+                        );
+                        return Ok(false);
+                    }
+                    Write::Commit(sha) => Some(sha),
+                    Write::Other => None,
+                };
+                if let Some(sha) = commit {
+                    self.check_commit(review, &repo, sha).await?;
+                }
+            }
+            ORG_ACTION => {
+                let commit = match input["action"].as_str() {
+                    Some("build_python_dists" | "build_npm_package") => Some("ref"),
+                    Some("publish_pypi" | "publish_npm") => Some("sha"),
+                    _ => None,
+                };
+                if let Some(field) = commit {
+                    let repo = format!("{}/{}", self.org, input["repo"].as_str().context("repo")?);
+                    self.check_commit(review, &repo, input[field].as_str().with_context(|| format!("{field} is required"))?).await?;
+                }
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    /// Whether the content of a commit went through a review: GitHub also finds commits of other people's forks
+    /// and pull requests under a repository.
+    async fn check_commit(&self, review: &Review, repo: &str, sha: &str) -> Result<()> {
+        ensure!(push::valid_commit(sha), "name the commit by its full id, not {sha:?}");
+        if review.knows(repo, sha) {
+            return Ok(());
+        }
+        let creds = self.sup.credentials().await?;
+        ensure!(self.org_repo(repo, &creds.github_repos).is_some(), "repository is outside this job's scope");
+        let gh = self.sup.gh().await?;
+        let default = gh.repo(repo).await?["default_branch"].as_str().context("default branch")?.to_owned();
+        let compared = gh.get(&format!("/repos/{repo}/compare/{default}...{sha}?per_page=1")).await.context("looking for the commit")?;
+        ensure!(
+            matches!(compared["status"].as_str(), Some("identical" | "behind")),
+            "{sha} is neither in the default branch nor pushed by run_script in this job"
+        );
+        Ok(())
+    }
+
     pub async fn call(&mut self, name: &str, input: &Value) -> Result<String> {
+        if self.review.is_some() {
+            ensure!(name != "git_push", "changes are made with run_script");
+            ensure!(name != "github" || is_read_or_comment(input), "github can only read and comment; use github_write for this");
+        } else {
+            ensure!(!matches!(name, RUN_SCRIPT | GITHUB_WRITE), "unknown tool {name}");
+        }
         match name {
             "bash" => {
                 let call = Call::Bash {
@@ -206,7 +397,17 @@ impl Toolbox {
             "git_clone" => self.git_clone(input["repo"].as_str().context("repo")?).await,
             "git_push" => self.git_push(input).await,
             "github" => self.github(input).await,
-            "org_action" => {
+            GITHUB_WRITE => {
+                let (method, path) = (input["method"].as_str().context("method")?, input["path"].as_str().context("path")?);
+                let (repo, kind) = write_kind(method, path, &input["body"])?;
+                let result = self.github_json(input).await?;
+                if let (Write::Merge { .. }, Some(sha), Some(review)) = (kind, result["sha"].as_str(), &mut self.review) {
+                    review.add(&repo, sha);
+                }
+                Ok(truncate(serde_json::to_string_pretty(&result)?))
+            }
+            RUN_SCRIPT => self.run_script(input).await,
+            ORG_ACTION => {
                 let rationale = input["rationale"].as_str().unwrap_or_default().to_string();
                 let s = |k: &str| input[k].as_str().map(str::to_string);
                 let action = match input["action"].as_str() {
@@ -285,9 +486,18 @@ impl Toolbox {
 
     async fn git_push(&mut self, input: &Value) -> Result<String> {
         let dir = input["dir"].as_str().context("dir")?.trim_start_matches("~/").trim_start_matches("./").trim_end_matches('/');
+        ensure!(push::valid_branch(input["branch"].as_str().context("branch")?), "bad branch name");
+        let full = self.clones.get(dir).context("dir must be a directory made by git_clone")?;
+        let target = self.push_target(full, input).await?;
+        let call = Call::Pack { dir: dir.into(), old: target.old.clone(), force: target.force };
+        let pack = self.sandbox_call(call).await?.pack.context("the sandbox sent no pack")?;
+        Ok(self.push(&target, &pack).await?.1)
+    }
+
+    /// Where a push goes, checked. `full` is the repository, `input` has `branch` and `force`.
+    async fn push_target(&self, full: &str, input: &Value) -> Result<Target> {
         let branch = input["branch"].as_str().context("branch")?;
         ensure!(push::valid_branch(branch), "bad branch name");
-        let full = self.clones.get(dir).context("dir must be a directory made by git_clone")?;
         let creds = self.sup.credentials().await?;
         let name = self
             .org_repo(full, &creds.github_repos)
@@ -303,18 +513,49 @@ impl Toolbox {
             Err(e) if has_status(&e, 404) || has_status(&e, 409) => None,
             Err(e) => return Err(e),
         };
-        let force = input["force"].as_bool().unwrap_or(false);
-        let pack = self.sandbox_call(Call::Pack { dir: dir.into(), old: old.clone(), force }).await?.pack.context("the sandbox sent no pack")?;
-        if old.as_ref() == Some(&pack.commit) {
-            return Ok(format!("{branch} is already at {}", pack.commit));
+        let upstream = repo["parent"]["full_name"].as_str().filter(|u| valid_repo(u)).map(str::to_owned);
+        Ok(Target { name, full, branch: branch.into(), old, force: input["force"].as_bool().unwrap_or(false), upstream })
+    }
+
+    /// Returns the commit and a message.
+    async fn push(&self, target: &Target, pack: &Pack) -> Result<(String, String)> {
+        let Target { full, branch, old, .. } = target;
+        let commit = pack.commit.clone();
+        if old.as_ref() == Some(&commit) {
+            return Ok((commit.clone(), format!("{branch} is already at {commit}")));
         }
         let data = base64::engine::general_purpose::STANDARD.decode(&pack.data).map_err(|_| anyhow!("the sandbox sent a malformed pack"))?;
-        let update = push::Update { branch, old: old.as_deref(), new: &pack.commit };
-        push::push(&self.sup.http, GITHUB, &full, &creds.github_token, &update, &data).await?;
-        Ok(format!("pushed {} to {branch} of {full}", pack.commit))
+        let update = push::Update { branch, old: old.as_deref(), new: &commit };
+        let token = self.sup.credentials().await?.github_token;
+        push::push(&self.sup.http, GITHUB, full, &token, &update, &data).await?;
+        Ok((commit.clone(), format!("pushed {commit} to {branch} of {full}")))
+    }
+
+    /// Run an approved script on a VM that has run nothing else, and push what it committed.
+    async fn run_script(&mut self, input: &Value) -> Result<String> {
+        let target = self.push_target(&format!("{}/{}", self.org, input["repo"].as_str().context("repo")?), input).await?;
+        let review = self.review.as_mut().context("only for reviewed changes")?;
+        review.runners += 1;
+        let number = review.runners;
+        let mut vm = Client::runner(self.sup.clone(), review.job_id.clone(), number);
+        let result = make_commit(&mut vm, &target, input, &self.commit_trailer).await;
+        if let Err(e) = self.sup.runner(number, true).await {
+            tracing::warn!("the runner VM was not stopped; it ends by itself: {e:#}"); // or with the next one
+        }
+        let (output, pack) = result?;
+        let (commit, message) = self.push(&target, &pack).await?;
+        self.review.as_mut().context("review")?.add(&target.full, &commit);
+        Ok(format!("{message}\n\nOutput of the script:\n{output}"))
     }
 
     async fn github(&self, input: &Value) -> Result<String> {
+        Ok(truncate(match self.github_json(input).await? {
+            Value::String(text) => text,
+            v => serde_json::to_string_pretty(&v)?,
+        }))
+    }
+
+    async fn github_json(&self, input: &Value) -> Result<Value> {
         let method = input["method"].as_str().context("method")?;
         let path = input["path"].as_str().context("path")?;
         ensure!(path.starts_with('/') && !path.contains("..") && !path.contains("://"), "invalid path");
@@ -332,7 +573,7 @@ impl Toolbox {
         let body = input.get("body").filter(|b| !b.is_null());
         if method == "POST" {
             if let Some((repo, number)) = discussion_comments_path(path) {
-                return self.comment_on_discussion(repo, number, body).await;
+                return self.comment_on_discussion(repo, number, body).await.map(Value::String);
             }
         }
         let mut body = body.cloned();
@@ -343,9 +584,100 @@ impl Toolbox {
             body.as_mut().expect("has a message")[field] = message.into();
         }
         let m = reqwest::Method::from_bytes(method.as_bytes())?;
-        let v = self.sup.gh_for(&repo, &self.org).await?.api(m, path, body.as_ref()).await?;
-        Ok(truncate(serde_json::to_string_pretty(&v)?))
+        self.sup.gh_for(&repo, &self.org).await?.api(m, path, body.as_ref()).await
     }
+}
+
+/// Where a push goes.
+struct Target {
+    /// The repository, without and with its owner.
+    name: String,
+    full: String,
+    branch: String,
+    /// The branch's current commit.
+    old: Option<String>,
+    force: bool,
+    /// Of which the repository is a fork, as GitHub says.
+    upstream: Option<String>,
+}
+
+/// Where an approved script is on the runner VM, outside the clone. As an argument it could be too long.
+const SCRIPT: &str = ".ellmender-script";
+
+/// Have a new VM clone the repository, run the script there and pack the commit. Returns the script's output too.
+async fn make_commit(vm: &mut Client, target: &Target, input: &Value, trailer: &str) -> Result<(String, Pack)> {
+    let script = input["script"].as_str().context("script")?;
+    let failed = |e| match e {
+        CallError::Failed(e) => e,
+        CallError::Lost => anyhow!("the VM of the script was lost, and nothing was pushed. Call run_script again"),
+    };
+    vm.call(&Call::GitClone { repo: target.full.clone(), commit_trailer: Some(trailer.into()) }).await.map_err(failed)?;
+    vm.call(&Call::WriteFile { path: SCRIPT.into(), content: script.into() }).await.map_err(failed)?;
+    let upstream = target.upstream.as_ref().map(|u| format!("env UPSTREAM_URL='{GITHUB}/{u}.git' ")).unwrap_or_default();
+    let run = Call::Bash {
+        command: format!("exec {upstream}sh -eu ~/{SCRIPT}"),
+        cwd: target.name.clone(),
+        timeout_secs: input["timeout_secs"].as_u64().unwrap_or(1800).clamp(1, 3600),
+        network: true,
+    };
+    let output = vm.call(&run).await.map_err(failed)?.text;
+    ensure!(output.starts_with("exit status: 0\n"), "the script failed, and nothing was pushed.\n{output}");
+    let pack = Call::Pack { dir: target.name.clone(), old: target.old.clone(), force: target.force };
+    let pack = vm.call(&pack).await.map_err(failed)?.pack.context("the VM sent no pack")?;
+    Ok((output, pack))
+}
+
+/// Whether this is safe as `owner/name` in a shell word and a URL.
+fn valid_repo(full: &str) -> bool {
+    full.split_once('/').is_some_and(|(owner, name)| {
+        [owner, name].iter().all(|p| !p.is_empty() && !p.starts_with(['.', '-']) && p.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)))
+    })
+}
+
+/// What `github` may do in a job whose changes are reviewed.
+fn is_read_or_comment(input: &Value) -> bool {
+    let segments: Vec<&str> = input["path"].as_str().unwrap_or_default().split('/').collect();
+    match input["method"].as_str() {
+        Some("GET") => true,
+        Some("POST") => matches!(segments[..], ["", "repos", _, _, "issues" | "pulls" | "discussions", n, "comments"] if n.parse::<u64>().is_ok()),
+        _ => false,
+    }
+}
+
+/// What a call of `github_write` does.
+#[derive(Debug, PartialEq)]
+enum Write {
+    Merge { sha: String },
+    /// Refers to this commit.
+    Commit(String),
+    Other,
+}
+
+/// The repository and kind of a call, or why it is not possible. This is a list of what is allowed: file contents
+/// and commits change only through scripts.
+fn write_kind(method: &str, path: &str, body: &Value) -> Result<(String, Write)> {
+    ensure!(path.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-_.".contains(&c)), "the path may not have a query or escapes");
+    let segments: Vec<&str> = path.split('/').collect();
+    let ["", "repos", owner, repo, rest @ ..] = &segments[..] else { bail!("the path must be /repos/<org>/<repo>/…") };
+    ensure!(!rest.is_empty() && rest.iter().all(|s| !s.is_empty() && !matches!(*s, "." | "..")), "malformed path");
+    // GitHub may not care about case, but the rules below do.
+    ensure!(rest[0] != "pulls" || !path[path.find("/pulls").unwrap_or(0)..].bytes().any(|c| c.is_ascii_uppercase()), "malformed path");
+    let sha = |field: &str| body[field].as_str().filter(|s| push::valid_commit(s)).map(str::to_owned).with_context(|| format!("body.{field} must be a full commit id"));
+    let kind = match (method, rest) {
+        ("PUT", ["pulls", _, "merge"]) => Write::Merge { sha: sha("sha")? },
+        (_, ["pulls", _, "update-branch"]) => bail!("update the branch with run_script: git checkout <branch>, then git merge origin/<base>"),
+        ("POST", ["git", "refs"]) => {
+            ensure!(body["ref"].as_str().is_some_and(|r| r.starts_with("refs/tags/")), "only tags can be made this way; branches are made by run_script");
+            Write::Commit(sha("sha")?)
+        }
+        ("DELETE", ["git", "refs", "heads" | "tags", _, ..]) => Write::Other,
+        ("POST" | "PATCH", ["releases", ..]) if !body["target_commitish"].is_null() => Write::Commit(sha("target_commitish")?),
+        ("POST", ["merge-upstream"]) => Write::Other,
+        (_, ["pulls" | "issues" | "labels" | "milestones" | "releases" | "discussions" | "comments" | "security-advisories", ..]) => Write::Other,
+        ("POST", ["commits", _, "comments"]) => Write::Other,
+        _ => bail!("{method} {path} is not possible here. Files, commits and branches are changed with run_script"),
+    };
+    Ok((format!("{owner}/{repo}"), kind))
 }
 
 /// Where the body of a REST call has the message of the commit that the call creates, if it does.
@@ -419,7 +751,171 @@ mod tests {
             clones: BTreeMap::new(),
             pending_org_actions: vec![],
             finished: None,
+            review: None,
         }
+    }
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn reviewed(answer: &'static str) -> Option<Review> {
+        let answer = format!(r#"{{"verdict": "{answer}", "reason": "because"}}"#);
+        let reviewer = Reviewer::Stub(Box::new(move |_| answer.clone()));
+        Some(Review { reviewer, job_id: "j".into(), runners: 0, commits: [("ellmender/foo".to_string(), A.to_string())].into() })
+    }
+
+    #[test]
+    fn reviewed_writes_cannot_change_files_or_name_hidden_commits() {
+        let commit = |c: &str| Write::Commit(c.into());
+        for (m, p, body, expected) in [
+            ("PUT", "pulls/1/merge", json!({"sha": A}), Some(Write::Merge { sha: A.into() })),
+            ("PUT", "pulls/1/merge", json!({}), None),
+            ("PUT", "pulls/1/MERGE", json!({"sha": A}), None),
+            ("PUT", "pulls/1/merge/", json!({"sha": A}), None),
+            ("PUT", "pulls/1/update-branch", json!({}), None),
+            ("POST", "pulls", json!({"head": "x"}), Some(Write::Other)),
+            ("POST", "pulls/1/reviews", json!({}), Some(Write::Other)),
+            ("PATCH", "issues/1", json!({}), Some(Write::Other)),
+            ("POST", "git/refs", json!({"ref": "refs/tags/v1", "sha": A}), Some(commit(A))),
+            ("POST", "git/refs", json!({"ref": "refs/tags/v1", "sha": "main"}), None),
+            ("POST", "git/refs", json!({"ref": "refs/heads/main", "sha": A}), None),
+            ("PATCH", "git/refs/heads/main", json!({"sha": A}), None),
+            ("DELETE", "git/refs/heads/old", json!({}), Some(Write::Other)),
+            ("POST", "releases", json!({"tag_name": "v1"}), Some(Write::Other)),
+            ("POST", "releases", json!({"tag_name": "v1", "target_commitish": B}), Some(commit(B))),
+            ("PATCH", "releases/1", json!({"target_commitish": "stranger"}), None),
+            ("POST", "merge-upstream", json!({"branch": "main"}), Some(Write::Other)),
+            ("PUT", "contents/a", json!({"message": "m"}), None),
+            ("POST", "git/blobs", json!({}), None),
+            ("POST", "git/commits", json!({}), None),
+            ("POST", "merges", json!({}), None),
+            ("POST", "dispatches", json!({}), None),
+            ("PUT", "actions/workflows/1/enable", json!({}), None),
+            ("POST", "issues/1/../../contents/a", json!({}), None),
+            ("POST", "issues?x=1", json!({}), None),
+            ("PUT", "pulls/1/%6derge", json!({}), None),
+            ("PATCH", "", json!({}), None),
+        ] {
+            let got = write_kind(m, &format!("/repos/ellmender/foo/{p}"), &body).ok();
+            assert_eq!(got, expected.map(|e| ("ellmender/foo".to_string(), e)), "{m} {p} {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_approval_only_comments_are_possible() {
+        let mut t = tb();
+        t.review = reviewed("approve");
+        for (m, p) in [
+            ("POST", "/repos/ellmender/foo/issues"),
+            ("PUT", "/repos/ellmender/foo/contents/a"),
+            ("PATCH", "/repos/ellmender/foo/issues/comments/1"),
+            ("PUT", "/repos/ellmender/foo/pulls/1/merge"),
+            ("POST", "/repos/ellmender/foo/contents/1/comments"),
+        ] {
+            let e = t.call("github", &json!({"method": m, "path": p, "body": {}})).await.unwrap_err().to_string();
+            assert!(e.contains("github_write"), "{m} {p}: {e}");
+        }
+        assert!(is_read_or_comment(&json!({"method": "POST", "path": "/repos/ellmender/foo/issues/1/comments"})));
+        assert!(!is_read_or_comment(&json!({"path": "/repos/ellmender/foo"})));
+        assert!(t.call("git_push", &json!({"dir": "foo", "branch": "b"})).await.unwrap_err().to_string().contains("run_script"));
+        // Without review, the tools for it do not exist.
+        t.review = None;
+        for name in [RUN_SCRIPT, GITHUB_WRITE] {
+            assert!(t.call(name, &json!({})).await.unwrap_err().to_string().contains("unknown tool"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_reviewer_decides_unless_the_rules_already_do() {
+        let mut usage = Usage::default();
+        let mut t = tb();
+        let issue = json!({"method": "POST", "path": "/repos/ellmender/foo/issues", "body": {"title": "x"}});
+        assert_eq!(t.gate(GITHUB_WRITE, &issue, &mut usage).await.unwrap(), Gate::Open, "no review in this job");
+        t.review = reviewed("refuse");
+        assert_eq!(t.gate(GITHUB_WRITE, &issue, &mut usage).await.unwrap(), Gate::Refused("because".into()));
+        assert_eq!(t.gate("bash", &json!({"command": "x"}), &mut usage).await.unwrap(), Gate::Open);
+        // What an approved script pushed can be merged without another verdict, in that repository.
+        let merge = |repo: &str, sha: &str| json!({"method": "PUT", "path": format!("/repos/ellmender/{repo}/pulls/1/merge"), "body": {"sha": sha}});
+        assert_eq!(t.gate(GITHUB_WRITE, &merge("Foo", A), &mut usage).await.unwrap(), Gate::Open);
+        t.review = reviewed("approve");
+        assert_eq!(t.gate(GITHUB_WRITE, &issue, &mut usage).await.unwrap(), Gate::Approved("because".into()));
+        for (repo, sha) in [("foo", B), ("bar", A)] {
+            assert!(t.gate(GITHUB_WRITE, &merge(repo, sha), &mut usage).await.is_err(), "{repo} {sha}");
+        }
+        for input in [json!({"repo": "foo", "branch": "b"}), json!({"repo": "audit", "branch": "b", "script": "x"}), json!({"repo": "foo", "branch": "../b", "script": "x"})] {
+            assert!(t.gate(RUN_SCRIPT, &input, &mut usage).await.is_err(), "{input}");
+        }
+    }
+
+    /// Commits of other people are visible under a repository too, so a release must name one of its default branch.
+    #[tokio::test]
+    async fn releases_are_made_only_of_reviewed_commits() {
+        use crate::supervisor::tests::{at, credentials, serve_json};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut t = tb();
+        t.sup = Arc::new(at(format!("http://{}", listener.local_addr().unwrap()), credentials(&["foo"], 3600)).0);
+        t.review = reviewed("approve");
+        let publish = |sha: &str| json!({"action": "publish_npm", "repo": "foo", "sha": sha, "rationale": "r"});
+        for (status, ok) in [("behind", true), ("identical", true), ("ahead", false), ("diverged", false)] {
+            let served = async {
+                serve_json(&listener, |path, _| {
+                    assert_eq!(path, "/repos/ellmender/foo");
+                    json!({"default_branch": "main"})
+                })
+                .await;
+                serve_json(&listener, |path, _| {
+                    assert_eq!(path, format!("/repos/ellmender/foo/compare/main...{B}?per_page=1"));
+                    json!({"status": status})
+                })
+                .await;
+            };
+            let (input, mut usage) = (publish(B), Usage::default());
+            let (_, gate) = tokio::join!(served, t.gate(ORG_ACTION, &input, &mut usage));
+            assert_eq!(gate.is_ok(), ok, "{status}");
+        }
+        let mut usage = Usage::default();
+        assert!(t.gate(ORG_ACTION, &publish(A), &mut usage).await.is_ok(), "pushed by a script: no request");
+        let build = json!({"action": "build_npm_package", "repo": "foo", "ref": "main", "rationale": "r"});
+        assert!(t.gate(ORG_ACTION, &build, &mut usage).await.unwrap_err().to_string().contains("full id"), "a branch can move after the review");
+    }
+
+    #[tokio::test]
+    async fn a_script_starts_from_a_fresh_clone_and_its_commit_is_packed() {
+        let root = std::env::temp_dir().join(format!("ellmender-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let seed = "git init -q -b main --bare up/ellmender/foo.git && git clone -q up/ellmender/foo.git seed 2>/dev/null && cd seed \
+            && git checkout -q -b main && echo 1 > f && git add f && git -c user.name=t -c user.email=t@t commit -qm 1 && git push -q origin main";
+        assert!(std::process::Command::new("sh").args(["-ec", seed]).current_dir(&root).status().unwrap().success());
+        let base = format!("file://{}", root.join("up").display());
+        let sup = Arc::new(crate::supervisor::tests::offline(&["foo"]));
+        let target = |upstream: Option<&str>| Target {
+            name: "foo".into(), full: "ellmender/foo".into(), branch: "fix".into(), old: None, force: false, upstream: upstream.map(Into::into),
+        };
+        let run = |target: Target, script: &'static str| {
+            let (sup, work, base) = (sup.clone(), work.clone(), base.clone());
+            async move {
+                let _ = std::fs::remove_dir_all(work.join("foo")); // each script has its own VM
+                let mut vm = crate::sandbox::tests::local(sup, &work, base).await;
+                make_commit(&mut vm, &target, &json!({"script": script}), "T: u").await
+            }
+        };
+        let commit = "test \"$(git branch --show-current)\" = main\necho \"$UPSTREAM_URL\" > f\ngit commit -qam 'Change f'\ngit log -1 --format=%B";
+        let (output, pack) = run(target(Some("up/stream")), commit).await.unwrap();
+        assert!(output.contains("Change f\n\nT: u"), "{output}");
+        assert_eq!(std::fs::read_to_string(work.join("foo/f")).unwrap(), "https://github.com/up/stream.git\n");
+        assert!(push::valid_commit(&pack.commit) && !pack.data.is_empty());
+        // No upstream, so the variable does not exist; and nothing after a failed command runs.
+        let e = run(target(None), commit).await.unwrap_err().to_string();
+        assert!(e.contains("nothing was pushed") && e.contains("UPSTREAM_URL"), "{e}");
+        assert!(run(target(None), "false\ngit commit -q --allow-empty -m x").await.is_err());
+        let long = Box::leak(format!("# {}\ngit commit -q --allow-empty -m x", "x".repeat(190_000)).into_boxed_str());
+        run(target(None), long).await.unwrap();
+        for bad in ["a/b/c", "a'/b", "-a/b", "a/..", "a"] {
+            assert!(!valid_repo(bad), "{bad}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -406,11 +406,21 @@ impl SecretPayload {
 
     /// What the VMs of a job cost per hour at on-demand list prices.
     pub fn compute_usd_per_hour(&self, release: &crate::compute::WorkerRelease) -> Result<f64> {
+        crate::prices::job_usd_per_hour(release, self.compute, self.place()?)
+    }
+
+    /// What a runner VM costs per hour, in addition, while there is one.
+    pub fn runner_usd_per_hour(&self, release: &crate::compute::WorkerRelease) -> Result<f64> {
+        crate::prices::vm_usd_per_hour(release, self.compute, self.place()?, crate::compute::Role::Runner)
+    }
+
+    /// The region or zone of the VMs.
+    fn place(&self) -> Result<&str> {
         let place = match self.compute {
             ComputeChoice::Aws => self.aws_region(),
             ComputeChoice::Gcp => self.gcp.as_ref().map(|g| g.zone.as_str()),
         };
-        crate::prices::job_usd_per_hour(release, self.compute, place.context("no region")?)
+        place.context("no region")
     }
 
     /// Whether any access is through a trust relationship instead of a key.

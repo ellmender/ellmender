@@ -31,6 +31,9 @@ pub struct Hello {
     /// b64url X25519 public key; bound into the evidence via [`crate::seal::binding_nonce`].
     pub worker_pk: String,
     pub evidence: Evidence,
+    /// This worker release knows [`ReviewSpec`]. An older one would ignore it and act without review.
+    #[serde(default)]
+    pub can_review: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,7 +58,26 @@ pub struct SandboxRequest {
     pub lost: Option<u32>,
 }
 
-/// Reply to a [`SandboxRequest`].
+/// `POST /v1/worker/runner`, sealed proxy→supervisor. Answered with a [`SandboxStatus`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerRequest {
+    /// Runner VMs are numbered from 1 within a job. The first request with the next number starts that VM
+    /// and ends the one before; further ones ask how it is.
+    pub number: u32,
+    /// The VM is no longer needed.
+    #[serde(default)]
+    pub stop: bool,
+}
+
+/// For jobs whose changes are reviewed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewSpec {
+    pub reviewer_prompt_sha256: String,
+    /// Number of the job's last runner VM, 0 if it had none.
+    pub last_runner: u32,
+}
+
+/// Reply to a [`SandboxRequest`] or [`RunnerRequest`].
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SandboxStatus {
@@ -95,6 +117,9 @@ pub struct JobSpec {
     /// For resumed jobs: a condensed account of what earlier workers did.
     #[serde(default)]
     pub resume_context: Option<String>,
+    /// If set, a second model conversation has to approve every change outside the job's VMs.
+    #[serde(default)]
+    pub review: Option<ReviewSpec>,
 }
 
 fn one() -> u32 {

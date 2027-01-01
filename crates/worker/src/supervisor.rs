@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use ellmender_core::github::Gh;
 use ellmender_core::now_unix;
-use ellmender_core::protocol::{Credentials, Report, ReportAck, ReportKind, SandboxRequest, SandboxStatus, SealedRequest, SourceAccess};
+use ellmender_core::protocol::{Credentials, Report, ReportAck, ReportKind, RunnerRequest, SandboxRequest, SandboxStatus, SealedRequest, SourceAccess};
 use ellmender_core::seal::{Direction, Session};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -115,6 +115,11 @@ impl Supervisor {
     /// Where the job's sandbox VM is; `lost` asks to replace the VM with that number.
     pub async fn sandbox(&self, lost: Option<u32>) -> Result<SandboxStatus> {
         self.call("sandbox", &SandboxRequest { lost }, MAX_TRIES).await
+    }
+
+    /// Start runner VM `number`, if it is the next one, and ask how it is; or `stop` it.
+    pub async fn runner(&self, number: u32, stop: bool) -> Result<SandboxStatus> {
+        self.call("runner", &RunnerRequest { number, stop }, MAX_TRIES).await
     }
 
     /// Credentials that are valid for a while. Ask for them at every use, never keep them.
@@ -226,7 +231,7 @@ pub mod tests {
         .await
     }
 
-    /// Answer one HTTP request that has a JSON body.
+    /// Answer one HTTP request; its body is JSON, or null if there is none.
     pub async fn serve_json(
         listener: &tokio::net::TcpListener,
         reply: impl FnOnce(&str, serde_json::Value) -> serde_json::Value,
@@ -250,7 +255,8 @@ pub mod tests {
         }
         let mut body = vec![0; len];
         stream.read_exact(&mut body).await.unwrap();
-        let body = reply(&path, serde_json::from_slice(&body).unwrap()).to_string();
+        let body = if body.is_empty() { serde_json::Value::Null } else { serde_json::from_slice(&body).unwrap() };
+        let body = reply(&path, body).to_string();
         let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
         stream.get_mut().write_all((head + &body).as_bytes()).await.unwrap();
     }

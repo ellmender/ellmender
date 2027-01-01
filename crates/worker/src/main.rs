@@ -3,13 +3,15 @@
 //!
 //! * the **proxy** receives the job over the attested channel, runs the maintainer agent loop with
 //!   the pinned model, and reports everything back to the supervisor for publication;
-//! * the **sandbox** executes the proxy's tool calls (`sandbox::server`).
+//! * the **sandbox** executes the proxy's tool calls (`sandbox::server`). A **runner** does the same for a
+//!   single script that the reviewer approved (`review`).
 
 mod attestation;
 mod codex;
 mod journal;
 mod live;
 mod push;
+mod review;
 mod sandbox;
 mod storage;
 mod supervisor;
@@ -30,6 +32,7 @@ use serde_json::{json, Value};
 
 use journal::Journal;
 use supervisor::Supervisor;
+use tools::Gate;
 
 #[derive(Parser)]
 #[command(version, about = "ellmender worker (runs inside the attested worker VM)")]
@@ -40,7 +43,7 @@ struct Cli {
     /// Supervisor URL. Read from instance metadata (GCP) or user data (AWS) when not given.
     #[arg(long, env = "ELLMENDER_SUPERVISOR_URL")]
     supervisor_url: Option<String>,
-    /// proxy or sandbox. Read from instance metadata (GCP) or user data (AWS) when not given.
+    /// proxy, sandbox or runner. Read from instance metadata (GCP) or user data (AWS) when not given.
     #[arg(long, env = "ELLMENDER_ROLE")]
     role: Option<Role>,
     #[arg(long, value_enum, env = "ELLMENDER_PLATFORM", default_value = "gcp-shielded-vm")]
@@ -62,7 +65,9 @@ async fn main() -> Result<()> {
     // Started by Codex CLI as its MCP server (see codex.rs).
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "mcp-bridge") {
-        return codex::bridge(Path::new(args.get(2).context("mcp-bridge needs the socket path")?)).await;
+        let set = args.get(3).and_then(|s| s.to_str()).context("mcp-bridge needs the tool set")?;
+        let set = <codex::ToolSet as clap::ValueEnum>::from_str(set, false).map_err(anyhow::Error::msg)?;
+        return codex::bridge(Path::new(args.get(2).context("mcp-bridge needs the socket path")?), set).await;
     }
     let mut cli = Cli::parse();
     let http = reqwest::Client::builder().user_agent("ellmender-worker").timeout(std::time::Duration::from_secs(900)).build()?;
@@ -96,7 +101,7 @@ async fn main() -> Result<()> {
     // Listen before attesting: the proxy may call as soon as the supervisor knows the address.
     let listener = match role {
         Role::Proxy => None,
-        Role::Sandbox => Some(tokio::net::TcpListener::bind(("0.0.0.0", sandbox::PORT)).await?),
+        Role::Sandbox | Role::Runner => Some(tokio::net::TcpListener::bind(("0.0.0.0", sandbox::PORT)).await?),
     };
 
     // Attest with a fresh key, bound to this job and role.
@@ -115,6 +120,7 @@ async fn main() -> Result<()> {
         address: listener.is_some().then(sandbox::server::internal_address).transpose()?,
         worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pk),
         evidence,
+        can_review: true,
     };
     let hello_resp: HelloResponse =
         supervisor::post(&http, &format!("{url}/v1/worker/hello"), &hello, supervisor::MAX_TRIES).await.context("attesting")?;
@@ -123,7 +129,7 @@ async fn main() -> Result<()> {
         let spec: SandboxSpec = session.open_json(Direction::SupervisorToWorker, &job_id, &hello_resp.job)?;
         // From here on this VM runs untrusted code, and must never attest again.
         attestation::taint(cli.platform).await?;
-        tracing::info!("sandbox ready");
+        tracing::info!("{} ready", role.name());
         let server = sandbox::server::Server {
             job_id,
             session: Session::from_secret(&spec.channel_key),
@@ -165,6 +171,15 @@ async fn run(
     journal: &mut Journal,
 ) -> Result<()> {
     let system = prompt::system_prompt(&spec.org, &spec.repo, &spec.beneficiary, &spec.audit_url, &spec.transcripts_repo);
+    let (system, review) = match &spec.review {
+        None => (system, None),
+        Some(r) => {
+            anyhow::ensure!(r.reviewer_prompt_sha256 == prompt::reviewer_sha256(), "supervisor and worker disagree on the reviewer's prompt");
+            let reviewer = review::Reviewer::new(http.clone(), sup.clone(), spec.llm.clone(), prompt::reviewer_prompt(&spec.org), cli.workdir.clone());
+            let review = tools::Review { reviewer, job_id: spec.job_id.clone(), runners: r.last_runner, commits: Default::default() };
+            (format!("{system}\n{}", prompt::REVIEWED_WORK), Some(review))
+        }
+    };
     let mut tb = tools::Toolbox {
         org: spec.org.clone(),
         commit_trailer: transcript::commit_trailer(&spec.transcripts_repo, &spec.transcripts_dir),
@@ -173,8 +188,9 @@ async fn run(
         clones: Default::default(),
         pending_org_actions: vec![],
         finished: None,
+        review,
     };
-    let tool_defs = tools::definitions();
+    let tool_defs = tools::definitions(tb.review.is_some());
 
     let resume = match &spec.resume_context {
         Some(ctx) => format!(
@@ -229,7 +245,7 @@ async fn run(
         }
         let resp = llm.create(&system, &tool_defs, &messages).await?;
         journal.usage.add(&resp.usage);
-        let decision = say(&mut messages, journal, "assistant", resp.content.clone());
+        say(&mut messages, journal, "assistant", resp.content.clone());
 
         if resp.stop_reason == "refusal" {
             stop_reason = "the model declined to continue".into();
@@ -262,15 +278,33 @@ async fn run(
         }
         let only_call = uses.len() == 1;
 
+        // Before any call of the turn runs, so that the approvals can be published with the decisions.
+        let mut gates = Vec::new();
+        for (_, name, input) in &uses {
+            let gate = match &refused {
+                Some(_) => Ok(Gate::Open), // not run anyway
+                None => tb.gate(name, input, &mut journal.usage).await,
+            };
+            if let Ok(Gate::Approved(reason)) = &gate {
+                journal.push(approval(name, reason));
+            }
+            gates.push(match gate {
+                Ok(Gate::Refused(reason)) => Some(format!("error: {:#}", self::refused(&reason))),
+                Ok(_) => None,
+                Err(e) => Some(format!("error: {e:#}")),
+            });
+        }
+        let decided = journal.len();
+
         let mut results: Vec<Value> = Vec::new();
-        for (id, name, input) in uses {
-            let (content, is_error) = match &refused {
+        for ((id, name, input), closed) in uses.into_iter().zip(gates) {
+            let (content, is_error) = match refused.as_ref().or(closed.as_ref()) {
                 Some(e) => (e.clone(), true),
                 None => {
                     // The model's decision is public before it takes effect. Results of other calls
                     // in this turn are not: the model has not seen them, and may have to redact them.
                     if tb.has_external_effect(&name, &input) {
-                        journal.flush_before(sup, decision + 1).await?;
+                        journal.flush_before(sup, decided).await?;
                     }
                     match tb.call(&name, &input).await {
                         Ok(out) => (out, false),
@@ -284,7 +318,7 @@ async fn run(
         }
 
         if !tb.pending_org_actions.is_empty() {
-            journal.flush_before(sup, decision + 1).await?;
+            journal.flush_before(sup, decided).await?;
             let org_actions = std::mem::take(&mut tb.pending_org_actions);
             let ack = report(sup, ReportKind::Progress, journal, org_actions, String::new()).await?;
             remaining = ack.remaining_llm_usd + journal.usage.usd(llm.model);
@@ -304,7 +338,7 @@ async fn run(
         messages.push(Message { role: "user".into(), content: Value::Array(results) });
         if tb.finished.is_some() {
             // The model has not seen the results of other calls in this turn.
-            journal.acknowledge(if only_call { journal.len() } else { decision + 1 });
+            journal.acknowledge(if only_call { journal.len() } else { decided });
             break;
         }
     }
@@ -317,6 +351,16 @@ fn say(messages: &mut Vec<Message>, journal: &mut Journal, role: &str, content: 
     let index = journal.push(json!({"role": role, "content": content.clone()}));
     messages.push(Message { role: role.into(), content });
     index
+}
+
+/// For readers of the transcript: published with the call, before it takes effect.
+fn approval(tool: &str, reason: &str) -> Value {
+    json!({"role": "system", "content": format!("The reviewer approved this call of {tool}: {reason}")})
+}
+
+/// What the model is told. It may propose again.
+fn refused(reason: &str) -> anyhow::Error {
+    anyhow::anyhow!("the reviewer refused this, so nothing was done. Its reason: {reason}")
 }
 
 /// How a job changes the ellmender itself. The token for the source repository enforces it.

@@ -226,6 +226,47 @@
     and `result.md` is published. A watchdog enforces the deadline even if the worker
     disappears.
 
+## Reviewed changes
+
+With `review_changes = true` in the supervisor's configuration (off by default), a second conversation with the
+job's model, the **reviewer**, has to approve every change that a job makes outside its VMs. One successful prompt
+injection of the maintainer agent is then not enough to change a repository.
+
+**What the reviewer sees** (`worker/src/review.rs`) has one simple property: every token comes either from the
+operator's prompts (`prompts/reviewer.md` and the constitution) or from the output of the maintainer agent.
+It sees the proposed call and nothing else: no thread, code, tool output, or earlier verdict. An attacker would have
+to make the agent repeat an injection in its own call. Invisible characters are refused.
+
+For this, the input of a call must be what the model wrote. In ellmender's own loop it always is. Codex's code mode
+lets the model write programs that compute inputs, so there the reviewed tools are on a second MCP server that Codex
+offers only to the model itself (`direct_only_tool_namespaces`), and the worker refuses them on the other server's socket.
+
+**Scripts instead of pushes.** `git_push` does not exist in such a job. The agent works things out in its sandbox
+VM and then writes a script that does all of it again. Merging upstream, updating a lock file or running a codemod
+produces a lot that is hard to review, but the commands are easy to judge. `run_script` (`worker/src/tools.rs`):
+
+1. The reviewer approves the script, the repository and the branch.
+2. The supervisor starts a **runner** VM (`/v1/worker/runner`): the sandbox VM's image and size, attested in a role of its
+   own, without credentials, never spot. Each script gets a new one, and a job has at most one at a time. Nothing gets from the sandbox
+   VM to it.
+3. The runner clones the repository and runs the script with network access. `UPSTREAM_URL` is set to the repository of which
+   it is a fork, according to GitHub, so that the reviewer can tell the upstream from a repository that is only
+   claimed to be it.
+4. If the script succeeds, the runner packs the commit, and the proxy pushes it as described above, without looking into it. The VM is deleted.
+
+**Other changes** go through `github_write` and `org_action`. Rules in code come before the reviewer. `github_write`
+has a list of possible calls, none of which changes files. A merge must name a head commit that `run_script` pushed
+in this job, and then needs no second verdict. Tags, releases, builds and package releases must name, by its
+full id, such a commit or one in the default branch: GitHub also finds commits of strangers' forks under a repository.
+To accept a contributor's pull request, the agent therefore writes the change into a script itself. Comments need no approval.
+
+A refusal comes with a reason, and the agent may propose again until the budget is used up. Without a clear verdict
+nothing happens. Verdicts are in the transcript, an approval before it takes effect. The job's record has the hash of the reviewer's
+prompt. The LLM usage of reviews and the time of runner VMs count toward the grant's budget; a job's deadline is
+computed as if a runner VM existed all the time. The supervisor refuses workers that do not know reviews.
+
+Files that a script builds cannot be attached to GitHub releases yet.
+
 ## Supervisor runtime
 
 The supervisor handles short requests and does all longer work as **tasks** (`tasks.rs`):
@@ -332,6 +373,8 @@ VMs, with GPT-6.2 Sol through a ChatGPT plan, including forks, merged pull reque
 Not yet done or not yet verified:
 
 * **Live transcripts** have not been tried with a real bucket and a real job.
+* **Reviewed changes** have not been used in a real job, and no runner VM has been started in a cloud. Tested are the rules, a
+  script run with local git, and, with a real Codex, the separation of the tools and the reviewer's verdicts on nine typical scripts.
 * **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
   scratch storage, and is public since 2026-12-27. Jobs boot it from another project than the one that
   holds it, but no other funder has used it yet.

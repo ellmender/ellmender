@@ -32,6 +32,9 @@ envelope_key_file = "secrets/envelope.key"
 takedown_action = "make_private"   # make_private | archive | notify_operator
 max_job_minutes = 180
 max_org_actions_per_job = 3
+# Have a second model conversation approve every change that a job makes outside its VMs (docs/ARCHITECTURE.md,
+# "Reviewed changes"). Costs more LLM usage, and a fresh VM for each approved script.
+review_changes = false
 
 # Published, reproducibly built worker releases (deploy/worker-image).
 [worker]

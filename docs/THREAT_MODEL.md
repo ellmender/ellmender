@@ -41,6 +41,7 @@
 | Anyone whose request is accepted | Plant false "memories" for later jobs in `MAINTAINING.md` or in a transcript | `MAINTAINING.md` changes only through public pull requests, which the ellmender itself reviews. The constitution calls what transcripts quote untrusted. A manipulated job could still leave a misleading note; its commit links to the transcript. |
 | Compromised job, or prompt injection | Add a GitHub Actions workflow to a maintained repository, to use its `GITHUB_TOKEN` or secrets, or to keep running after the job | Accepted for the repositories a job may write to, because maintaining them includes their CI. A workflow's `GITHUB_TOKEN` is limited to its own repository, but can have permissions there that the job lacks (e.g. packages). The reserved repositories, among them the ellmender's source and `dists`, are never in a token that can write contents. The operator must not make Actions secrets or self-hosted runners available to the other repositories. Workflow changes are public commits. |
 | Compromised job, or prompt injection | Change the ellmender itself | Possible only as a pull request from a fork (`source_fork`), which a human must review and merge: this review is the security boundary. The job's token for the source repository has `contents: read`, enforced by GitHub, so it cannot push, merge, tag or release there. Workflows of pull requests from forks get a read-only token and no secrets; no workflow may use `pull_request_target`. The token can write to issues and pull requests, so a job could also edit or close those of others: review the diff, not the description. |
+| Prompt injection via threads, code or tool output | Make the maintainer agent change a repository or release something harmful | Without `review_changes`, one successful injection is enough. With it, a reviewer that sees only the constitution and the agent's own words must approve each change, and each approved script runs on a new VM that the job's other code never touched (see "Reviewed changes" in the architecture, and the residual risks below). |
 | Prompt injection via threads | Override the constitution | Thread content is wrapped and labeled as untrusted. The constitution states that threads, code and tool output are untrusted. Organization-level power is behind hard checks in code. |
 
 ## Residual risks
@@ -51,6 +52,16 @@
 * The model can be wrong. Attestation and sandboxing do not make a bad merge good. Publishing
   everything, working through PRs, and making the model conservative are the remaining
   defenses.
+* Review of changes (`review_changes`) lowers the risk of prompt injection but does not remove it:
+  * A malicious change that looks harmless can deceive both the maintainer agent and the reviewer. They are also the same model,
+    with the same blind spots. This is accepted: without it, the ellmender could not work on its own.
+  * The reviewer judges commands, not results. Whoever controls what an approved command downloads, such as a package with an
+    install script, or the upstream of a fork, can change the commit, and nobody looks at it again.
+  * It does not see the existing code, so it cannot notice a change that is harmful only together with it.
+  * What is in a default branch counts as reviewed, also if it is older than the review or a human put it there.
+  * The worker on the attested proxy VM enforces the review. GitHub does not: the job's token could do more.
+  * With Codex, that the agent wrote a call itself depends on Codex keeping the reviewed tools out of code mode.
+  * Comments are not reviewed.
 * The trust placed in the LLM provider is total: whoever serves the model takes the decisions.
   That is why only first-party / hyperscaler endpoints are accepted.
 * Attestation relies on the cloud vTPMs, Google's instance identity API, and AWS's Nitro certificate authority. The cloud

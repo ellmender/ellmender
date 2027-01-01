@@ -217,12 +217,17 @@ async fn attested(s: &Setup) -> (String, WorkerKey, Session) {
 }
 
 async fn hello(s: &Setup, id: &str, key: &WorkerKey) -> Result<(Session, JobSpec), (StatusCode, String)> {
+    hello_from(s, id, key, false).await
+}
+
+async fn hello_from(s: &Setup, id: &str, key: &WorkerKey, can_review: bool) -> Result<(Session, JobSpec), (StatusCode, String)> {
     let hello = Hello {
         job_id: id.into(),
         role: Role::Proxy,
         address: None,
         worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public()),
         evidence: Evidence::InsecureDev,
+        can_review,
     };
     let Json(r) = worker_api::hello(State(s.state.clone()), Json(hello)).await?;
     let session = key.accept(&r.supervisor_epk).unwrap();
@@ -243,6 +248,48 @@ async fn only_the_same_proxy_can_attest_again() {
     // When something else fails, the worker is asked to try again.
     s.github.lock().unwrap().fail = Some(("GET", "/repos", false));
     assert_eq!(hello(&s, &id, &key).await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn reviewed_jobs_need_a_worker_that_can_review() {
+    use ellmender_core::protocol::{RunnerRequest, SandboxStatus, SealedRequest};
+    let mut s = setup().await;
+    Arc::get_mut(&mut s.state).unwrap().cfg.review_changes = true;
+    run_queued(&s.state, mention(&s.state), None).await.unwrap();
+    let id = jobs::list(&s.state).await.unwrap()[0].id.clone();
+    let key = WorkerKey::generate();
+    let refused = hello_from(&s, &id, &key, false).await.unwrap_err();
+    assert!(refused.0 == StatusCode::FORBIDDEN && refused.1.contains("refused"), "{refused:?}");
+    let (session, spec) = hello_from(&s, &id, &key, true).await.unwrap();
+    let review = spec.review.unwrap();
+    assert_eq!((review.reviewer_prompt_sha256, review.last_runner), (ellmender_core::prompt::reviewer_sha256(), 0));
+
+    // The proxy gets a runner VM when it asks, and not before.
+    let runner = |key: &WorkerKey| Hello {
+        job_id: id.clone(),
+        role: Role::Runner,
+        address: Some("10.0.0.3:7411".into()),
+        worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public()),
+        evidence: Evidence::InsecureDev,
+        can_review: true,
+    };
+    let ask = |number, stop| {
+        let body = session.seal_json(Direction::WorkerToSupervisor, &id, &RunnerRequest { number, stop }).unwrap();
+        let (state, request) = (s.state.clone(), SealedRequest { job_id: id.clone(), body });
+        async {
+            let Json(r) = worker_api::runner(State(state), Json(request)).await.map_err(|e| e.0)?;
+            Ok::<SandboxStatus, StatusCode>(session.open_json(Direction::SupervisorToWorker, &id, &r.body).unwrap())
+        }
+    };
+    let vm = WorkerKey::generate();
+    assert!(worker_api::hello(State(s.state.clone()), Json(runner(&vm))).await.is_err(), "not asked for");
+    assert!(matches!(ask(1, false).await, Ok(SandboxStatus::Starting)));
+    let _ = worker_api::hello(State(s.state.clone()), Json(runner(&vm))).await.unwrap();
+    assert!(worker_api::hello(State(s.state.clone()), Json(runner(&WorkerKey::generate()))).await.is_err(), "taken");
+    assert!(matches!(ask(1, false).await, Ok(SandboxStatus::Ready { number: 1, .. })));
+    assert!(matches!(ask(1, true).await, Ok(SandboxStatus::Unavailable { .. })));
+    assert!(worker_api::hello(State(s.state.clone()), Json(runner(&vm))).await.is_err(), "retired");
+    assert!(ask(3, false).await.is_err());
 }
 
 #[tokio::test]

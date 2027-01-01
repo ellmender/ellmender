@@ -8,6 +8,7 @@ and development instructions out of it.
 | Path | What |
 |---|---|
 | `prompts/constitution.md` | The system prompt. Its SHA-256 is published with every job. |
+| `prompts/reviewer.md`, `prompts/reviewed-work.md` | For jobs with `review_changes`: the reviewer's task, and how the maintainer agent works there. |
 | `crates/core` | Envelope crypto, policy, SigV4, GCP auth, identity introspection, LLM clients, attestation verification, VM launch, GitHub client, worker channel. |
 | `crates/supervisor` | The daemon: funding endpoint and grant store, webhooks and catch-up, job orchestration, worker API, audit log and ledger, org-action policy, takedowns. |
 | `crates/worker` | Runs inside the worker VMs: attestation, the agent loop and its tools. |

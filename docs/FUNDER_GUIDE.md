@@ -141,7 +141,9 @@ quota for them. The default security group must allow traffic between its member
 you changed it).
 
 Each job runs on two VMs: a small one that runs the agent and holds the credentials, and a larger
-one that builds and tests, without any credentials.
+one that builds and tests, without any credentials. If the operator has changes reviewed, each approved change also gets a
+VM of the larger type for a few minutes, always a regular one. It counts toward the compute budget, and your quota must allow
+a third VM.
 
 Each VM also gets a blank scratch disk (100 GB by default for the larger one, 10 GB for the other; `pd-balanced` on GCP, `gp3` on
 AWS), deleted together with the VM. Disk quota and the cost of the disk for the length of the job

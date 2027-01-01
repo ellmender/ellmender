@@ -42,6 +42,11 @@ fn regions(cloud: ComputeChoice) -> &'static BTreeMap<String, Region> {
 /// they cannot run there: an AMI exists only in the regions it is published in, while Google Cloud
 /// images are global.
 pub fn job_usd_per_hour(release: &WorkerRelease, cloud: ComputeChoice, place: &str) -> Result<f64> {
+    Ok(vm_usd_per_hour(release, cloud, place, Role::Proxy)? + vm_usd_per_hour(release, cloud, place, Role::Sandbox)?)
+}
+
+/// What one VM of a job costs per hour, like [`job_usd_per_hour`].
+pub fn vm_usd_per_hour(release: &WorkerRelease, cloud: ComputeChoice, place: &str, role: Role) -> Result<f64> {
     if cloud == ComputeChoice::Aws && !release.aws_amis.contains_key(place) {
         let published: Vec<_> = release.aws_amis.keys().map(String::as_str).collect();
         match published[..] {
@@ -54,11 +59,9 @@ pub fn job_usd_per_hour(release: &WorkerRelease, cloud: ComputeChoice, place: &s
         .get(place)
         .or_else(|| table.get(place.rsplit_once('-')?.0))
         .with_context(|| format!("no list prices are known for {place}; choose another region"))?;
-    [Role::Proxy, Role::Sandbox].into_iter().map(|role| {
-        let vm_type = release.vm_type(cloud, role);
-        let vm = region.vm.get(vm_type).with_context(|| format!("{vm_type} has no list price in {place}; choose another region"))?;
-        Ok(vm + region.disk_gb * f64::from(BOOT_DISK_GB + release.disk_gb(role)) + IPV4_USD_PER_HOUR)
-    }).sum()
+    let vm_type = release.vm_type(cloud, role);
+    let vm = region.vm.get(vm_type).with_context(|| format!("{vm_type} has no list price in {place}; choose another region"))?;
+    Ok(vm + region.disk_gb * f64::from(BOOT_DISK_GB + release.disk_gb(role)) + IPV4_USD_PER_HOUR)
 }
 
 /// [`job_usd_per_hour`] by region, where the VMs are available.

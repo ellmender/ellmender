@@ -2,7 +2,8 @@
 //!
 //! A job runs on two VMs, booted from the same image: the small **proxy** VM holds the job's
 //! credentials and runs the agent loop; the **sandbox** VM runs the tools, and with them code that
-//! anyone may have written, and holds no credentials.
+//! anyone may have written, and holds no credentials. If the operator has changes reviewed, each approved
+//! script also gets a **runner** VM of its own: a sandbox that has run nothing else.
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
@@ -76,6 +77,8 @@ pub enum Role {
     Proxy = 1,
     /// Runs untrusted code. Holds no credentials.
     Sandbox = 2,
+    /// Runs one script that the reviewer approved, and nothing else. Otherwise like a sandbox.
+    Runner = 3,
 }
 
 impl Role {
@@ -83,6 +86,7 @@ impl Role {
         match self {
             Role::Proxy => "proxy",
             Role::Sandbox => "sandbox",
+            Role::Runner => "runner",
         }
     }
 }
@@ -93,6 +97,7 @@ impl std::str::FromStr for Role {
         match s {
             "proxy" => Ok(Role::Proxy),
             "sandbox" => Ok(Role::Sandbox),
+            "runner" => Ok(Role::Runner),
             other => bail!("unknown role {other:?}"),
         }
     }
@@ -123,16 +128,16 @@ impl WorkerRelease {
     pub fn vm_type(&self, cloud: ComputeChoice, role: Role) -> &str {
         match (cloud, role) {
             (ComputeChoice::Gcp, Role::Proxy) => &self.gcp_proxy_machine_type,
-            (ComputeChoice::Gcp, Role::Sandbox) => &self.gcp_machine_type,
+            (ComputeChoice::Gcp, Role::Sandbox | Role::Runner) => &self.gcp_machine_type,
             (ComputeChoice::Aws, Role::Proxy) => &self.aws_proxy_instance_type,
-            (ComputeChoice::Aws, Role::Sandbox) => &self.aws_instance_type,
+            (ComputeChoice::Aws, Role::Sandbox | Role::Runner) => &self.aws_instance_type,
         }
     }
 
     pub(crate) fn disk_gb(&self, role: Role) -> u32 {
         match role {
             Role::Proxy => PROXY_SCRATCH_DISK_GB,
-            Role::Sandbox => self.scratch_disk_gb,
+            Role::Sandbox | Role::Runner => self.scratch_disk_gb,
         }
     }
 }

@@ -25,6 +25,7 @@ github_app_id = 123456
 takedown_action = "make_private"   # make_private | archive | notify_operator
 max_job_minutes = 180
 max_org_actions_per_job = 3
+# review_changes = true   # a second model conversation approves every change (operator guide, 3d)
 
 # Published, reproducibly built worker releases (deploy/worker-image).
 [worker]

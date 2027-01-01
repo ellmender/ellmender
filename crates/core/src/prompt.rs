@@ -11,6 +11,22 @@ pub fn constitution_sha256() -> String {
     hex::encode(Sha256::digest(CONSTITUTION.as_bytes()))
 }
 
+/// The task of the reviewer, for jobs whose changes are reviewed. Its hash is published like the constitution's.
+const REVIEWER: &str = include_str!("../../../prompts/reviewer.md");
+
+/// How the maintainer agent works in such a job.
+pub const REVIEWED_WORK: &str = include_str!("../../../prompts/reviewed-work.md");
+
+pub fn reviewer_sha256() -> String {
+    hex::encode(Sha256::digest(REVIEWER.as_bytes()))
+}
+
+/// The full system prompt of the reviewer. Nothing in it comes from a job: besides it, the reviewer sees only
+/// what the maintainer agent wrote.
+pub fn reviewer_prompt(org: &str) -> String {
+    format!("{REVIEWER}\n---\n\nThe GitHub organization of the ellmender is `{org}`. Its constitution:\n\n{CONSTITUTION}")
+}
+
 /// The full system prompt for one job: the constitution plus non-negotiable job facts.
 pub fn system_prompt(org: &str, repo: &str, beneficiary: &str, audit_url: &str, transcripts_repo: &str) -> String {
     format!(

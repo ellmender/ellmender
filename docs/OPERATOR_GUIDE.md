@@ -185,6 +185,15 @@ With `source_fork`, jobs can propose changes to the ellmender itself:
    ellmender in an ordinary comment on the pull request: comments of a review do not start jobs.
 4. Merging deploys neither the worker nor the supervisor, but it does publish `viewer/`.
 
+## 3d. Reviewed changes (optional)
+
+`review_changes = true` has a second conversation with the model approve every change that a job makes outside its
+VMs ([how it works](ARCHITECTURE.md#reviewed-changes), [what it cannot do](THREAT_MODEL.md#residual-risks)). It makes jobs
+slower and more expensive: each change costs a review, and each approved script a fresh VM of the sandbox VM's type.
+
+Release a worker that supports it first: the supervisor refuses older ones in such jobs, and they fail. The setting applies to jobs that
+start after it was changed. Everything that is in a default branch by then counts as reviewed.
+
 ## 4. Constitution changes
 
 The constitution is compiled into both binaries, and its hash is published with every job.
@@ -210,5 +219,8 @@ ellmender-worker --role proxy --job-id <id from the supervisor log> --supervisor
 ellmender-worker --role sandbox --job-id <the same id> --supervisor-url http://127.0.0.1:8080 \
   --platform insecure-dev --workdir /tmp/work --no-isolation   # commands run as you, unconfined
 ```
+
+With `review_changes`, start another worker with `--role runner` and an empty `--workdir` each time the supervisor
+log says so.
 
 Audit records of such jobs say `UNATTESTED`. Never enable this on a public deployment.

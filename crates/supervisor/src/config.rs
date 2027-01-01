@@ -109,6 +109,11 @@ pub struct Config {
     /// Max organization-level actions (fork / create / archive) per job.
     #[serde(default = "default_max_org_actions")]
     pub max_org_actions_per_job: usize,
+    /// Have a second model conversation approve every change that a job makes outside its VMs. It sees
+    /// nothing but the constitution and what the maintainer agent itself wrote. Costs more, and needs a worker
+    /// release that supports it: older ones are refused.
+    #[serde(default)]
+    pub review_changes: bool,
 
     pub worker: WorkerRelease,
     /// Trust anchors of Google's vTPM PKI and reference measurements of published GCE worker

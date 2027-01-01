@@ -1,4 +1,4 @@
-//! The proxy's access to the job's sandbox VM.
+//! The proxy's access to the job's sandbox VM, and to the runner VMs of approved scripts.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +33,8 @@ pub struct Client {
     vm: Option<Vm>,
     /// The last VM was lost, so the next one starts empty.
     lost: Option<u32>,
+    /// This is for the runner VM with that number, which is never replaced.
+    runner: Option<u32>,
 }
 
 /// Why a call has no reply.
@@ -46,7 +48,12 @@ pub enum CallError {
 
 impl Client {
     pub fn new(sup: Arc<Supervisor>, job_id: String) -> Self {
-        Self { sup, job_id, vm: None, lost: None }
+        Self { sup, job_id, vm: None, lost: None, runner: None }
+    }
+
+    /// For a runner VM, which starts with the first call.
+    pub fn runner(sup: Arc<Supervisor>, job_id: String, number: u32) -> Self {
+        Self { runner: Some(number), ..Self::new(sup, job_id) }
     }
 
     pub async fn call(&mut self, call: &Call) -> std::result::Result<Output, CallError> {
@@ -68,14 +75,18 @@ impl Client {
     async fn connect_vm(&mut self) -> Result<()> {
         let started = tokio::time::Instant::now();
         while self.vm.is_none() {
-            let status = self.sup.sandbox(self.lost).await?;
+            let status = match self.runner {
+                Some(_) if self.lost.is_some() => bail!("the runner VM was lost"),
+                Some(number) => self.sup.runner(number, false).await?,
+                None => self.sup.sandbox(self.lost).await?,
+            };
             self.lost = None;
             match status {
                 SandboxStatus::Ready { number, address, channel_key } => {
                     self.vm = Some(Vm { number, address, session: Session::from_secret(&channel_key), calls: 0 });
                 }
-                SandboxStatus::Unavailable { reason } => bail!("there is no sandbox VM: {reason}"),
-                SandboxStatus::Starting if started.elapsed() > START_TIMEOUT => bail!("the sandbox VM does not start"),
+                SandboxStatus::Unavailable { reason } => bail!("there is no VM for this: {reason}"),
+                SandboxStatus::Starting if started.elapsed() > START_TIMEOUT => bail!("the VM does not start"),
                 SandboxStatus::Starting => tokio::time::sleep(POLL).await,
             }
         }
@@ -120,6 +131,6 @@ impl Client {
     /// A client that already knows its VM.
     pub fn connected(sup: Arc<Supervisor>, address: String, channel_key: &[u8; 32]) -> Self {
         let vm = Vm { number: 1, address, session: Session::from_secret(channel_key), calls: 0 };
-        Self { sup, job_id: "j".into(), vm: Some(vm), lost: None }
+        Self { sup, job_id: "j".into(), vm: Some(vm), lost: None, runner: None }
     }
 }
