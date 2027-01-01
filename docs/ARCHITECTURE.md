@@ -389,8 +389,8 @@ VMs, with GPT-6.2 Sol through a ChatGPT plan, including forks, merged pull reque
 Not yet done or not yet verified:
 
 * **Live transcripts** have not been tried with a real bucket and a real job.
-* **Reviewed changes** have not been used in a real job, and no runner VM has been started in a cloud. Tested are the rules, a
-  script run with local git, and, with a real Codex, the separation of the tools and the reviewer's verdicts on nine typical scripts.
+* **Reviewed changes** have been used in one small real job (2027-01-01, on Google Cloud), which started one runner VM. No
+  runner VM has been started on AWS. Otherwise tested are the rules, a script run with local git, and, with a real Codex, the separation of the tools and the reviewer's verdicts on nine typical scripts.
 * **Worker releases.** The GCE prototype boots with Secure Boot, a verified root, and encrypted
   scratch storage, and is public since 2026-12-27. Jobs boot it from another project than the one that
   holds it, but no other funder has used it yet.
@@ -399,7 +399,8 @@ Not yet done or not yet verified:
 * **Claude on Bedrock** has not been called live. The route (Messages API on `bedrock-runtime` with SigV4
   service `bedrock` and the `global.` inference profile) follows the AWS documentation, whose example
   for this path uses a bearer token.
-* **Workers on AWS** have not run a job yet.
+* **Workers on AWS** have run one small job (2026-12-27, on `m7i.xlarge` and `t8i.small`, with GPT-6.2 Sol through a ChatGPT
+  plan), with an earlier worker image. No job has run there on the current image.
 * **The access check** for a new model, and the fallback to an older one, are tested only with simulated answers.
 * **Other ways to pay for the model** (Anthropic API, OpenAI API, Bedrock, Vertex AI) have not been
   used in a live job.

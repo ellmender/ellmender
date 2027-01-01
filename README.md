@@ -141,7 +141,8 @@ far only its operator has funded jobs.
 
 * **Tested:** jobs on Google Cloud Shielded VMs, with GPT-6.2 Sol through a ChatGPT plan.
 * **Not tested yet:** all other ways to pay for the model.
-* **New:** jobs on AWS, only in the region us-east-1. None has run there yet.
+* **Barely tested:** jobs on AWS, only in the region us-east-1. One small job has run there, with an
+  earlier version of the worker image.
 
 The [architecture document](docs/ARCHITECTURE.md#status-and-open-work) lists the open work.
 
