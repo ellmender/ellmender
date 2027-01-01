@@ -10,6 +10,9 @@
 //! `finish`. If a job ends in any other way (deadline, budget, an error), the entries since the last
 //! acknowledgment are not published, only their number.
 //!
+//! Credentials that have a known form are removed from whatever is published (`credentials`), in case the
+//! model missed them.
+//!
 //! Until an entry is published, the model can take it back (`redact`): a tool may have returned
 //! private information. That also removes it from the model's own conversation, so the transcript
 //! remains a complete account of what the model acts on. By the invariant, a removed entry cannot
@@ -22,6 +25,7 @@ use ellmender_core::protocol::JobSpec;
 use ellmender_core::transcript;
 use serde_json::{json, Value};
 
+use crate::credentials::Credentials;
 use crate::live::Live;
 use crate::supervisor::Supervisor;
 
@@ -49,6 +53,8 @@ pub struct Journal {
     acknowledged: usize,
     /// A redaction was refused, so the unpublished entries contain something private.
     held: bool,
+    /// Those in any entry so far, also in entries that are not published.
+    credentials: Credentials,
     pub usage: Usage,
     /// Shows the funder every entry at once, whether or not it is published later.
     pub live: Option<Live>,
@@ -70,6 +76,7 @@ impl Journal {
             sent: 0,
             acknowledged: 0,
             held: false,
+            credentials: Credentials::default(),
             usage: Usage::default(),
             live: None,
         }
@@ -80,6 +87,7 @@ impl Journal {
         if let Some(live) = &self.live {
             live.push(&entry);
         }
+        self.credentials.learn(&entry);
         self.entries.push(entry);
         self.entries.len() - 1
     }
@@ -250,6 +258,11 @@ impl Journal {
         calls.filter(|b| !answered(&b["id"])).filter_map(|b| b["id"].as_str().map(str::to_owned)).collect()
     }
 
+    /// A text for publication elsewhere, without the credentials found so far.
+    pub fn without_credentials(&self, text: &str) -> Result<String> {
+        Ok(self.credentials.mask()?.text(text))
+    }
+
     /// Publish everything not yet published. Only for a call that acknowledges it, see above. When
     /// this returns `Ok`, it is on GitHub. On an error the entries that are not published stay
     /// unsent, and the next flush writes the same file.
@@ -260,10 +273,12 @@ impl Journal {
     /// Like `flush`, but only up to (excluding) the entry with this index.
     pub async fn flush_before(&mut self, sup: &Supervisor, end: usize) -> Result<()> {
         self.check_not_held()?;
+        let mask = self.credentials.mask()?;
         while self.sent < end {
             let part = self.sent + part_len(&self.entries[self.sent..end], MAX_PART_BYTES);
             let path = transcript::path(&self.dir, self.attempt, self.parts + 1);
-            let content = transcript::render(&self.usage, &self.entries[self.sent..part]);
+            let entries: Vec<Value> = self.entries[self.sent..part].iter().map(|e| mask.entry(e)).collect();
+            let content = transcript::render(&self.usage, &entries);
             let gh = sup.transcripts().await?;
             gh.create_file(&self.repo, &path, &content, &format!("job {}: transcript", self.job_id)).await.context("publishing the transcript")?;
             self.parts += 1;

@@ -982,7 +982,7 @@ mod flush_tests {
         journal.usage.output_tokens = 5;
 
         // Local work stays local ...
-        call(&mut tb, &sup, &mut journal, "write_file", json!({"path": "a", "content": "x"})).await.unwrap();
+        call(&mut tb, &sup, &mut journal, "write_file", json!({"path": "a", "content": "DB_PASSWORD=zebra-7731"})).await.unwrap();
         assert!(!journal.is_sent(0));
         // ... until a call with an external effect, which waits for the commit.
         let touch = json!({"command": "touch marker", "network": true});
@@ -992,6 +992,9 @@ mod flush_tests {
         assert!(!effect_happened);
         assert_eq!(report.usage.output_tokens, 5);
         assert_eq!(report.transcript.len(), 3, "write_file, its result, and the bash call");
+        assert_eq!(report.transcript[0]["content"][0]["input"]["content"], "DB_PASSWORD=[credential removed: password]");
+        assert_eq!(std::fs::read_to_string(work.join("a")).unwrap(), "DB_PASSWORD=zebra-7731", "the job itself is not affected");
+        assert_eq!(journal.without_credentials("It is zebra-7731.").unwrap(), "It is [credential removed: password].");
         assert_eq!(report.transcript[2]["content"][0]["input"]["command"], "touch marker");
         assert!(!journal.is_sent(3), "the result of the call follows with the next flush");
 

@@ -29,6 +29,7 @@ jsonwebtoken = "9"
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde"] }
 url = "2"
 regex = "1"
+aho-corasick = "1"
 clap = { version = "4", features = ["derive", "env"] }
 toml = "0.8"
 ciborium = "0.2"

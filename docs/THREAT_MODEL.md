@@ -70,8 +70,11 @@
   the hypervisor is used, by design. Funders and the operator already trust the provider.
 * The funder sees what a job reads, including what is redacted from the public transcript. Funders could see it anyway, by logging the
   requests in their LLM account. Jobs have access only to public repositories.
-* Private information that a job reads is kept out of the public transcript only if the model notices
-  it and calls `redact_info` before its next action outside the VMs or `finish`. A script of Codex's code
+* Credentials that a job reads are removed from the public transcript if they have a known form, such as an API key or
+  `password=…`. Passwords in sentences, encoded credentials, and values published before something showed what they are, can remain.
+  Other private information, such as personal data, is kept out only if the model notices
+  it and calls `redact_info` before its next action outside the VMs or `finish`. In tests with a made-up customer record it
+  usually did not. None of this applies to what the job itself writes to GitHub, such as commits and comments. A script of Codex's code
   mode can read something and act or finish without showing it to the model first. The LLM provider has
   seen it in any case.
 * Publishing account ids is a deliberate trade-off that funders consent to.

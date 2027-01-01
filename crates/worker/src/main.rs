@@ -8,6 +8,7 @@
 
 mod attestation;
 mod codex;
+mod credentials;
 mod journal;
 mod live;
 mod push;
@@ -411,5 +412,6 @@ async fn wrap_up(
 
 /// Tell the supervisor about usage and organization actions, after the transcript was published.
 async fn report(sup: &Supervisor, kind: ReportKind, journal: &Journal, org_actions: Vec<OrgAction>, summary: String) -> Result<ReportAck> {
+    let summary = journal.without_credentials(&summary)?;
     sup.report(Report { number: 0, kind, usage: journal.usage.clone(), org_actions, summary }).await
 }

@@ -19,6 +19,8 @@ hex.workspace = true
 rand.workspace = true
 libc = "0.2"
 toml.workspace = true
+regex.workspace = true
+aho-corasick.workspace = true
 time.workspace = true
 
 [dev-dependencies]

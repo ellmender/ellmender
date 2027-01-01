@@ -171,6 +171,11 @@
       other tool runs until a redaction succeeds. Where one turn has several calls, the results that the model has
       not seen yet are not published with it. Codex cannot forget a part of its conversation, so
       it is killed and a new one continues from a condensed record of what is left.
+    * **Credentials** of a known form are also removed without the model (`worker/src/credentials.rs`), by the
+      rules of [Gitleaks](https://github.com/gitleaks/gitleaks) and a few of our own. Each entry is searched when it is
+      added. What was found is replaced by `[credential removed: <rule>]` wherever it appears in parts of the
+      transcript published from then on, and in the job's summary. The model still sees the value, so here the public
+      transcript differs from what the model acts on, and says so at that place.
     * **The live transcript** (`core/src/live.rs`, `worker/src/live.rs`) is for the funder only: every
       entry, unredacted, at most 5 seconds later, up to a crash. The proxy uploads it to a bucket
       in the funder's Google Cloud project. The operator pays for neither the storage nor the traffic.

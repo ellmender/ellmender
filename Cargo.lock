@@ -685,6 +685,7 @@ dependencies = [
 name = "ellmender-worker"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "base64 0.22.1",
  "clap",
@@ -692,6 +693,7 @@ dependencies = [
  "hex",
  "libc",
  "rand 0.8.8",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
