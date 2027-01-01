@@ -4,6 +4,9 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "123456789012" }
+  }
   mock_data "aws_region" {
     defaults = { region = "us-east-1" }
   }
@@ -44,6 +47,21 @@ run "plan" {
   assert {
     condition     = startswith(aws_ssm_parameter.config.value, "public_url = \"https://abc.lambda-url.us-east-1.on.aws\"\n")
     error_message = "config must start with public_url"
+  }
+}
+
+# The mock provider makes up the documents' json, so this looks at their statements.
+run "services_assume_roles_only_for_this_account" {
+  command = apply
+  assert {
+    condition = alltrue([
+      for s in concat(data.aws_iam_policy_document.lambda_assume.statement, data.aws_iam_policy_document.scheduler_assume.statement) :
+      anytrue([
+        for c in s.condition :
+        c.test == "StringEquals" && c.variable == "aws:SourceAccount" && tolist(c.values) == tolist(["123456789012"])
+      ])
+    ])
+    error_message = "a service must not assume a role here on behalf of another account"
   }
 }
 
