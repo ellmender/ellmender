@@ -57,9 +57,10 @@ RUN printf 'MEASURED_BOOT_PLATFORM=aws\n' > /usr/lib/measured-boot-runner/platfo
 
 FROM guest-${PLATFORM} AS guest
 # One thread: how zstd splits its input must not depend on the machine.
+# No virtfs: dracut would add it only when the machine that builds the image is itself a QEMU VM.
 RUN kernel="$(find /lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n')" \
     && dracut --force --reproducible --compress "zstd -15 -q -T1" --no-hostonly --no-hostonly-cmdline --kver "$kernel" \
-        --add "systemd-veritysetup" --add-drivers "dm_verity $(cat /boot/runner-drivers)" \
+        --add "systemd-veritysetup" --omit "virtfs" --add-drivers "dm_verity $(cat /boot/runner-drivers)" \
         /boot/runner-initrd
 
 FROM --platform=$BUILDPLATFORM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS image-builder
