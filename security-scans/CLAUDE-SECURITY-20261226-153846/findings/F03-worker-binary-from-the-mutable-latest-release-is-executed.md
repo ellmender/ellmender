@@ -29,3 +29,18 @@ docs/THREAT_MODEL.md:19 could excuse this flaw. The scan took that into account 
 ```
 exec "$dir/ellmender-worker" "$@"
 ```
+
+## Human verdict
+
+- Verdict: false positive
+- By: felixhuttmann, 2027-01-01
+- Reason: The main flaw existed in the scanned commit and is fixed. Since `83e455a`, the supervisor's configuration lists
+  the worker programs by SHA-256, and the image measures what it runs into PCR 8. Since `f874c27`, that is the boot
+  script (`crates/core/src/worker-boot.sh`), which checks the worker's hash before it runs it. The supervisor sends a job
+  only to a VM whose PCR 8 shows the job's script or, for the previous images, the program's hash (`ensure_worker` in
+  `crates/core/src/attest.rs`). The main instance has accepted only measuring images since `327d72a`. So a new or changed
+  release has no effect until the operator lists its hash. The actions of the release job are pinned to commits since
+  `777de1d`. What remains is not a flaw but trust that the system needs: in the operator, in whoever can write to the
+  source repository or has the App key, and in the Rust toolchain and the dependencies that the build downloads. Nobody
+  gains anything from it who does not already have that trust.
+- Documented in: docs/THREAT_MODEL.md, "Adversaries and mitigations", the row about running a different worker program
