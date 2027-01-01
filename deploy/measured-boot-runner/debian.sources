@@ -1,0 +1,16 @@
+# Debian as it was at one moment, so that every build of the image installs the same packages. To take in updates,
+# change the date here, and SOURCE_DATE_EPOCH and the base images in the Dockerfile. apt checks the
+# signatures of the archive as always; only the expiry date of its index is ignored.
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian/20270101T120000Z
+Suites: trixie trixie-updates
+Components: main
+Check-Valid-Until: no
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian-security/20270101T120000Z
+Suites: trixie-security
+Components: main
+Check-Valid-Until: no
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp

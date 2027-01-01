@@ -38,8 +38,9 @@ It is general purpose, and anyone may use it. Nothing in it is specific to the e
 The script can extend PCR 8 itself once it has its evidence. Then nothing that runs later in the VM can get the same evidence again.
 
 Measurements of the published images: for AWS in [`images`](../terraform/worker-image-aws/images), for Google Cloud in the
-`reference_measurements` of the [main instance](../terraform/ellmender/config.toml). **Builds are not reproducible yet**: building
-the image yourself gives another PCR 4, so you have to trust us that the published one belongs to this recipe. Or publish your own.
+`reference_measurements` of the [main instance](../terraform/ellmender/config.toml).
+[Below](#where-a-published-image-comes-from) is how to check that they belong to this recipe. `measured-boot-runner-2` and older cannot be
+checked: they were built by hand, and every build was different.
 
 Both clouds' evidence says what booted, not that memory is encrypted: you trust the cloud provider, but not the owner of the account.
 
@@ -56,6 +57,35 @@ Both clouds' evidence says what booted, not that memory is encrypted: you trust 
 The owner can snapshot every disk. A script that needs space must encrypt it with a key that it makes up, and must not rely on
 disks to keep data unchanged: [`worker-boot.sh`](../../crates/core/src/worker-boot.sh) shows how, with plain dm-crypt and dm-verity.
 
+## Where a published image comes from
+
+You can check it in two ways, which complement each other.
+
+**Build provenance: who built it, from what.** The GitHub workflow [`worker-image.yml`](../../.github/workflows/worker-image.yml) builds the
+images when a tag `measured-boot-runner-<number>` is pushed, and publishes them as a release. GitHub signs for every file which workflow
+built it from which commit, and records the signature in a public log:
+
+```sh
+tag=measured-boot-runner-3
+gh release download $tag --repo ellmender/ellmender
+gh attestation verify measured-boot-runner-gcp.json --repo ellmender/ellmender \
+  --signer-workflow ellmender/ellmender/.github/workflows/worker-image.yml --source-ref refs/tags/$tag
+```
+
+The `.json` files matter most, because they contain the boot measurements. A running VM proves its PCR 4, 12 and 13, and the provenance
+says which commit gives these values. So nobody has to trust whoever imported the disk into a cloud, or the image that the cloud lists.
+
+**Reproducible builds: that the builder did nothing else.** The same commit gives the same files, byte for byte:
+
+```sh
+git checkout $tag && scripts/build-worker-image.sh gcp measured-boot-runner-gcp    # then compare target/worker-image/ with the release
+```
+
+The workflow itself builds each image on an amd64 and on an arm64 machine, and publishes nothing if they differ.
+
+GitHub runs the builder, so the provenance alone means trusting GitHub. An attested VM as the builder would not help: its own image would have
+to come from somewhere.
+
 ## Build and publish
 
 ```sh
@@ -64,15 +94,27 @@ scripts/measured-boot-test.sh                # tests the scripts with a software
 ```
 
 `Dockerfile` and `build-disk.sh` build the image for either cloud; only the attestation tool, the disk drivers and the platform
-file differ. Every build has other measurements, so a changed image needs a new name.
+file differ. Any change to them changes the measurements, and then the image needs a new name.
+
+To stay reproducible, nothing in the build may depend on when or where it runs:
+
+* `debian.sources` names one moment of snapshot.debian.org, and the `Dockerfile` pins the base images by digest, and `go.sum` the Go modules. **Updates, security updates included, come only by changing these**: the date in `debian.sources`, the same date as
+  `SOURCE_DATE_EPOCH`, and the digests.
+* `build-disk.sh` sets every timestamp, UUID, salt and file order.
+* The signing key is public ([`secure-boot-not-secret.pem`](secure-boot-not-secret.pem)). Google Cloud boots an image with Secure Boot only if
+  it is signed, and with a secret key nobody else could build the same image. So Secure Boot says nothing about what booted; PCR 4, 12 and 13
+  do. AWS boots without it.
+
+To publish, push the tag, and import the disks of the release:
 
 **AWS:** [`deploy/terraform/worker-image-aws`](../terraform/worker-image-aws/main.tf) publishes the image from an AWS account used only
 for that: it imports the disk, registers an AMI with UEFI and NitroTPM in each region, and makes it public. The steps are at the top of
-`main.tf`. `terraform output -raw supervisor_config` prints the AMI ids and measurements for the supervisor's configuration. The image
-boots without Secure Boot. The measurements are computed when it is built, by AWS's `nitro-tpm-pcr-compute`, and
-`scripts/test-aws-worker-image.sh` compares them with those of a real boot.
+`main.tf`. `terraform output -raw supervisor_config` prints the AMI ids and measurements for the supervisor's configuration.
+`scripts/test-aws-worker-image.sh` compares the measurements with those of a real boot.
 
-**Google Cloud:** the build gives an archive (`<name>.tar.gz`) and the public certificate for its signed kernel (`<name>.der`). The
-private key exists only during the build. `scripts/test-gcp-worker-image.sh` uploads the image, boots it, and prints the PCR 4 to
-pin. For the main instance, Terraform (`deploy/terraform/ellmender`) copies the image into the operator's project and makes the copy public
-(`roles/compute.imageUser` for `allAuthenticatedUsers`). The publisher pays only for storing it, about $0.03 a month.
+**Google Cloud:** the image is an archive (`.tar.gz`) with a certificate for Secure Boot (`.der`). `scripts/test-gcp-worker-image.sh` uploads the
+image, boots it, and compares the measurements. For the main instance, Terraform (`deploy/terraform/ellmender`) copies the image into the
+operator's project and makes the copy public (`roles/compute.imageUser` for `allAuthenticatedUsers`). The publisher pays only for storing the image, about $0.03 a month.
+
+`measure-uki.py` computes the measurements during the build, as AWS's `nitro-tpm-pcr-compute` does. For Google
+Cloud, they are those of a boot with Secure Boot on; without it, PCR 4 differs.

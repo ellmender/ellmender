@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Uploads a Google Cloud worker image that build-worker-image.sh built, as a private image, and boots it once without a
 # job. Checks that it measures the boot script, that this starts the worker, with Codex CLI, and that the worker gets a
-# quote. Prints the PCR4 to pin. The supervisor it calls does
+# quote. Compares the boot measurements with those in target/worker-image/<name>.json. The supervisor it calls does
 # not exist, so it then powers off. Takes a few minutes and costs about a cent. The VM and the uploaded file
 # are deleted at the end; the image stays. If it exists already, only boots it.
 # Usage: scripts/test-gcp-worker-image.sh <name> <project> <worker URL> [<zone>]
@@ -9,6 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 usage="usage: $0 <name> <project> <worker URL> [<zone>]"
 name=${1:?$usage} project=${2:?$usage} worker=${3:?$usage} zone=${4:-us-central1-a}
+about=target/worker-image/$name.json
+[[ -e $about ]] || { echo "No $about: build or download the image first" >&2; exit 1; }
 gc() { gcloud --quiet --project "$project" "$@"; }
 vm=$name-test-$RANDOM bucket=
 cleanup() {
@@ -54,4 +56,9 @@ line=$(grep -o 'attesting as proxy with .*' <<< "$console" | head -n 1) || { tai
 grep -o 'measured script:.*' <<< "$console" | head -n 1
 echo "$line"
 [[ $line == *"PCR8=$pcr8"* ]] || { echo "FAILED: PCR8 should be $pcr8" >&2; exit 1; }
-echo "OK: the image boots, measures the boot script, and the worker gets a quote."
+for pcr in 4 12 13; do
+  want=$(jq -r --arg pcr "$pcr" '.pcrs[$pcr]' "$about")
+  got=$(sed -nE "s/.*[^0-9]$pcr *: *0x([0-9A-Fa-f]{64})([^0-9A-Fa-f].*)?$/\1/p" <<< "$console" | head -n 1 | tr A-F a-f)
+  [[ $got == "$want" ]] || { echo "FAILED: PCR$pcr is '$got', expected $want" >&2; exit 1; }
+done
+echo "OK: the image boots, has the expected measurements, measures the boot script, and the worker gets a quote."

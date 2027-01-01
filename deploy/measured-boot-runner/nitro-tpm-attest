@@ -1,0 +1,86 @@
+#!/bin/sh
+# Prints the attestation document that the NitroTPM of an EC2 instance signs (COSE_Sign1, binary).
+#
+#   nitro-tpm-attest [--nonce <file>] [--user-data <file>] [--public-key <file>]    (up to 1024 bytes each)
+#
+# Does what the tool of that name in https://github.com/aws/NitroTPM-Tools does, with tpm2-tools, so that the image needs no
+# compiled program for it: writes the request into an NV index, has the vendor command TPM2_VENDOR_AWS_NSM_REQUEST replace it
+# with the response, and reads that. Nothing here has to be trusted: whoever gets the document checks its signature and nonce.
+# Exit code 75: the TPM refused. It may be busy, so it can be worth trying again.
+set -eu
+nonce='' user_data='' public_key=''
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || { echo "missing value of $1" >&2; exit 1; }
+  case $1 in
+    --nonce) nonce=$2 ;;
+    --user-data) user_data=$2 ;;
+    --public-key) public_key=$2 ;;
+    *) echo "unknown option $1" >&2; exit 1 ;;
+  esac
+  shift 2
+done
+
+umask 077
+dir=$(mktemp -d)
+index=
+cleanup() {
+  [ -z "$index" ] || tpm2_nvundefine -Q "$index" || true
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+
+# Writes bytes given as hex digits.
+bytes() {
+  for byte in $(printf %s "$1" | sed 's/../& /g'); do
+    # shellcheck disable=SC2059
+    printf "\\$(printf %03o "0x$byte")"
+  done
+}
+# A file as a CBOR byte string, or null without one.
+value() {
+  [ -n "$1" ] || { bytes f6; return; }
+  size=$(wc -c < "$1")
+  [ "$size" -le 1024 ] || { echo "$1 is longer than 1024 bytes" >&2; exit 1; }
+  bytes "59$(printf %04x "$size")"
+  cat "$1"
+}
+hex() { od -An -v -tx1 | tr -d ' \n'; }
+
+# {"Attestation": {"user_data": …, "nonce": …, "public_key": …}}
+{
+  bytes a16b; printf Attestation; bytes a3
+  bytes 69; printf user_data; value "$user_data"
+  bytes 65; printf nonce; value "$nonce"
+  bytes 6a; printf public_key; value "$public_key"
+} > "$dir/request"
+
+# The document takes up to 5 KB and repeats the values.
+size=$((5120 + $(wc -c < "$dir/request")))
+export TPM2TOOLS_TCTI=device:/dev/tpmrm0
+tpm2_nvdefine -C o -s "$size" -a 'authread|authwrite' > "$dir/defined" || exit 75
+index=$(sed -n 's/^nv-index: *//p' "$dir/defined")
+# It takes up to 2048 bytes at a time.
+offset=0
+split -b 2048 "$dir/request" "$dir/part."
+for part in "$dir"/part.*; do
+  tpm2_nvwrite -Q -C "$index" -i "$part" --offset "$offset" "$index" || exit 75
+  offset=$((offset + 2048))
+done
+
+# TPM_ST_SESSIONS, the size, the command, the index as authorization and as target, and an empty password.
+handle=$(printf %08x "$index")
+bytes "80020000001f20000001$handle${handle}00000009400000090000000000" > "$dir/command"
+# The kernel's resource manager may not know the command.
+for device in /dev/tpmrm0 /dev/tpm0; do
+  TPM2TOOLS_TCTI=device:$device tpm2_send -o "$dir/status" < "$dir/command" 2> "$dir/error" || continue
+  code=$(tail -c +7 "$dir/status" | head -c 4 | hex)
+  [ "$code" != 00000000 ] || break
+done
+[ "${code:-}" = 00000000 ] || { echo "the NitroTPM refused the request: ${code:-$(cat "$dir/error")}" >&2; exit 75; }
+
+# {"Attestation": {"document": <byte string with a length of two bytes>}}
+tpm2_nvread -C "$index" -s "$size" -o "$dir/response" "$index" || exit 75
+start=$(head -c 24 "$dir/response" | hex)
+[ "$start" = "a16b$(printf Attestation | hex)a168$(printf document | hex)59" ] || { echo "unexpected response: $start" >&2; exit 1; }
+length=$((0x$(tail -c +25 "$dir/response" | head -c 2 | hex)))
+tail -c +27 "$dir/response" | head -c "$length"

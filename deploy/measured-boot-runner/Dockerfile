@@ -2,32 +2,24 @@
 # stage contains the guest filesystem and the image assembly tools. Run the container with an output
 # directory at /out. Only the guest stages are amd64; everything else runs on the architecture of the builder,
 # which BuildKit sets as BUILDPLATFORM, and which Docker's older builder needs as a --build-arg.
+#
+# Every build must give the same image, on either architecture (README.md): base images are pinned by digest, Debian packages
+# by the date in debian.sources, Go modules by lock file.
 ARG PLATFORM=gcp
 ARG BUILDPLATFORM
+# The date in debian.sources. No file in the image is newer.
+ARG SOURCE_DATE_EPOCH=1798804800
 
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS gcp-quote
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 AS gcp-quote
 WORKDIR /src
 COPY deploy/measured-boot-runner/gcp-attest/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o /gcp-tpm-quote .
 
-# AWS's tools: nitro-tpm-attest runs in the guest, nitro-tpm-pcr-compute in the assembly stage.
-FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS nitro-tpm-tools
-ARG NITRO_TPM_TOOLS_COMMIT=cfb39eb2ff47e493f278e54768986ba79c5b2421
-RUN dpkg --add-architecture amd64 && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates cmake git gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libtss2-dev:amd64 make pkg-config \
-    && rustup target add x86_64-unknown-linux-gnu
-# v2.0.0
-RUN git init -q /src && cd /src && git fetch -q --depth 1 https://github.com/aws/NitroTPM-Tools "$NITRO_TPM_TOOLS_COMMIT" \
-    && git checkout -q FETCH_HEAD
-WORKDIR /src
-RUN cargo build --locked --release -p nitro-tpm-pcr-compute && cp target/release/nitro-tpm-pcr-compute /
-RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
-    PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
-    cargo build --locked --release --target x86_64-unknown-linux-gnu -p nitro-tpm-attest \
-    && x86_64-linux-gnu-strip -o /nitro-tpm-attest target/x86_64-unknown-linux-gnu/release/nitro-tpm-attest
-
 # Not debian:trixie, which the older builder would take for the architecture it already has.
-FROM --platform=linux/amd64 amd64/debian:trixie AS guest-common
+FROM --platform=linux/amd64 amd64/debian:trixie@sha256:d49218f74a1d260b8cf63b3b447797b425e4dbf44f401e617af31649e1d42532 AS guest-common
+ARG SOURCE_DATE_EPOCH
+ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+COPY deploy/measured-boot-runner/debian.sources /etc/apt/sources.list.d/debian.sources
 RUN test "$(dpkg --print-architecture)" = amd64
 RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
     && chmod 755 /usr/sbin/policy-rc.d \
@@ -59,25 +51,29 @@ RUN printf 'MEASURED_BOOT_PLATFORM=gcp\n' > /usr/lib/measured-boot-runner/platfo
     && echo 'virtio_pci virtio_scsi sd_mod' > /boot/runner-drivers
 
 FROM guest-common AS guest-aws
-COPY --from=nitro-tpm-tools /nitro-tpm-attest /usr/bin/nitro-tpm-attest
+COPY deploy/measured-boot-runner/nitro-tpm-attest /usr/bin/
 RUN printf 'MEASURED_BOOT_PLATFORM=aws\n' > /usr/lib/measured-boot-runner/platform.env \
     && echo 'nvme' > /boot/runner-drivers
 
 FROM guest-${PLATFORM} AS guest
+# One thread: how zstd splits its input must not depend on the machine.
 RUN kernel="$(find /lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n')" \
-    && dracut --force --no-hostonly --no-hostonly-cmdline --kver "$kernel" \
+    && dracut --force --reproducible --compress "zstd -15 -q -T1" --no-hostonly --no-hostonly-cmdline --kver "$kernel" \
         --add "systemd-veritysetup" --add-drivers "dm_verity $(cat /boot/runner-drivers)" \
         /boot/runner-initrd
 
-FROM --platform=$BUILDPLATFORM debian:trixie AS image-builder
+FROM --platform=$BUILDPLATFORM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS image-builder
 ARG PLATFORM
+ARG SOURCE_DATE_EPOCH
+COPY deploy/measured-boot-runner/debian.sources /etc/apt/sources.list.d/debian.sources
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        cryptsetup-bin dosfstools e2fsprogs gdisk mtools openssl qemu-utils sbsigntool systemd-ukify \
+        cryptsetup-bin dosfstools e2fsprogs faketime gdisk libarchive13t64 mtools openssl python3-pefile qemu-utils sbsigntool systemd-ukify \
     && apt-get clean \
     && find /var/lib/apt/lists -type f -delete
-COPY --from=nitro-tpm-tools /nitro-tpm-pcr-compute /usr/local/bin/
 COPY --from=guest / /guest
 COPY deploy/measured-boot-runner/build-disk.sh /usr/local/bin/build-disk
-ENV PLATFORM=$PLATFORM
+COPY deploy/measured-boot-runner/measure-uki.py /usr/local/bin/measure-uki
+COPY deploy/measured-boot-runner/secure-boot-not-secret.pem /usr/local/share/
+ENV PLATFORM=$PLATFORM SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 ENTRYPOINT ["/usr/local/bin/build-disk"]

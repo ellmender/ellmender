@@ -404,8 +404,9 @@ Not yet done or not yet verified:
 * **The access check** for a new model, and the fallback to an older one, are tested only with simulated answers.
 * **Other ways to pay for the model** (Anthropic API, OpenAI API, Bedrock, Vertex AI) have not been
   used in a live job.
-* **Reproducible builds** of the image, and publication of image ids and PCRs. Until then, one has to trust whoever built an image
-  that its PCR4 belongs to this recipe.
+* **A published image with build provenance.** The image is reproducible, and a GitHub workflow builds and signs it
+  (`deploy/measured-boot-runner/README.md`), but the images in use, up to `measured-boot-runner-2`, were built by hand. One has to trust
+  whoever built them that their PCR4 belongs to this recipe. The worker program is not reproducible either.
 * **The Lambda deployment** has not been applied to a real AWS account. The DynamoDB backend
   (hand-written JSON protocol and SigV4) is not tested against DynamoDB.
 * **Context management** for very long jobs (compaction) is not implemented. Jobs are bounded by

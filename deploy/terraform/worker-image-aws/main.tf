@@ -2,7 +2,8 @@
 # account for this alone. It runs no VMs and holds no secrets, and pays only for storing the image,
 # well under $1 a month.
 #
-#   ../../../scripts/build-worker-image.sh aws <name>      # e.g. measured-boot-runner-1; needs only Docker
+#   # Take the image from its GitHub release, or build it: the files are the same (deploy/measured-boot-runner/README.md).
+#   # The disk goes to target/worker-image/<name>.vmdk, its description to images/<name>.json, e.g. measured-boot-runner-3.
 #   terraform init && terraform apply                      # with credentials of the account (e.g. AWS_PROFILE)
 #   ../../../scripts/test-aws-worker-image.sh <name> <worker URL>   # boots it once and checks what it measures
 #   git add images terraform.tfstate                       # and commit

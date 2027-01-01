@@ -1,6 +1,7 @@
 /target
 *.key
 *.pem
+!deploy/measured-boot-runner/secure-boot-not-secret.pem
 secrets/
 supervisor.toml
 

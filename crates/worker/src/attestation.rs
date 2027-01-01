@@ -5,7 +5,7 @@ use base64::Engine;
 use ellmender_core::protocol::Evidence;
 use ellmender_core::vtpm::GceEvidence;
 
-/// AWS's NitroTPM attestation utility (package `aws-nitro-tpm-tools`), baked into the worker AMI.
+/// The image's tool for NitroTPM (deploy/measured-boot-runner), called like AWS's tool of that name.
 const NITRO_TPM_ATTEST: &str = "/usr/bin/nitro-tpm-attest";
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
