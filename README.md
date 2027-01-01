@@ -7,10 +7,10 @@
 > resist prompt injection, and the ellmender's own safeguards have not been tested well. Do not rely on
 > its releases without reviewing them yourself. See [Limitations](#limitations).
 
-Does a project you depend on need a maintainer? Mention `@ellmender` in an issue in its GitHub
-organization. It normally starts with a public fork there, and then does for everyone what a good
-maintainer would do: it fixes bugs and security issues, updates dependencies, reviews and merges
-contributions, and publishes releases.
+Does a project you depend on need a maintainer? Mention `@ellmender` in an issue in the
+[ellmender's own GitHub organization](https://github.com/ellmender). The ellmender normally starts with
+a public fork there, and then does for everyone what a good maintainer would do: it fixes bugs and
+security issues, updates dependencies, reviews and merges contributions, and publishes releases.
 
 Whoever wants the work done pays for it, directly from their own cloud and AI accounts. But **paying
 for the work does not give control over it**. Each job runs on machines in the payer's cloud account,
