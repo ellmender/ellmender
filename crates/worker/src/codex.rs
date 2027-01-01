@@ -722,9 +722,8 @@ mod tests {
     fn test_login() -> Value {
         let path = std::env::var("ELLMENDER_TEST_CODEX_AUTH").expect("ELLMENDER_TEST_CODEX_AUTH");
         let auth: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let claims = auth["tokens"]["access_token"].as_str().and_then(|t| t.split('.').nth(1)).expect("an access token");
-        let claims: Value = serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
-        assert!(claims["exp"].as_i64().unwrap() > now_unix() + 1800, "the login has expired: run `codex` once to refresh it, then try again");
+        let expires_at = ellmender_core::chatgpt::parse(&auth).unwrap().expires_at;
+        assert!(expires_at > now_unix() + 1800, "the login has expired: run `codex` once to refresh it, then try again");
         auth
     }
 
