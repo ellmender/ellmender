@@ -30,7 +30,7 @@ locals {
   region     = "us-central1"
   config     = file("${path.module}/config.toml")
   # The supervisor image digest (scripts/build-image.sh prints it).
-  image_digest = "sha256:12bbbdbf04bec26606bca4606e1e4e3c137cbd0c82d5124a9f24a70f92a637c4"
+  image_digest = "sha256:d931d5723312661146f65641886ec309096195a5194197f9990e2e984cfb769f"
 }
 
 provider "google" {
