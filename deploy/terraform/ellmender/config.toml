@@ -58,8 +58,8 @@ until = "2027-01-02T02:00:00Z"
 # and that the funder's account can use.
 [llm]
 models = ["claude-opus-5-6", "claude-opus-5-5", "gpt-6.2-sol"]
-# All providers of these models. Amazon Bedrock and Vertex AI have not been used in a live job, and the funding page
-# marks them as untested. New accounts there often have no access to these models or no quota.
+# All providers of these models. Only openai-chatgpt has been used in a live job; the funding page marks the others as
+# untested. New accounts at Amazon Bedrock and Vertex AI often have no access to these models or no quota.
 
 # PCR4 (the signed unified kernel image) of measured-boot-runner-2, read from a boot with
 # scripts/test-gcp-worker-image.sh. Then that of ellmender-worker-v9, for jobs that started before 2027-01-02: remove it.

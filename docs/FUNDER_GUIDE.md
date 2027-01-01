@@ -35,7 +35,7 @@ together with the grant.
 this supervisor's operator has chosen from it. When a better one comes out, your grant moves to it, within the
 same budget. The record of each job names its model.
 
-* *Claude, Anthropic API* (`anthropic-api`): an API key from the Claude Console. Use a workspace with a
+* *Claude, Anthropic API* (`anthropic-api`; untested): an API key from the Claude Console. Use a workspace with a
   spend limit.
 * *Claude or GPT, Amazon Bedrock* (`anthropic-bedrock`, `openai-bedrock`; untested): uses the AWS credentials below.
   Permission: `bedrock:InvokeModel*`. Requests go to `bedrock-runtime` in `us-east-1` with the model's global
@@ -44,7 +44,7 @@ same budget. The record of each job names its model.
   ([AWS documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)).
 * *Claude, Google Vertex AI* (`anthropic-vertex`; untested): uses the GCP service account below. Enable the Vertex AI
   API. Role: `roles/aiplatform.user`.
-* *GPT, OpenAI API* (`openai-api`): a Platform API key, billed at API prices (not a
+* *GPT, OpenAI API* (`openai-api`; untested): a Platform API key, billed at API prices (not a
   ChatGPT plan). Use a project with a budget limit.
 * *GPT, ChatGPT plan* (`openai-chatgpt`): upload Codex CLI's `~/.codex/auth.json` after
   `codex login` (ChatGPT sign-in, not an API key). The worker runs Codex CLI with that login in
