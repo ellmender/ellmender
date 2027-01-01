@@ -17,7 +17,8 @@ for the work does not give control over it**. Each job runs on machines in the p
 and gets write access to the code only after **remote attestation**: cryptographic proof, backed by
 the cloud provider, that the machine booted the ellmender's trusted system image, which gives even the
 owner of the account no way in. So anyone can fund the maintainer of a shared project, even a
-complete stranger, and everyone else can still trust what it publishes.
+complete stranger, and everyone else can still trust what it publishes, conditional on the LLM being
+trustworthy and resistant to prompt injection.
 
 ## Why
 
