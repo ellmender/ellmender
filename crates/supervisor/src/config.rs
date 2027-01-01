@@ -295,7 +295,7 @@ mod tests {
         // The commented-out attestation sections parse too.
         let uncommented = text.replace("# [gcp_attestation]", "[gcp_attestation]")
             .replace("# root_cert_sha256", "root_cert_sha256")
-            .replace("# reference_measurements = [ { \"4\" = \"<sha256 hex>\" } ]", "reference_measurements = [ { \"4\" = \"<sha256 hex>\" } ]");
+            .replace("# reference_measurements = [ { \"4\" = \"<sha256 hex>\"", "reference_measurements = [ { \"4\" = \"<sha256 hex>\"");
         let cfg: super::Config = toml::from_str(&uncommented).unwrap();
         assert_eq!(cfg.gcp_attestation.unwrap().reference_measurements.len(), 1);
     }
