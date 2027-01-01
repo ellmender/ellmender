@@ -133,7 +133,7 @@
      token. The proxy decides repository, branch and old commit. Pushes to a maintained
      repository's default branch, including force-pushes, are allowed: the ellmender maintains
      those repositories directly, and their history is kept in the audit logs (below), which the
-     ellmender cannot change.
+     ellmender cannot change. Only jobs with reviewed changes, which have `run_script` instead, need a pull request for that.
    * `github`: REST calls. Writes are allowed only under `/repos/<org>/<repo-in-scope>/…`, and
      never to repository settings. Direct writes to the default branch of a maintained repository
      (contents, git refs, merges) are allowed on the same terms, including merging pull requests

@@ -37,8 +37,8 @@ let v = self.sup.gh().await?.api(m, path, body.as_ref()).await?;
   agent's actions can be made trustworthy, or the idea of the ellmender is moot. The scan takes the refusal of
   `git_push` to push to a default branch for a security boundary that the `github` tool bypasses. It is not one:
   direct writes to the default branch of a maintained repository, forced ref updates, and merges of other people's
-  pull requests are intended (docs/ARCHITECTURE.md, step 9, the `git_push` and `github` bullets), although the code of
-  `git_push` still refuses the default branch. The limits are elsewhere. GitHub restricts the job's token to the job's
+  pull requests are intended (docs/ARCHITECTURE.md, step 9, the `git_push` and `github` bullets). `git_push` no
+  longer refuses the default branch either. The limits are elsewhere. GitHub restricts the job's token to the job's
   repositories, without administration permission (`worker_permissions` in `crates/core/src/github.rs`). Reserved
   repositories are not among them, and the token for the ellmender's own source cannot write contents
   (`source_permissions`). A job cannot rewrite the history of `audit` and `transcripts`. With `review_changes`, which

@@ -178,8 +178,8 @@ fn all_definitions() -> Value {
         },
         {
             "name": "git_push",
-            "description": "Push the checked-out commit (HEAD) of a clone made with git_clone to a branch of its repository on GitHub. Pushing to the default branch is not \
-                allowed: every change goes through a pull request (use the github tool to open, review and merge it).",
+            "description": "Push the checked-out commit (HEAD) of a clone made with git_clone to a branch of its repository on GitHub. This can also be \
+                the default branch. force replaces the branch even if it has commits that HEAD does not contain.",
             "input_schema": {"type": "object", "additionalProperties": false, "required": ["dir", "branch"], "properties": {
                 "dir": {"type": "string", "description": "The clone's directory in the workspace."},
                 "branch": {"type": "string"},
@@ -527,7 +527,8 @@ impl Toolbox {
         let gh = self.sup.gh().await?;
         let repo = gh.repo(&full).await?;
         let default = repo["default_branch"].as_str().unwrap_or("main");
-        ensure!(branch != default, "pushing to the default branch is not allowed; open a pull request instead");
+        // With reviewed changes, a script's commit gets there only by merging a pull request.
+        ensure!(self.review.is_none() || branch != default, "pushing to the default branch is not allowed; open a pull request instead");
         let old = match gh.get(&format!("/repos/{full}/git/ref/heads/{branch}")).await {
             Ok(v) => Some(v["object"]["sha"].as_str().context("commit of the branch")?.to_owned()),
             // 409: the repository is empty.
@@ -893,6 +894,33 @@ pub mod tests {
         for input in [json!({"repo": "foo", "branch": "b"}), json!({"repo": "audit", "branch": "b", "script": "x"}), json!({"repo": "foo", "branch": "../b", "script": "x"})] {
             assert!(t.gate(RUN_SCRIPT, &input, &mut usage).await.is_err(), "{input}");
         }
+    }
+
+    #[tokio::test]
+    async fn only_reviewed_changes_need_a_pull_request_to_reach_the_default_branch() {
+        use crate::supervisor::tests::{at, credentials, serve_json};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut t = tb();
+        t.sup = Arc::new(at(format!("http://{}", listener.local_addr().unwrap()), credentials(&["foo"], 3600)).0);
+        let input = json!({"branch": "trunk", "force": true});
+        let repo = || serve_json(&listener, |path, _| {
+            assert_eq!(path, "/repos/ellmender/foo");
+            json!({"default_branch": "trunk"})
+        });
+        let served = async {
+            repo().await;
+            serve_json(&listener, |path, _| {
+                assert_eq!(path, "/repos/ellmender/foo/git/ref/heads/trunk");
+                json!({"object": {"sha": A}})
+            })
+            .await;
+        };
+        let (_, target) = tokio::join!(served, t.push_target("ellmender/foo", &input));
+        let target = target.unwrap();
+        assert_eq!((target.branch.as_str(), target.old.as_deref(), target.force), ("trunk", Some(A), true));
+        t.review = reviewed("approve");
+        let (_, target) = tokio::join!(repo(), t.push_target("ellmender/foo", &input));
+        assert!(target.err().unwrap().to_string().contains("open a pull request"));
     }
 
     /// Commits of other people are visible under a repository too, so a release must name one of its default branch.
