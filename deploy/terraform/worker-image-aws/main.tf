@@ -4,7 +4,7 @@
 #
 #   ../../../scripts/build-worker-image.sh aws <name>      # e.g. ellmender-worker-1; needs only Docker
 #   terraform init && terraform apply                      # with credentials of the account (e.g. AWS_PROFILE)
-#   ../../../scripts/test-aws-worker-image.sh <name>       # boots it once and checks what it measures
+#   ../../../scripts/test-aws-worker-image.sh <name> <worker URL>   # boots it once and checks what it measures
 #   git add images terraform.tfstate                       # and commit
 #   terraform output -raw supervisor_config                # goes into the supervisor's config.toml
 #
@@ -124,6 +124,8 @@ resource "aws_ebs_snapshot_import" "home" {
     create = "90m"
   }
   lifecycle {
+    # AWS replaces it with its own. Without this, the next apply would delete and import every published image again.
+    ignore_changes = [description]
     postcondition {
       condition     = self.encrypted != true
       error_message = "The snapshot is encrypted, so its AMI cannot be public. Turn off \"EBS encryption by default\" in this account."
