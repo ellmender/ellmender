@@ -7,10 +7,11 @@
 > resist prompt injection, and the ellmender's own safeguards have not been tested well. Do not rely on
 > its releases without reviewing them yourself. See [Limitations](#limitations).
 
-Does a project you depend on need a maintainer? Mention `@ellmender` in an issue in the
-[ellmender's own GitHub organization](https://github.com/ellmender). The ellmender normally starts with
-a public fork there, and then does for everyone what a good maintainer would do: it fixes bugs and
-security issues, updates dependencies, reviews and merges contributions, and publishes releases.
+Does a project you depend on need a maintainer?
+[Start a discussion](https://github.com/orgs/ellmender/discussions/new?category=ideas) in the ellmender's own
+GitHub organization, and mention `@ellmender` in it. The ellmender normally starts with a public fork there, and
+then does for everyone what a good maintainer would do: it fixes bugs and security issues, updates
+dependencies, reviews and merges contributions, and publishes releases.
 
 Whoever wants the work done pays for it, directly from their own cloud and AI accounts. But **paying
 for the work does not give control over it**. Each job runs on machines in the payer's cloud account,
@@ -131,7 +132,7 @@ sequenceDiagram
 ## Using it
 
 * **To ask for work** on a project it already maintains, open an issue there. For a new project or a
-  fork, open one in [proposals](https://github.com/ellmender/proposals/issues/new). If nobody funds you yet, the
+  fork, [start a discussion](https://github.com/orgs/ellmender/discussions/new?category=ideas). If nobody funds you yet, the
   ellmender replies with a link to the funding page. If several people fund you, you can choose who pays with
   `@ellmender grant=<grant id>`.
 * **To fund work**, fill in the [funding page](https://ellmender-http-844372224211.us-central1.run.app/fund/).
