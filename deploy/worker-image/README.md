@@ -148,6 +148,8 @@ scratch_disk_gb = 100   # encrypted scratch disk of the sandbox VM (AWS: gp3, GC
 reference_measurements = [ { "4" = "<sha256 hex>" } ]
 ```
 
+`scripts/test-gcp-worker-image.sh` uploads the image, boots it, and prints its measurements.
+
 To get the reference measurements, boot the exact signed image once and read the quoted
 SHA-256 PCRs from the worker's `attesting as proxy with SHA-256 PCR4=… PCR7=… PCR8=… PCR11=…` line on the serial
 console (it is logged before the supervisor checks the quote, so a boot without a job works). Compare the readings with the boot measurements of the release artifact
