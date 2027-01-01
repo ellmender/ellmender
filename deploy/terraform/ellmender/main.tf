@@ -30,7 +30,7 @@ locals {
   region     = "us-central1"
   config     = file("${path.module}/config.toml")
   # The supervisor image digest (scripts/build-image.sh prints it).
-  image_digest = "sha256:e7f2be88f1fd8deb6e0be2467733b97a714e8efd49de9d83597125151d2bb27b"
+  image_digest = "sha256:12bbbdbf04bec26606bca4606e1e4e3c137cbd0c82d5124a9f24a70f92a637c4"
 }
 
 provider "google" {
@@ -116,6 +116,36 @@ resource "google_compute_image" "worker_v9" {
     ignore_changes = [shielded_instance_initial_state]
   }
   depends_on = [google_project_service.apis]
+}
+
+# General purpose: runs any script, after measuring it (deploy/measured-boot-runner). Copied from our funder project, like
+# the ones above.
+resource "google_compute_image" "measured_boot_runner_2" {
+  name              = "measured-boot-runner-2"
+  description       = "Runs the script in the metadata attribute measured-boot-script, after measuring it into PCR 8 of the vTPM. General purpose, no credentials. https://github.com/ellmender/ellmender/tree/master/deploy/measured-boot-runner"
+  source_image      = "projects/ellmender-workspace/global/images/measured-boot-runner-2"
+  storage_locations = ["us"]
+  guest_os_features {
+    type = "UEFI_COMPATIBLE"
+  }
+  shielded_instance_initial_state {
+    dbs {
+      content   = filebase64("${path.module}/measured-boot-runner-2.der")
+      file_type = "X509"
+    }
+  }
+  lifecycle {
+    prevent_destroy = true
+    # See above. The source may be deleted.
+    ignore_changes = [shielded_instance_initial_state]
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_compute_image_iam_member" "measured_boot_runner_2_public" {
+  image  = google_compute_image.measured_boot_runner_2.name
+  role   = "roles/compute.imageUser"
+  member = "allAuthenticatedUsers"
 }
 
 resource "google_compute_image_iam_member" "worker_v9_public" {

@@ -30,7 +30,7 @@ It is general purpose, and anyone may use it. Nothing in it is specific to the e
 
 1. The signature of the evidence, up to the cloud's key, and a fresh nonce.
 2. **PCR 4** is that of a published image. It covers the kernel, the initrd, the kernel command line and, through dm-verity, the
-   whole root file system. On AWS also that **PCR 12 and 13** are zero: systemd-stub measures additions to the command line,
+   whole root file system. **PCR 12 and 13** must be zero: systemd-stub measures additions to the command line,
    credentials and system extensions there, which the owner could put on a copy of the disk. PCR 7 alone is not enough: by default, Secure Boot on
    Google Cloud also accepts what Microsoft signed.
 3. **PCR 8** is `H(0…0 ‖ H(script))`, with the hash `H` of the bank. The console shows the values.

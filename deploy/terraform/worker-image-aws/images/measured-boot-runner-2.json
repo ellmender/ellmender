@@ -1,0 +1,10 @@
+{
+  "description": "Runs the script in the user data, after measuring it into PCR 8 of the NitroTPM. General purpose, no credentials. https://github.com/ellmender/ellmender/tree/master/deploy/measured-boot-runner",
+  "commit": "f874c270d030",
+  "disk_sha256": "dc14bdd78dc11c0ab1dfb46ace56e1bdc80a768db67e9758984308864c370549",
+  "pcrs": {
+    "4": "277e42048eae26227d8f39fd6cc0fd32bc94b6ca6bb2cdbf3a62b336e6cf97663c0a7b4f61f5f990e5e2ff2bc18ed5f0",
+    "12": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "13": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

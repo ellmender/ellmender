@@ -33,8 +33,8 @@ pub struct GcpTpmPolicy {
     /// first certificate of the chain the worker sends must match one of them.
     #[serde(default)]
     pub root_cert_sha256: Vec<String>,
-    /// Reference measurements of the published worker images, e.g. `{ "4" = "…" }` for a
-    /// unified kernel image whose command line pins the dm-verity root hash. PCR7 alone is not
+    /// Reference measurements of the published worker images, e.g. `{ "4" = "…", "12" = "0…", "13" = "0…" }` for a
+    /// unified kernel image whose command line pins the dm-verity root hash, and nothing added to it on the EFI partition. PCR7 alone is not
     /// enough on GCE: the default Secure Boot database trusts every Microsoft-signed shim.
     pub reference_measurements: Vec<BTreeMap<String, String>>,
 }

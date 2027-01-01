@@ -49,12 +49,12 @@ aws_proxy_instance_type = "t8i.small"
 # Google's vTPM CA and the reference measurements of the published GCE worker image.
 # [gcp_attestation]
 # root_cert_sha256 = ["<sha256 hex>"]
-# reference_measurements = [ { "4" = "<sha256 hex>" } ]
+# reference_measurements = [ { "4" = "<sha256 hex>", "12" = "<64 zeros>", "13" = "<64 zeros>" } ]
 
 # Reference measurements of the published worker AMIs (NitroTPM). The AWS Nitro root certificate
 # fingerprint is built in.
 # [aws_attestation]
-# reference_measurements = [ { "4" = "<sha384 hex>", "12" = "<sha384 hex>" } ]
+# reference_measurements = [ { "4" = "<sha384 hex>", "12" = "<96 zeros>", "13" = "<96 zeros>" } ]
 
 # The models that jobs use, best first. Funders choose only a provider; each job uses the first of
 # these that its provider serves and that the funder's account can use. Models this release knows:

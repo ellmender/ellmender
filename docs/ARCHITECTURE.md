@@ -87,7 +87,8 @@
    * GCP (`vtpm.rs`): a TPM2 quote over PCRs 0–15 with the nonce as `extraData`, signed by the
      vTPM's attestation key. The supervisor fetches the signing key from Compute Engine for
      the expected project, zone, and instance name. It verifies the signature and nonce, checks
-     that the reported PCRs match the quote, and requires an approved PCR4 or PCR11 measurement.
+     that the reported PCRs match the quote, and requires the PCRs of a published image: PCR4, and zeros in
+     PCR12 and PCR13, where systemd-stub measures what someone adds to the kernel command line, credentials or system extensions.
    * AWS (`attest.rs`): the NitroTPM attestation document (`nitro-tpm-attest`). The supervisor checks the
      COSE_Sign1 ES384 signature, the certificate chain to the AWS Nitro root (fingerprint built
      in), freshness, the nonce, the worker key (in `user_data`), that `module_id` names the
