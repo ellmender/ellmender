@@ -7,10 +7,10 @@
 > resist prompt injection, and the ellmender's own safeguards have not been tested well. Do not rely on
 > its releases without reviewing them yourself. See [Limitations](#limitations).
 
-Mention `@ellmender` in a GitHub issue, and it does what a good maintainer would do: it fixes bugs
-and security issues, updates dependencies, reviews and merges contributions, and publishes
-releases. If a project you depend on has been abandoned, it can fork the project and keep the fork
-alive for everyone.
+Does a project you depend on need a maintainer? Mention `@ellmender` in an issue in its GitHub
+organization. It normally starts with a public fork there, and then does for everyone what a good
+maintainer would do: it fixes bugs and security issues, updates dependencies, reviews and merges
+contributions, and publishes releases.
 
 Whoever wants the work done pays for it, directly from their own cloud and AI accounts. But **paying
 for the work does not give control over it**. Each job runs on machines in the payer's cloud account,
@@ -62,12 +62,19 @@ The proof comes from a virtual TPM, a security chip that the cloud provider emul
 
 These are features of ordinary virtual machines, so jobs also run on small, cheap ones.
 
-Funders cannot tamper with the AI model either. They choose a provider, and the ellmender uses the
-best model it can get there, currently Claude Opus 5.6 or GPT-6.2 Sol. Models are reached only at their official providers.
+Funders cannot tamper with the AI model either. The model takes all the decisions, so a funder who
+could supply their own endpoint could simply answer in its place. That is why models are reached only
+at their official providers. Funders choose a provider, and the ellmender uses the best model it can
+get there, currently Claude Opus 5.6 or GPT-6.2 Sol.
 
 Each job uses two attested machines. The **trusted proxy** runs the agent and holds the credentials. The
 **worker VM** builds and tests the project's code, which may be hostile, and never sees a credential:
 not for GitHub, not for the cloud, and not for the AI model.
+
+A second AI, the **reviewer**, has to approve every change to a project before it is made. It sees only
+its instructions and the change that the first AI proposes, never the issue or the project's existing
+code. So hidden instructions in those cannot reach it directly. An approved change is then carried out
+on a third, fresh machine, which also holds no credentials.
 
 ## How it works
 
@@ -135,9 +142,10 @@ sequenceDiagram
 
 ## Status
 
-This is a proof of concept. It has done real work, such as
-[forking a Python library to release a security fix](https://github.com/ellmender/proposals/issues/3), but so
-far only its operator has funded jobs.
+This is a proof of concept. It has done real work, such as forking the Python library numexpr
+([transcript](https://ellmender.github.io/ellmender/?job=jobs/2026/12/1797804638-17b12838f327)) and publishing
+the fork as [ellmender-numexpr](https://pypi.org/project/ellmender-numexpr/), but so far only its operator has
+funded jobs.
 
 * **Tested:** jobs on Google Cloud Shielded VMs, with GPT-6.2 Sol through a ChatGPT plan.
 * **Not tested yet:** all other ways to pay for the model.
@@ -153,8 +161,12 @@ The [architecture document](docs/ARCHITECTURE.md#status-and-open-work) lists the
   can read the credentials that funders submit. Use a dedicated account with a spending limit.
 * **The AI can be manipulated.** It reads issues, code and command output that anyone may have written,
   and hidden instructions in them (prompt injection) could make it publish something harmful.
-  Attestation does not protect against this.
+  Attestation does not protect against this. The reviewer makes it harder, but not impossible: it is the
+  same model, with the same blind spots.
 * **The AI can make mistakes.** Attestation proves where a change was made, not that it is good.
+* **Its long-term judgment is unproven.** It remembers nothing between jobs except what it wrote down.
+  Whether that is enough to keep a project on course for years is an open question.
+* **An AI wrote the ellmender too.** All of its code was written by Claude, and its operator has not read it.
 * **Everything is public.** The ellmender works only on public repositories, and is not a place to
   report undisclosed vulnerabilities.
 * **Free software only.** It forks only projects under a recognized free-software license.
