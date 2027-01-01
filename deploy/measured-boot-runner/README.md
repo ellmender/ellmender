@@ -102,7 +102,8 @@ To stay reproducible, nothing in the build may depend on when or where it runs:
   `SOURCE_DATE_EPOCH`, and the digests.
 * `build-disk.sh` sets every timestamp, UUID, salt and file order.
 * The signing key is public ([`secure-boot-not-secret.pem`](secure-boot-not-secret.pem)). Google Cloud boots an image with Secure Boot only if
-  it is signed, and with a secret key nobody else could build the same image. So Secure Boot says nothing about what booted; PCR 4, 12 and 13
+  it is signed. PCR 4 leaves the signature out, but the disk contains it: with a secret key, others could rebuild only the measurements, not
+  the same file. So Secure Boot says nothing about what booted; PCR 4, 12 and 13
   do. AWS boots without it.
 
 To publish, push the tag, and import the disks of the release:
