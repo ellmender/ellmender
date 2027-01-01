@@ -1,6 +1,5 @@
 # Builds the worker and publishes it as a GitHub release. That alone changes nothing: worker VMs run the
 # programs that the supervisor's configuration lists by SHA-256 ([[worker.programs]], docs/OPERATOR_GUIDE.md).
-# Not marked as the latest release: images before ellmender-worker-v9 run that one, whatever the supervisor says.
 # Start it by pushing a tag `worker-v<version>`.
 name: worker-release
 on:
@@ -28,7 +27,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --latest=false --verify-tag \
+          gh release create "$GITHUB_REF_NAME" --latest=true --verify-tag \
             --title "Worker ${GITHUB_REF_NAME#worker-v}" \
             --notes "Worker program for commit ${GITHUB_SHA}, SHA-256 $(cut -d' ' -f1 ellmender-worker-x86_64-linux.sha256). VMs run it once the supervisor lists it." \
             ellmender-worker-x86_64-linux ellmender-worker-x86_64-linux.sha256
