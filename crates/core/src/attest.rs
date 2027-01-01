@@ -101,11 +101,14 @@ impl AwsTpmPolicy {
 ///
 /// Binding: the worker requests the document with `nonce = binding_nonce(…)` and
 /// `user_data = worker_pk`. (`public_key` is not used: the AWS tooling accepts only RSA keys there.)
+/// The hypervisor names the instance in `module_id`, as `<instance id>-tpm<number>`. It must be
+/// `expected_instance`: anyone can boot the public AMI, with any job's id in its user data.
 pub fn verify_nitrotpm_document(
     doc: &[u8],
     policy: &AwsTpmPolicy,
     expected_nonce: &[u8; 32],
     expected_worker_pk: &[u8; 32],
+    expected_instance: &str,
     worker_sha256: &str,
     now_unix: i64,
 ) -> Result<AttestedWorker> {
@@ -185,6 +188,11 @@ pub fn verify_nitrotpm_document(
     // Bindings.
     ensure!(bytes("nonce")? == expected_nonce, "attestation nonce does not bind this job");
     ensure!(bytes("user_data")? == expected_worker_pk, "attestation does not carry the worker key");
+    let module = get("module_id").and_then(|v| v.as_text()).context("payload lacks module_id")?;
+    ensure!(
+        module.split_once("-tpm").is_some_and(|(instance, _)| instance == expected_instance),
+        "attestation is from {module}, not from the instance launched for this job ({expected_instance})"
+    );
 
     // Measurements.
     let pcrs: std::collections::BTreeMap<u64, String> = get("nitrotpm_pcrs")
@@ -235,7 +243,7 @@ mod tests {
     #[test]
     fn nitrotpm_rejects_garbage() {
         let p = AwsTpmPolicy::new(vec![]);
-        assert!(verify_nitrotpm_document(b"\x01\x02", &p, &[0; 32], &[0; 32], WORKER, 0).is_err());
+        assert!(verify_nitrotpm_document(b"\x01\x02", &p, &[0; 32], &[0; 32], "i-0", WORKER, 0).is_err());
     }
 }
 
@@ -298,6 +306,8 @@ mod nitrotpm_tests {
         Pki { root, inter, leaf, leaf_key }
     }
 
+    const INSTANCE: &str = "i-0c321c50290dea378";
+
     fn document(pki: &Pki, nonce: &[u8], user_data: &[u8], pcr4: u8, now: i64) -> Vec<u8> {
         document_with(pki, nonce, user_data, pcr4, &worker_pcr::<sha2::Sha384>(WORKER), now)
     }
@@ -307,7 +317,7 @@ mod nitrotpm_tests {
             [(4u8, pcr4), (7, 7), (12, 12)].iter().map(|(i, b)| (Value::from(*i as u64), Value::Bytes(vec![*b; 48]))).collect();
         pcrs.push((Value::from(8u64), Value::Bytes(hex::decode(pcr8).unwrap())));
         let payload = Value::Map(vec![
-            (Value::Text("module_id".into()), Value::Text("i-0123".into())),
+            (Value::Text("module_id".into()), Value::Text(format!("{INSTANCE}-tpm0000000000000000"))),
             (Value::Text("timestamp".into()), Value::from((now * 1000) as u64)),
             (Value::Text("digest".into()), Value::Text("SHA384".into())),
             (Value::Text("nitrotpm_pcrs".into()), Value::Map(pcrs)),
@@ -356,7 +366,7 @@ mod nitrotpm_tests {
         let now = crate::now_unix();
         let (nonce, pk) = ([1u8; 32], [2u8; 32]);
         let doc = document(&pki, &nonce, &pk, 4, now);
-        let w = verify_nitrotpm_document(&doc, &policy(&pki), &nonce, &pk, WORKER, now).unwrap();
+        let w = verify_nitrotpm_document(&doc, &policy(&pki), &nonce, &pk, INSTANCE, WORKER, now).unwrap();
         assert_eq!(w.platform, "aws-nitrotpm");
         assert!(w.measurement.contains("pcr4="));
     }
@@ -368,27 +378,31 @@ mod nitrotpm_tests {
         let (nonce, pk) = ([1u8; 32], [2u8; 32]);
         let p = policy(&pki);
         let doc = document(&pki, &nonce, &pk, 4, now);
-        assert!(verify_nitrotpm_document(&doc, &p, &[9; 32], &pk, WORKER, now).is_err(), "nonce");
-        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &[9; 32], WORKER, now).is_err(), "worker key");
-        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &pk, WORKER, now + 3600).is_err(), "stale");
+        assert!(verify_nitrotpm_document(&doc, &p, &[9; 32], &pk, INSTANCE, WORKER, now).is_err(), "nonce");
+        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &[9; 32], INSTANCE, WORKER, now).is_err(), "worker key");
+        assert!(verify_nitrotpm_document(&doc, &p, &nonce, &pk, INSTANCE, WORKER, now + 3600).is_err(), "stale");
+        for other in ["i-0c321c50290dea379", "i-0c321c50290dea37", ""] {
+            let e = verify_nitrotpm_document(&doc, &p, &nonce, &pk, other, WORKER, now).unwrap_err();
+            assert!(e.to_string().contains("not from the instance"), "{e}");
+        }
         let other_ami = document(&pki, &nonce, &pk, 5, now);
-        assert!(verify_nitrotpm_document(&other_ami, &p, &nonce, &pk, WORKER, now).is_err(), "unpublished AMI");
+        assert!(verify_nitrotpm_document(&other_ami, &p, &nonce, &pk, INSTANCE, WORKER, now).is_err(), "unpublished AMI");
         for pcr8 in ["0".repeat(96), "1".repeat(96), worker_pcr::<sha2::Sha384>(&"b".repeat(64))] {
             let other = document_with(&pki, &nonce, &pk, 4, &pcr8, now);
-            let e = verify_nitrotpm_document(&other, &p, &nonce, &pk, WORKER, now).unwrap_err();
+            let e = verify_nitrotpm_document(&other, &p, &nonce, &pk, INSTANCE, WORKER, now).unwrap_err();
             assert!(e.to_string().contains("another worker program"), "{e}");
         }
         let mut wrong_root = p.clone();
         wrong_root.root_cert_sha256 = AWS_NITRO_ROOT_G1_SHA256.into();
-        assert!(verify_nitrotpm_document(&doc, &wrong_root, &nonce, &pk, WORKER, now).is_err(), "root pin");
+        assert!(verify_nitrotpm_document(&doc, &wrong_root, &nonce, &pk, INSTANCE, WORKER, now).is_err(), "root pin");
         let mut tampered = doc.clone();
         let n = tampered.len();
         tampered[n - 1] ^= 1;
-        assert!(verify_nitrotpm_document(&tampered, &p, &nonce, &pk, WORKER, now).is_err(), "signature");
+        assert!(verify_nitrotpm_document(&tampered, &p, &nonce, &pk, INSTANCE, WORKER, now).is_err(), "signature");
         // A chain signed by a different PKI with the pinned root swapped in must fail.
         let evil = pki_with_foreign_leaf(&pki);
         let forged = document(&evil, &nonce, &pk, 4, now);
-        assert!(verify_nitrotpm_document(&forged, &p, &nonce, &pk, WORKER, now).is_err(), "foreign leaf");
+        assert!(verify_nitrotpm_document(&forged, &p, &nonce, &pk, INSTANCE, WORKER, now).is_err(), "foreign leaf");
     }
 
     fn pki_with_foreign_leaf(real: &Pki) -> Pki {

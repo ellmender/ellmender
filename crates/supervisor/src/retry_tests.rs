@@ -247,6 +247,52 @@ async fn only_the_same_proxy_can_attest_again() {
     assert_eq!(hello(&s, &id, &key).await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// Anyone can boot the public AMI with a job's id, so the evidence must name the launched instance.
+#[tokio::test]
+async fn an_aws_worker_must_wait_until_its_instance_is_known() {
+    use ellmender_core::compute::InstanceHandle;
+    let mut s = setup().await;
+    let program = serde_json::json!({"version": "1", "url": "https://example.com/w", "sha256": "a".repeat(64)});
+    let program: ellmender_core::compute::WorkerProgram = serde_json::from_value(program).unwrap();
+    let cfg = &mut Arc::get_mut(&mut s.state).unwrap().cfg;
+    cfg.aws_attestation = Some(serde_json::from_value(serde_json::json!({"reference_measurements": []})).unwrap());
+    cfg.worker.programs = vec![program.clone()];
+    run_queued(&s.state, mention(&s.state), None).await.unwrap();
+    let id = jobs::list(&s.state).await.unwrap()[0].id.clone();
+    let aws = |id: &str| Some(InstanceHandle::Aws { region: "us-east-1".into(), instance_id: id.into() });
+    let gcp = Some(InstanceHandle::Gcp { project: "p".into(), zone: "z".into(), name: "n".into() });
+    for (role, own, other, status, message) in [
+        // The other role's VM does not count. Without a record yet, the worker is asked to try again.
+        (Role::Proxy, None, aws("i-2"), StatusCode::SERVICE_UNAVAILABLE, "not recorded yet"),
+        (Role::Sandbox, None, aws("i-1"), StatusCode::SERVICE_UNAVAILABLE, "not recorded yet"),
+        (Role::Proxy, gcp, None, StatusCode::FORBIDDEN, "not on AWS"),
+        // Once it is known, the document is looked at.
+        (Role::Proxy, aws("i-1"), None, StatusCode::FORBIDDEN, "CBOR"),
+        (Role::Sandbox, aws("i-2"), None, StatusCode::FORBIDDEN, "CBOR"),
+    ] {
+        jobs::update(&s.state, &id, |j| {
+            j.secret.compute = ellmender_core::policy::ComputeChoice::Aws;
+            j.worker = Some(program.clone());
+            (j.instance, j.sandbox.instance) =
+                if role == Role::Proxy { (own.clone(), other.clone()) } else { (other.clone(), own.clone()) };
+            true
+        })
+        .await
+        .unwrap();
+        let hello = Hello {
+            job_id: id.clone(),
+            role,
+            address: Some("10.0.0.3:7411".into()),
+            worker_pk: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(WorkerKey::generate().public()),
+            evidence: Evidence::AwsNitroTpm { document: String::new() },
+            constitution_sha256: String::new(),
+            reviewer_prompt_sha256: String::new(),
+        };
+        let e = worker_api::hello(State(s.state.clone()), Json(hello)).await.err().unwrap();
+        assert!(e.0 == status && e.1.contains(message), "{}: {e:?}", role.name());
+    }
+}
+
 #[tokio::test]
 async fn runner_vms_exist_only_when_asked_for() {
     use ellmender_core::protocol::{RunnerReply, RunnerRequest, SandboxStatus, SealedRequest};

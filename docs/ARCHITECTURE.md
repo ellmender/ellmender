@@ -87,8 +87,9 @@
      that the reported PCRs match the quote, and requires an approved PCR4 or PCR11 measurement.
    * AWS (`attest.rs`): the NitroTPM attestation document (`nitro-tpm-attest`). The supervisor checks the
      COSE_Sign1 ES384 signature, the certificate chain to the AWS Nitro root (fingerprint built
-     in), freshness, the nonce, the worker key (in `user_data`), and the TPM PCRs against the
-     published reference measurements of the worker AMI (PCR4 + PCR12, or PCR7).
+     in), freshness, the nonce, the worker key (in `user_data`), that `module_id` names the
+     instance it launched for this job and role, and the TPM PCRs against the published
+     reference measurements of the worker AMI (PCR4 + PCR12, or PCR7).
 
    Exactly one VM can attest per role and attempt. The supervisor requires PCR 8 to show
    exactly the job's worker program, which must still be in the list. As soon as a VM has its evidence, and before it talks to

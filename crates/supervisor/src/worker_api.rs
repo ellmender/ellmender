@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use ellmender_core::attest;
-use ellmender_core::compute::{instance_name, Role};
+use ellmender_core::compute::{instance_name, InstanceHandle, Role};
 use ellmender_core::github::App;
 use ellmender_core::llm::LlmAccess;
 use ellmender_core::policy::ComputeChoice;
@@ -42,6 +42,21 @@ const REPORT_SECS: i64 = 130;
 
 pub async fn hello(State(state): State<Arc<AppState>>, Json(req): Json<Hello>) -> ApiResult<HelloResponse> {
     hello_inner(&state, req).await.map(Json).map_err(reject)
+}
+
+/// The id of the job's current EC2 instance of that role. It is recorded only after the launch, so
+/// the VM may ask before that: this error is not [`Refused`], and the worker tries again.
+fn aws_instance(job: &Job, role: Role) -> Result<&str> {
+    let instance = match role {
+        Role::Proxy => &job.instance,
+        Role::Sandbox => &job.sandbox.instance,
+        Role::Runner => &job.runner.instance,
+    };
+    match instance {
+        Some(InstanceHandle::Aws { instance_id, .. }) => Ok(instance_id),
+        Some(InstanceHandle::Gcp { .. }) => Err(anyhow!("the job's {} VM is not on AWS", role.name()).context(Refused)),
+        None => Err(anyhow!("the launch of the job's {} VM is not recorded yet", role.name())),
+    }
 }
 
 async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse> {
@@ -84,7 +99,9 @@ async fn hello_inner(state: &Arc<AppState>, req: Hello) -> Result<HelloResponse>
         Evidence::AwsNitroTpm { document } => {
             ensure!(job.secret.compute == ComputeChoice::Aws, anyhow!("job runs on GCP").context(Refused));
             let policy = state.cfg.aws_attestation.as_ref().context("AWS attestation is not configured")?;
-            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, program()?, now_unix()).context(Refused)?
+            // The VM must be the instance that was launched for this job and role.
+            let instance = aws_instance(&job, req.role)?;
+            attest::verify_nitrotpm_document(&base64_url(document)?, policy, &nonce, &worker_pk, instance, program()?, now_unix()).context(Refused)?
         }
         Evidence::InsecureDev => {
             ensure!(state.cfg.insecure_dev_mode, anyhow!("unattested workers are not accepted").context(Refused));
