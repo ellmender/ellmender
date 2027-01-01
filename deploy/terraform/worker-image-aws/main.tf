@@ -173,6 +173,10 @@ resource "aws_ami" "worker" {
     delete_on_termination = true
   }
   tags = { Name = each.value.image }
+  lifecycle {
+    # AWS sets it for public images, two years ahead, and does not allow removing it.
+    ignore_changes = [deprecation_time]
+  }
 }
 
 # Accounts refuse public AMIs by default.
