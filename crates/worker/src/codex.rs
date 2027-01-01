@@ -988,8 +988,8 @@ mod flush_tests {
 
         // Local work stays local ...
         call(&mut tb, &sup, &mut journal, "write_file", json!({"path": "a", "content": "DB_PASSWORD=zebra-7731"})).await.unwrap();
-        // ... also with network access, as the sandbox has no credentials ...
-        call(&mut tb, &sup, &mut journal, "bash", json!({"command": "true", "network": true})).await.unwrap();
+        // ... and so do commands, as the sandbox has no credentials ...
+        call(&mut tb, &sup, &mut journal, "bash", json!({"command": "true"})).await.unwrap();
         assert!(!journal.is_sent(0));
         // ... until a change on GitHub, which waits for the commit.
         let issue = json!({"method": "POST", "path": "/repos/ellmender/foo/issues", "body": {"title": "marker"}});

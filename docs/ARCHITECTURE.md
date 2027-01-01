@@ -126,8 +126,8 @@
    * `bash`, `read_file`, `write_file`, `git_clone`: executed on the sandbox VM
      (`worker/src/sandbox`). Calls and replies are sealed with the channel key and numbered, so
      the funder, who controls the network between the VMs, can neither forge nor replay them.
-     Commands run as root in their own process namespace, by default with only a loopback network.
-     The VM is the boundary, not these namespaces.
+     Commands run as root in their own process namespace, with network access.
+     The VM is the boundary, not this namespace.
    * `git_push`: the sandbox VM packs the commits that GitHub lacks, and the proxy sends the pack
      to GitHub itself, speaking git's push protocol (`push.rs`). It never runs git on anything
      from the sandbox, so configuration and hooks of a hostile clone have no effect next to the
@@ -162,7 +162,7 @@
       note gives only the number of entries since the last confirmation. The transcript goes
       to GitHub directly, not through the supervisor. A proxy that crashes loses the transcript and
       usage since its last flush, but nothing it did with its credentials. Commands on the sandbox
-      VM publish nothing, also with network access: that VM has no credentials. The attested worker
+      VM publish nothing, although they have network access: that VM has no credentials. The attested worker
       enforces this order, not the supervisor. `viewer/` shows a job's record, transcript and
       result in the browser, read directly from GitHub. It finds the parts by trying their names
       in order, so it also works for running and crashed jobs.

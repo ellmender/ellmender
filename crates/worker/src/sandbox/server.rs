@@ -1,9 +1,8 @@
 //! The sandbox VM: executes calls from the job's proxy.
 //!
 //! The VM is the security boundary, so commands run as root and without further confinement. They
-//! get their own process namespace, so that nothing they start outlives the call, and unless
-//! asked for, no network: that keeps honest builds and tests from downloading things unnoticed. It
-//! does not stop hostile code, which has nothing to steal here.
+//! get their own process namespace, so that nothing they start outlives the call. They have network
+//! access: hostile code has nothing to steal here.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -90,7 +89,7 @@ impl Server {
     async fn run(&self, call: Call) -> Result<Output> {
         match call {
             Call::Ping => Ok(Output::default()),
-            Call::Bash { command, cwd, timeout_secs, network } => self.bash(&command, &cwd, timeout_secs, network).await.map(Into::into),
+            Call::Bash { command, cwd, timeout_secs } => self.bash(&command, &cwd, timeout_secs).await.map(Into::into),
             Call::ReadFile { path, offset, limit } => {
                 let text = tokio::fs::read_to_string(self.resolve(&path)?).await?;
                 let lines: Vec<String> =
@@ -130,14 +129,10 @@ impl Server {
         c
     }
 
-    async fn bash(&self, command: &str, cwd: &str, timeout_secs: u64, network: bool) -> Result<String> {
+    async fn bash(&self, command: &str, cwd: &str, timeout_secs: u64) -> Result<String> {
         let mut cmd = if self.isolate {
             let mut c = self.command("/usr/bin/unshare");
             c.args(["--pid", "--fork", "--kill-child", "--mount-proc", "/bin/sh"]);
-            if !network {
-                // SAFETY: only makes system calls, as required between fork and exec.
-                unsafe { c.pre_exec(enter_empty_network) };
-            }
             c
         } else {
             self.command("/bin/sh")
@@ -205,23 +200,6 @@ async fn add_to_commits(clone: &Path, trailer: &str) -> Result<()> {
     tokio::fs::create_dir_all(clone.join(".git/hooks")).await?;
     tokio::fs::write(&hook, script).await?;
     Ok(tokio::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).await?)
-}
-
-/// Move the calling process into a new network namespace in which only loopback works.
-fn enter_empty_network() -> std::io::Result<()> {
-    let check = |r: libc::c_int| if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(r) };
-    // SAFETY: plain system calls; `req` is a valid, zero-initialized ifreq naming "lo".
-    unsafe {
-        check(libc::unshare(libc::CLONE_NEWNET))?;
-        let socket = check(libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0))?;
-        let mut req: libc::ifreq = std::mem::zeroed();
-        req.ifr_name[0] = b'l' as libc::c_char;
-        req.ifr_name[1] = b'o' as libc::c_char;
-        req.ifr_ifru.ifru_flags = (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-        check(libc::ioctl(socket, libc::SIOCSIFFLAGS as _, &req))?;
-        check(libc::close(socket))?;
-    }
-    Ok(())
 }
 
 /// The address of this VM inside the cloud network.

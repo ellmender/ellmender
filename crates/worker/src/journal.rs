@@ -2,7 +2,7 @@
 //!
 //! Invariant: nothing is changed with the job's credentials (on GitHub, or by an organization
 //! action) before the transcript that led to the change is published. Commands on the sandbox VM do
-//! not count, also with network access: they have no credentials. Entries collect here and are flushed (to files in the transcripts repository, one
+//! not count, although they have network access: they have no credentials. Entries collect here and are flushed (to files in the transcripts repository, one
 //! commit each) right before a tool call that makes such a change and before organization actions.
 //! A crash loses only steps that made no such change, together with their usage.
 //!

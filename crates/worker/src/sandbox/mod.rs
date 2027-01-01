@@ -35,7 +35,7 @@ const MAX_OUTPUT: usize = 30_000;
 #[serde(tag = "call", rename_all = "snake_case")]
 pub enum Call {
     Ping,
-    Bash { command: String, cwd: String, timeout_secs: u64, network: bool },
+    Bash { command: String, cwd: String, timeout_secs: u64 },
     ReadFile { path: String, offset: usize, limit: usize },
     WriteFile { path: String, content: String },
     /// Clone a public repository into a directory of that name. Commits made in the clone get
@@ -143,7 +143,7 @@ pub mod tests {
     }
 
     fn bash(command: &str) -> Call {
-        Call::Bash { command: command.into(), cwd: ".".into(), timeout_secs: 30, network: false }
+        Call::Bash { command: command.into(), cwd: ".".into(), timeout_secs: 30 }
     }
 
     fn sh(dir: &Path, script: &str) -> String {
@@ -385,15 +385,15 @@ pub mod tests {
         let address = listener.local_addr().unwrap().to_string();
         tokio::spawn(server::serve(server, listener));
         let mut c = client::Client::connected(Arc::new(offline(&[])), address, &[7; 32]);
-        let out = c.call(&bash("cat /proc/net/dev; echo pids: $(ls /proc | grep -c '^[0-9]'); sleep 100 & echo started")).await.unwrap().text;
-        assert!(out.contains("lo:") && out.contains("started"), "{out}");
-        let interfaces = out.lines().skip_while(|l| !l.contains("face |")).skip(1).take_while(|l| l.contains(": ")).count();
-        assert_eq!(interfaces, 2, "loopback and the pids line: {out}");
-        assert!(out.contains("pids: ") && !out.contains("eth0"), "{out}");
-        let listen = "perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>1,LocalAddr=>\"127.0.0.1\") or die; \
-                      IO::Socket::INET->new(PeerAddr=>\"127.0.0.1\",PeerPort=>$s->sockport) or die; print \"loopback works\"'";
-        let out = c.call(&bash(listen)).await.unwrap().text;
-        assert!(out.contains("loopback works"), "{out}");
+        let out = c.call(&bash("echo net: $(readlink /proc/self/ns/net); echo pids: $(ls /proc | grep -c '^[0-9]'); sleep 100 & echo started")).await.unwrap().text;
+        assert!(out.contains("started"), "{out}");
+        let pids: usize = out.lines().find_map(|l| l.strip_prefix("pids: ")).unwrap().parse().unwrap();
+        assert!(pids < 10, "only the command's own processes: {out}");
+        let network = std::fs::read_link("/proc/self/ns/net").unwrap();
+        assert!(out.contains(&format!("net: {}\n", network.display())), "commands use the network of the VM: {out}");
+        // What the description of `bash` suggests for a command without network.
+        let out = c.call(&bash("unshare --net cat /proc/net/dev")).await.unwrap().text;
+        assert!(out.starts_with("exit status: 0\n") && out.contains("lo:") && !out.contains("eth0"), "{out}");
         assert!(!sh(&work, "cat /proc/[0-9]*/cmdline | tr '\\0' ' '").contains("sleep 100 "), "background processes end with the call");
         std::fs::remove_dir_all(&work).unwrap();
     }
