@@ -38,9 +38,15 @@ aws_proxy_instance_type = "t8i.small"
 # The worker programs that VMs may run. The first is for new jobs; running jobs keep theirs, so give the previous
 # one an `until` when you add a version (docs/OPERATOR_GUIDE.md, 3).
 [[worker.programs]]
+version = "0.12.0"
+url = "https://github.com/ellmender/ellmender/releases/download/worker-v0.12.0/ellmender-worker-x86_64-linux"
+sha256 = "bfa27d65531bdfc249c571457d658386c71e31f5fe858884891d26f6380798be"
+
+[[worker.programs]]
 version = "0.11.0"
 url = "https://github.com/ellmender/ellmender/releases/download/worker-v0.11.0/ellmender-worker-x86_64-linux"
 sha256 = "f91469a5a07fbf6098587a56a4af719d65f00b15877fc715868e6302cd6087a8"
+until = "2027-01-02T04:00:00Z"
 
 [[worker.programs]]
 version = "0.10.0"
