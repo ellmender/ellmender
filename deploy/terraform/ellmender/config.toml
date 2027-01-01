@@ -21,6 +21,8 @@ max_job_minutes = 180
 # A fork and its first PyPI release take three (fork, build_python_dists, publish_pypi), with
 # room for a rebuild.
 max_org_actions_per_job = 6
+# A second conversation with the model approves every change (docs/OPERATOR_GUIDE.md, 3d).
+review_changes = true
 
 [worker]
 # Prototype with Codex CLI (deploy/worker-image/README.md). Public; main.tf manages it.
